@@ -48,14 +48,17 @@ let run_samples a ~from ~n =
 
 (* 1. The volume table is 1.5 dB a step down from 4096, 0 silent. *)
 let volume_table () =
-  Array.iteri
-    (fun l v ->
-      let want =
-        if l = 0 then 0 else Float.to_int (Float.round (4096. *. (10. ** (-1.5 *. float (31 - l) /. 20.))))
-      in
-      check (Printf.sprintf "level %d is %d (got %d)" l want v) (v = want))
-    Psg.levels;
-  check "32 levels" (Array.length Psg.levels = 32)
+  for l = 0 to 31 do
+    let want =
+      if l = 0 then 0 else Float.to_int (Float.round (4096. *. (10. ** (-1.5 *. float (31 - l) /. 20.))))
+    and v = Psg.volume_level l in
+    check (Printf.sprintf "level %d is %d (got %d)" l want v) (v = want)
+  done;
+  List.iter
+    (fun l ->
+      check (Printf.sprintf "volume_level %d is refused" l)
+        (match Psg.volume_level l with _ -> false | exception Invalid_argument _ -> true))
+    [ -1; 32 ]
 
 (* 2. A tone of period TP sounds at 3579545 / (32 TP) Hz: count its cycles
    over one second of output. *)
@@ -153,7 +156,7 @@ let envelope () =
             in
             (* every tick of this step reads the step's level *)
             for _ = 1 to ep do
-              if Psg.channel_level p 0 <> Psg.levels.(want) then ok := false;
+              if Psg.channel_level p 0 <> Psg.volume_level want then ok := false;
               Psg.tick p
             done;
             ignore r
@@ -168,7 +171,7 @@ let envelope () =
   Msx_audio.render a ~until:52000;
   let s = int16s (Msx_audio.take a) in
   check "shape 12: the top step ends at T-state 51200" (s.(51199) = 4096 && s.(51200) = 0);
-  check "shape 12: a step lasts 1600 T-states" (s.(1599) = 0 && s.(1600) = Psg.levels.(1));
+  check "shape 12: a step lasts 1600 T-states" (s.(1599) = 0 && s.(1600) = Psg.volume_level 1);
   (* writing R#13 restarts the envelope, even with the same value *)
   let p = Psg.create ~tick:0 (regs [ (7, all_off); (8, 0x10); (11, 1) ]) in
   Psg.write p 13 13;

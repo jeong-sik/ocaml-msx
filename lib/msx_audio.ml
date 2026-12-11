@@ -132,7 +132,13 @@ let mono = 1
 let bits_per_sample = 16
 let bytes_per_sample = bits_per_sample / 8
 
+(* The RIFF size fields are unsigned 32-bit. *)
+let riff_max = 0xffff_ffff
+
 let wav_header ~rate ~data_bytes =
+  if rate <= 0 || rate > clock_hz then invalid_arg "Msx_audio.wav_header: need 0 < rate <= 3579545";
+  if data_bytes < 0 || data_bytes > riff_max - riff_size_after_id then
+    invalid_arg "Msx_audio.wav_header: data_bytes outside what a WAV file holds";
   let b = Bytes.create wav_header_bytes in
   Bytes.blit_string "RIFF" 0 b 0 4;
   Bytes.set_int32_le b 4 (Int32.of_int (riff_size_after_id + data_bytes));

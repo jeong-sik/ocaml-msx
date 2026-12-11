@@ -29,12 +29,12 @@ val tick_cycles : int
 
 val full_level : int
 (** 4096: the level of one channel at volume 15 while its output is high.
-    A channel's level is 0 or a {!levels} entry, never negative. *)
+    A channel's level is 0 or a {!volume_level}, never negative. *)
 
-val levels : int array
-(** The 32 levels of the volume table, entry [l] being
-    [round (full_level * 10 ** (-1.5 * (31 - l) / 20))] for [l > 0] and 0
-    for [l = 0]. *)
+val volume_level : int -> int
+(** The volume table: [volume_level l] for [l] 0-31 is
+    [round (full_level * 10 ** (-1.5 * (31 - l) / 20))], and 0 for [l = 0].
+    Raises [Invalid_argument] outside 0-31. *)
 
 val envelope_level : shape:int -> int -> int
 (** [envelope_level ~shape p] is the envelope's volume (0-31) [p] steps

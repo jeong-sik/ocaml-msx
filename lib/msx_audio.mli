@@ -37,8 +37,8 @@ val create : rate:int -> now:int -> psg:int array -> opll:int array -> t
     has it at sample [now / 72], with keys held on silent. The first output
     sample is the first one that starts at or after [now]: the one [now]
     falls inside would cover cycles before sound began, and is dropped.
-    Raises [Invalid_argument] unless [0 < rate <= clock_hz] and
-    [now >= 0]. *)
+    Raises [Invalid_argument] unless [0 < rate <= clock_hz], [now >= 0],
+    [psg] has at least 14 entries and [opll] has 64. *)
 
 val render : t -> until:int -> unit
 (** Mix the T-states from {!position} to [until]. Nothing happens when
@@ -59,7 +59,8 @@ val opll_write : t -> at:int -> int -> int -> unit
 
 val take : t -> Bytes.t
 (** The output samples finished since the last [take], 16-bit signed little
-    endian, mono. *)
+    endian, mono. Until taken they stay in memory, 2 bytes each: about
+    358 MB per hour of machine time at 49716 Hz. *)
 
 val next_sample : t -> int
 (** The index on the output grid of the next sample {!take} will return. *)
@@ -70,4 +71,6 @@ val clipped : t -> int
 
 val wav_header : rate:int -> data_bytes:int -> Bytes.t
 (** The 44 bytes in front of {!take}'s samples in a WAV file: RIFF WAVE,
-    PCM, mono, 16 bits, [rate] samples a second, [data_bytes] of samples. *)
+    PCM, mono, 16 bits, [rate] samples a second, [data_bytes] of samples.
+    Raises [Invalid_argument] unless [0 < rate <= clock_hz] and [data_bytes]
+    fits the header's 32-bit sizes (0 to 2^32 - 37). *)

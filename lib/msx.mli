@@ -213,14 +213,20 @@ val start_audio : t -> rate:int -> unit
     0. Compared with sound on from T-state 0:
     - A PSG tone channel whose period changed before the start keeps the
       same pitch at another phase. The noise register and the envelope
-      step are where the grid puts them: an envelope written before the
-      start is taken as started at T-state 0, which for the shapes that
-      hold (all but 8, 10, 12 and 14) is the same once its first ramp has
-      ended.
-    - A YM2413 note keyed before the start is silent until its key goes
-      off and on again; a key-on that finds the previous note on its
-      channel still sounding, and the rhythm mode's hi-hat and top cymbal,
-      differ as {!Ym2413.resume} says.
+      step are where the grid puts them. The envelope is taken as started
+      at T-state 0 with the present R#11-12: its first ramp ends at
+      512 x EP T-states, up to 9.4 seconds in. For the shapes that hold
+      (all but 8, 10, 12 and 14) the level is the same once that ramp and
+      the one the program started have both ended.
+    - The YM2413 starts every slot from reset, as {!Ym2413.resume} says. A
+      note keyed before the start is silent until its key goes off and on
+      again, and a note released before it loses the rest of its release.
+      The first note keyed on a channel after the start can differ for its
+      first samples: up to 63 (1.3 ms) for a channel never keyed before,
+      up to 349 (7 ms) in the cases measured for one keyed before. The
+      rhythm mode's hi-hat and top cymbal differ too, and a test register
+      (0x0F) other than 0 before the start moves the LFO and the envelope
+      counter.
     {!restore} returns a machine with sound off; turn it on again, and the
     same applies from the restored T-state. Raises [Invalid_argument]
     unless [0 < rate <= 3579545]. *)
@@ -228,7 +234,8 @@ val start_audio : t -> rate:int -> unit
 val take_audio : t -> Bytes.t option
 (** The samples finished since sound was turned on or last taken, 16-bit
     signed little endian, mono, up to the current T-state. [None] while
-    sound is off. *)
+    sound is off. Samples not taken stay in memory: about 358 MB per hour
+    of machine time at 49716 Hz. *)
 
 val audio_clipped : t -> int option
 (** How many samples so far were clipped to the 16-bit range. [None] while
@@ -236,7 +243,7 @@ val audio_clipped : t -> int option
 
 val wav_header : rate:int -> data_bytes:int -> Bytes.t
 (** The 44-byte WAV header for [data_bytes] of {!take_audio}'s samples at
-    [rate]. *)
+    [rate]; {!Msx_audio.wav_header} gives the limits. *)
 
 val set_rtc_time : t -> Rtc.time -> unit
 (** Set the RP5C01 date and time from the current CPU cycle on. A machine

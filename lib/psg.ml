@@ -13,6 +13,8 @@ let levels =
 
 let max_volume = Array.length levels - 1
 
+let volume_level l = levels.(l)
+
 (* Registers the synthesizer reads: R#0-R#13. *)
 let registers = 14
 let r_noise_period = 6

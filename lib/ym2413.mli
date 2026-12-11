@@ -60,11 +60,19 @@ val resume : sample:int -> registers:int array -> t
     indexed as {!register} reads them; mirror indices are not read). Its
     envelope counter, vibrato and tremolo phases and noise register are
     where [sample] steps from reset leave them with the test register 0
-    throughout. Its slots are fresh: phases at 0 and every envelope silent,
-    so a key that [registers] holds on sounds only after a write turns it
-    off and on again. The other fresh state differs from a chip that ran:
-    the hi-hat and top cymbal read the phases of slots 14 and 17, which a
-    key-on does not reset in rhythm mode, and a channel keyed while its
-    previous note still sounds starts from that note's envelope and
-    feedback, not from silence. Raises [Invalid_argument] for a negative
-    [sample] or a [registers] whose length is not 64. *)
+    throughout. Its slots are fresh: phases at 0, every envelope silent and
+    no feedback history. A chip that ran differs where the registers keep
+    no record:
+    - A key that [registers] holds on sounds only after a write turns it
+      off and on again. A note in its release is cut.
+    - The chip's phase generators run whenever an F-number is set, keyed
+      or not, and a modulator keeps its envelope and feedback after its key
+      goes off. The first note keyed on a channel can differ for its first
+      samples, until the two chips agree. Measured with instant and slow
+      attacks, feedback 0 and 7: up to 63 samples for a channel never keyed
+      before, 62 to 349 for one keyed and released before. A note shorter
+      than that passes the difference on to the next.
+    - The hi-hat and top cymbal read the phases of slots 14 and 17, which a
+      key-on does not reset in rhythm mode.
+    Raises [Invalid_argument] for a negative [sample] or a [registers]
+    whose length is not 64. *)
