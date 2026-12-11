@@ -259,3 +259,20 @@
  (name text2_test)
  (modules text2_test)
  (libraries vdpcore))
+
+(test
+ (name psg_test)
+ (modules psg_test)
+ (deps psg/events.txt psg/openmsx.txt)
+ (libraries msx))
+
+(test
+ (name lfsr_test)
+ (modules lfsr_test)
+ (libraries lfsr))
+
+(test
+ (name msx_sound_test)
+ (modules msx_sound_test)
+ (deps ym2413/events.txt ym2413/nukeykt.txt)
+ (libraries msx))

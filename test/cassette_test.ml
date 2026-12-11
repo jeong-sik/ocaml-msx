@@ -208,9 +208,10 @@ let () =
     motor restored true;
     check "saved with the motor off" (levels restored 16 = original);
     (* The tape position is followed only by the RTC clock (three ints of 8
-       bytes) the two NEO bank registers and the VDP search state; a restore takes it only
-       up to the end of the tape. *)
-    let following_bytes = (5 * 8) + 9 in
+       bytes) the two NEO bank registers, the VDP search state and the YM2413
+       latch and 64 registers; a restore takes it only up to the end of the
+       tape. *)
+    let following_bytes = (5 * 8) + 9 + (8 * (1 + 64)) in
     let forge position =
       let head = String.length "OCAML-MSX\000" + 1 in
       let payload =

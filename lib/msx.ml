@@ -2,7 +2,8 @@
    슬롯0 = main ROM 32KB(페이지0·1) + logo ROM 16KB(페이지2)
    슬롯3-0 = sub ROM 16KB, 슬롯3-2 = RAM 매퍼(512KB)
    PPI A(0xA8) 가 페이지→슬롯을, 0xFFFF 가 슬롯3 의 2차를 고른다.
-   포트: VDP 0x98-0x9B, PPI 0xA8-0xAB, PSG 0xA0-0xA2, 매퍼 0xFC-0xFF. *)
+   포트: VDP 0x98-0x9B, PPI 0xA8-0xAB, PSG 0xA0-0xA2, 매퍼 0xFC-0xFF,
+   MSX-MUSIC(YM2413) 0x7C-0x7D. *)
 
 (* RAM 매퍼 포트(0xFC-0xFF) 쓰기 — 세그먼트 스왑 관찰용. 페이지별 쓰기 수. *)
 let mapper_writes : int array = Array.make 4 0
@@ -213,6 +214,14 @@ type t = {
   keys : bool array;  (** key_rows × 8, 눌림=true *)
   psg : int array;
   mutable psg_latch : int;
+  opll : int array;
+      (** MSX-MUSIC's YM2413 registers 0x00-0x3F as written through ports
+          0x7C/0x7D, at their {!Ym2413.canonical} index. The ports are
+          write-only: nothing the CPU reads depends on these. *)
+  mutable opll_latch : int;  (** the register number port 0x7C last took *)
+  mutable audio : Msx_audio.t option;
+      (** The sound observer {!start_audio} attaches. Not machine state:
+          {!serialize} leaves it out, and nothing the machine does reads it. *)
   mutable joy1 : int;  (** 조이스틱 1 입력 6비트, active low — 빈 포트 0x3F *)
   mutable cassette : Cassette.deck option;
       (** The tape in the cassette deck. The motor is PPI port C bit 4, so
@@ -922,7 +931,11 @@ let port_read m port =
   | 0xA2 -> psg_read m
   | _ -> 0xff
 
-let port_write m port v =
+(* The T-state of a port access [at] cycles into the instruction in
+   progress. *)
+let access_cycle m ~at = Z80.t_states m.cpu + at
+
+let port_write m ~at port v =
   let ppi_trace = !ppi_trace in
   (if ppi_trace && (port land 0xff) = 0xA8 then
      Printf.eprintf "a8 %02x @%04x iff=%b hl=%04x ret=%04x sl3=%02x m=%d,%d,%d,%d\n%!"
@@ -948,7 +961,22 @@ let port_write m port v =
   | 0xAA -> cassette_advance m; m.ppi_c <- v land 0xff; ppi_drive_c_high m
   | 0xAB -> cassette_advance m; ppi_write_control m (v land 0xff)
   | 0xA0 -> m.psg_latch <- v land 0xff
-  | 0xA1 -> if m.psg_latch < 16 then m.psg.(m.psg_latch) <- v land 0xff
+  | 0xA1 ->
+    if m.psg_latch < 16 then begin
+      (match m.audio with
+       | None -> ()
+       | Some a -> Msx_audio.psg_write a ~at:(access_cycle m ~at) m.psg_latch v);
+      m.psg.(m.psg_latch) <- v land 0xff
+    end
+  | 0x7C -> m.opll_latch <- v land 0xff
+  | 0x7D ->
+    if m.opll_latch < Ym2413.registers then begin
+      let r = Ym2413.canonical m.opll_latch in
+      (match m.audio with
+       | None -> ()
+       | Some a -> Msx_audio.opll_write a ~at:(access_cycle m ~at) r v);
+      m.opll.(r) <- v land 0xff
+    end
   | 0xFC | 0xFD | 0xFE | 0xFF ->
     mapper_writes.(port land 3) <- mapper_writes.(port land 3) + 1;
     m.mapper.(port land 3) <- v land mapper_mask m
@@ -999,7 +1027,7 @@ let create ~machine =
     match !m_ref with Some m -> vdp_catch_up m ~at; port_read m p | None -> 0xff
   in
   let pout ~at p v =
-    match !m_ref with Some m -> vdp_catch_up m ~at; port_write m p v | None -> ()
+    match !m_ref with Some m -> vdp_catch_up m ~at; port_write m ~at p v | None -> ()
   in
   let m =
     {
@@ -1042,6 +1070,9 @@ let create ~machine =
       keys = Array.make (key_rows * 8) false;
       psg = Array.make 16 0;
       psg_latch = 0;
+      opll = Array.make Ym2413.registers 0;
+      opll_latch = 0;
+      audio = None;
       joy1 = joystick_idle;
       cassette = None;
       cpu_ref = m_ref;
@@ -2167,7 +2198,7 @@ let set_key t k ~pressed =
   | Unmapped -> false
 
 let port_in t port = port_read t port
-let port_out t port v = port_write t port v
+let port_out t port v = port_write t ~at:0 port v
 
 let ldirvm_log = ref false
 let ldirvm_calls = ref []
@@ -2256,6 +2287,20 @@ let step t ~frames =
   done
 
 let frame_number t = t.frames
+
+let start_audio t ~rate =
+  t.audio <-
+    Some (Msx_audio.create ~rate ~now:(Z80.t_states t.cpu) ~psg:t.psg ~opll:t.opll)
+
+let take_audio t =
+  match t.audio with
+  | None -> None
+  | Some a ->
+    Msx_audio.render a ~until:(Z80.t_states t.cpu);
+    Some (Msx_audio.take a)
+
+let audio_clipped t = Option.map Msx_audio.clipped t.audio
+let wav_header = Msx_audio.wav_header
 let set_rtc_time t time = Rtc.set_time t.rtc ~cycle:(Z80.t_states t.cpu) time
 let dump_pc t = Z80.dump_pc t.cpu
 
@@ -2446,6 +2491,9 @@ let serialize t =
   State_codec.put_int w t.cart_banks.(4);
   State_codec.put_int w t.cart_banks.(5);
   Vdp.write_search_state w t.vdp;
+  (* v9: MSX-MUSIC's YM2413 register file and address latch. *)
+  State_codec.put_int w t.opll_latch;
+  State_codec.put_int_array w t.opll;
   State_codec.finish w
 
 let restore_with_reader reader state =
@@ -2554,6 +2602,10 @@ let restore_with_reader reader state =
     if State_codec.version r >= 7 then
       for i = 4 to 5 do t.cart_banks.(i) <- State_codec.get_int r ~min:0 ~max:neo_bank_max done;
     if State_codec.version r >= 8 then Vdp.read_search_state r t.vdp;
+    if State_codec.version r >= 9 then begin
+      t.opll_latch <- State_codec.get_int r ~min:0 ~max:255;
+      State_codec.fill_int_array r ~min:0 ~max:255 t.opll
+    end;
     State_codec.end_of_input r;
     Ok t
   with State_codec.Invalid_state message -> Error message

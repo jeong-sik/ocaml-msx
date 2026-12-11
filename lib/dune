@@ -19,14 +19,21 @@
  (libraries state_codec))
 
 (library
+ (name lfsr)
+ (public_name ocaml-msx.lfsr)
+ (wrapped false)
+ (modules lfsr))
+
+(library
  (name ym2413core)
  (public_name ocaml-msx.ym2413core)
  (wrapped false)
- (modules ym2413 ym2413_tables))
+ (modules ym2413 ym2413_tables)
+ (libraries lfsr))
 
 (library
  (name msx)
  (public_name ocaml-msx.msx)
  (wrapped false)
- (modules msx cassette rtc disk_fat12 sha1 rom_db)
- (libraries z80core vdpcore state_codec))
+ (modules msx cassette rtc disk_fat12 sha1 rom_db psg msx_audio)
+ (libraries z80core vdpcore state_codec ym2413core lfsr))
