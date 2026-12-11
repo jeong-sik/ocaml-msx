@@ -150,7 +150,7 @@ let () =
       ("--disk", Arg.Set_string disk, "PATH  플로피 이미지(.dsk) — 드라이브 A.");
       ( "--ram-cart",
         Arg.Set ram_cart,
-        "  슬롯 2 에 64KB RAM 카트 (openMSX -extb ram64k). --cart·--disk 와 같이 못 쓴다." );
+        "  슬롯 2 에 64KB RAM 카트 (openMSX -extb ram64k). --cart 와 같이 못 쓴다." );
       ( "--rtc-time",
         Arg.Set_string rtc_time,
         "host|YYYY-MM-DDTHH:MM:SS  RTC 시작 시각 (없으면 00-00-00 00:00:00)" );
@@ -218,8 +218,7 @@ let () =
      swallows every following statement (run loop, prints), so a no-cart boot
      (BIOS only or disk) ran nothing and exited silently. *)
   if !ram_cart then begin
-    if !cart <> "" || !disk <> "" then
-      failwith "--ram-cart takes slot 2: it cannot be used with --cart or --disk";
+    if !cart <> "" then failwith "--ram-cart takes slot 2: it cannot be used with --cart";
     Msx.insert_ram_cartridge t
   end;
   (* A SRAM file is read before the run and written after it. A file that
@@ -257,10 +256,10 @@ let () =
     else None
   in
   if !sound_cart <> "" then begin
-    (* The disk interface ROM shares slot 2's buffer and would replace the
-       sound cart, so a disk game cannot have one yet. *)
-    if !cart <> "" || !ram_cart || !disk <> "" then
-      failwith "--sound-cart takes slot 2: it cannot be used with --cart, --ram-cart or --disk";
+    (* The disk interface has slot 3-3 of its own, so a disk game can have
+       a sound cart. *)
+    if !cart <> "" || !ram_cart then
+      failwith "--sound-cart takes slot 2: it cannot be used with --cart or --ram-cart";
     let mapper : Msx.cart_mapper =
       match !sound_cart with
       | "scc" -> Scc_cart
