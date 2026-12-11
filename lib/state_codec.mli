@@ -18,7 +18,8 @@ val version : reader -> int
     6 (RTC clock), 7 (NEO banks), 8 (VDP search), 9 (YM2413 registers),
     10 (MSX-MUSIC built in or not, and its ROM), 11 (SCC and SCC+
     cartridges), 12 (the PAC or FM-PAC in slot 1), 13 (the disk interface
-    in slot 3-3), 14 (the MSX-AUDIO's Y8950) or 15 (its ADPCM unit).
+    in slot 3-3), 14 (the MSX-AUDIO's Y8950), 15 (its ADPCM unit) or 16
+    (the MSX-AUDIO BIOS in slot 1).
     Bumped when the
     payload layout changes. *)
 val end_of_input : reader -> unit

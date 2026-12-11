@@ -319,7 +319,7 @@ let saves () =
      | Fmpac_slot1 g ->
        check "restored: an FM-PAC of its own with the YM2413 registers"
          (g != f && (Fmpac.registers g).(0x30) = 0x10 && (Fmpac.registers g).(0x20) = 0x19)
-     | Empty_slot1 | Pac_slot1 _ -> check "restored: FM-PAC present" false);
+     | Empty_slot1 | Pac_slot1 _ | Msx_audio_slot1 _ -> check "restored: FM-PAC present" false);
   (* the FM-PAC's block, from its end: ..., enable, bank, latch, 64 registers *)
   let p = payload s in
   let regs_at = String.length p - (8 * 64) in
@@ -362,7 +362,7 @@ let saves () =
     Msx.mem_write r 0x7ff5 0x07;
     (match Msx.slot1 r with
      | Fmpac_slot1 g -> check "the restored latch takes the next data write" ((Fmpac.registers g).(0x20) = 0x07)
-     | Empty_slot1 | Pac_slot1 _ -> check "restored: FM-PAC present" false)
+     | Empty_slot1 | Pac_slot1 _ | Msx_audio_slot1 _ -> check "restored: FM-PAC present" false)
 
 let () =
   device ();

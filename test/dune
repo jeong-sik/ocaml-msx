@@ -323,3 +323,8 @@
  (name y8950_adpcm_machine_test)
  (modules y8950_adpcm_machine_test)
  (libraries msx))
+
+(test
+ (name msx_audio_bios_test)
+ (modules msx_audio_bios_test)
+ (libraries msx))

@@ -17,8 +17,9 @@ type reader = { input : string; mutable pos : int; version : int }
    stub still in the slot 2 buffer of a restored older state) and the
    secondary slot each pending inter-slot return puts back. v14 appends the
    MSX-AUDIO's Y8950, when one is plugged. v15 appends that Y8950's ADPCM
-   unit: its registers, its playback and its 256KB of sample memory. *)
-let format = 15
+   unit: its registers, its playback and its 256KB of sample memory. v16
+   lets slot 1 hold the MSX-AUDIO BIOS (tag 3: ROM, RAM, bank, ports). *)
+let format = 16
 let magic_prefix = "OCAML-MSX\000"
 let magic_of version = magic_prefix ^ String.make 1 (Char.chr version)
 let magic = magic_of 2

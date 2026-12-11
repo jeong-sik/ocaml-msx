@@ -48,15 +48,22 @@ let no_ad_converter = 0xFF
    Y8950KeyboardConnector with nothing plugged). *)
 let no_keyboard = 0xFF
 
-(* The I/O pins (openMSX MusicModulePeriphery): pin 3 lets the chip's sound
-   out, pin 0 the 8-bit DAC's. Read as inputs, pin 3 gives 1 and the others
-   0; the high nibble of 19h reads 1s. *)
-let io_input = 0x08
+(* The cartridge around the chip, which wires its four I/O pins. *)
+type periphery = Music_module | Panasonic
+
+(* Pin 3 gates the chip's sound. On a Philips Music Module (openMSX
+   MusicModulePeriphery) a high pin lets it out, and pins read as inputs
+   give pin 3 1 and the others 0. On a Panasonic FS-CA1 (openMSX
+   PanasonicAudioPeriphery) a low pin lets it out, and every input reads
+   0: pin 2 is the switch that starts the BIOS's own software, off here.
+   The high nibble of 19h reads 1s. *)
+let io_input = function Music_module -> 0x08 | Panasonic -> 0x00
 let io_high = 0xF0
 let io_sound_pin = 0x08
 
-let output_enabled io_control io_data =
-  ((io_control land io_data) lor (lnot io_control land io_input)) land io_sound_pin <> 0
+let output_enabled periphery io_control io_data =
+  let pin = ((io_control land io_data) lor (lnot io_control land io_input periphery)) land io_sound_pin in
+  match periphery with Music_module -> pin <> 0 | Panasonic -> pin = 0
 
 (* openMSX EmuTimer::createOPL3_1 / _2 at the Z80's clock: 72 x 4 and
    72 x 16 clocks a count. A count of 256 - value runs to the overflow. *)
@@ -79,6 +86,7 @@ type t = {
   mutable mask : int;  (* flags that raise the IRQ: ~R#4 & 0x78 *)
   t1 : timer;
   t2 : timer;
+  periphery : periphery;
   mutable adpcm : Y8950_adpcm.t;
   mutable irq_from : int;
 }
@@ -169,11 +177,12 @@ let reset_registers t =
   Bytes.set_uint8 t.regs reg_flags reset_flags;
   Bytes.set_uint8 t.regs reg_io_data reset_io_data
 
-let create () =
+let create ?(periphery = Music_module) () =
   let t =
     { regs = Bytes.create registers; latch = 0; status = 0; mask = 0;
       t1 = new_timer ~flag:status_t1 ~period:timer1_period ~value_reg:reg_timer1 ~start_bit:start_t1;
       t2 = new_timer ~flag:status_t2 ~period:timer2_period ~value_reg:reg_timer2 ~start_bit:start_t2;
+      periphery;
       adpcm = Y8950_adpcm.create ();
       irq_from = max_int }
   in
@@ -228,7 +237,7 @@ let read_data t ~at =
   else if r = reg_pcm_data then no_ad_converter
   else if r = reg_io_data then
     let control = reg t reg_io_control in
-    (reg t reg_io_data land control) lor (io_input land lnot control) lor io_high
+    (reg t reg_io_data land control) lor (io_input t.periphery land lnot control) lor io_high
   else reg t r
 
 let write_timer w timer = State_codec.put_int w timer.next
@@ -247,8 +256,10 @@ let write_state w t =
   write_timer w t.t1;
   write_timer w t.t2
 
-let read_state r =
-  let t = create () in
+let periphery t = t.periphery
+
+let read_state r ~periphery =
+  let t = create ~periphery () in
   let regs = State_codec.get_bytes r in
   if Bytes.length regs <> registers then State_codec.fail "invalid Y8950 register file";
   Bytes.blit regs 0 t.regs 0 registers;

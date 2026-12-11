@@ -123,7 +123,7 @@ let saves () =
      check "restored: PAC open, SRAM kept" (Msx.mem_read r 0x4abc = 0x77 && Msx.mem_read r 0x5ffe = 0x4d);
      (match Msx.slot1 r with
       | Pac_slot1 q -> check "restored: a PAC of its own" (q != p && Pac.read q 0x4abc = 0x77)
-      | Empty_slot1 | Fmpac_slot1 _ -> check "restored: PAC present" false));
+      | Empty_slot1 | Fmpac_slot1 _ | Msx_audio_slot1 _ -> check "restored: PAC present" false));
   let bare = machine () in
   page1 bare 1;
   Msx.mem_write bare 0x5ffe 0x4d;
