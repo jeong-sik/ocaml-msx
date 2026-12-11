@@ -256,15 +256,6 @@ let () =
     end
     else None
   in
-  (* at_exit: --assert-boot ends the run with [exit] before the dumps. *)
-  (match sram_out with
-   | None -> ()
-   | Some (path, sram) ->
-     at_exit (fun () ->
-         let oc = open_out_bin path in
-         output_string oc (Pac.file_of_sram sram);
-         close_out oc;
-         Printf.printf "wrote %s\n" path));
   if !sound_cart <> "" then begin
     (* The disk interface ROM shares slot 2's buffer and would replace the
        sound cart, so a disk game cannot have one yet. *)
@@ -351,6 +342,21 @@ let () =
    Msx.set_trace_from (int_of_string ("0x" ^ String.sub v 0 4)) n
  with Not_found -> ());
   let () = ignore (Msx.ldirvm_log_calls ()) in
+  (* The SRAM file is written when the run ends, registered only now that
+     every argument was taken: a refused run leaves the file alone. at_exit,
+     because --assert-boot ends the run with [exit] before the dumps. The
+     bytes go to a temporary file renamed over the old one, so a run cut
+     short while writing keeps the previous save. *)
+  (match sram_out with
+   | None -> ()
+   | Some (path, sram) ->
+     at_exit (fun () ->
+         let tmp = path ^ ".tmp" in
+         let oc = open_out_bin tmp in
+         output_string oc (Pac.file_of_sram sram);
+         close_out oc;
+         Sys.rename tmp path;
+         Printf.printf "wrote %s\n" path));
   (* 마지막 30개 고유 PC 구간을 남긴다 — 루프 구조 확인용. *)
   let ring = Array.make 64 0 in
   let ridx = ref 0 in
