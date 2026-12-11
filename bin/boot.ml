@@ -96,6 +96,7 @@ let sound_cart = ref ""
 let pac_path = ref ""
 let fmpac_rom = ref ""
 let fmpac_sram = ref ""
+let msx_audio = ref false
 
 let contains_sub hay needle =
   let n = String.length needle and m = String.length hay in
@@ -195,6 +196,9 @@ let () =
       ( "--sound-cart",
         Arg.Set_string sound_cart,
         "scc|snatcher|sd-snatcher|expanded  슬롯 2 에 ROM 없는 사운드 카트 (빈 SCC, SCC+)" );
+      ( "--msx-audio",
+        Arg.Set msx_audio,
+        "  ROM 없는 MSX-AUDIO(Y8950)를 포트 0xC0·0xC1 에. 슬롯을 차지하지 않는다" );
       ( "--no-msx-music",
         Arg.Clear msx_music,
         "  MSX-MUSIC 없이 (기본은 --roms 의 cbios_music.rom 을 슬롯 3-1 에)" );
@@ -214,6 +218,10 @@ let () =
     Msx.create_with ~msx_music:!msx_music ~machine:{ ram_kb = 512; vram_kb = 128; roms }
   in
   if !rtc_time <> "" then Msx.set_rtc_time t (parse_rtc_time !rtc_time);
+  if !msx_audio then begin
+    Msx.insert_msx_audio t;
+    print_endline "msx-audio=ports 0xC0-0xC1"
+  end;
   (* [begin..end] bounds the then-branch: without it the [let mapper = .. in]
      swallows every following statement (run loop, prints), so a no-cart boot
      (BIOS only or disk) ran nothing and exited silently. *)
