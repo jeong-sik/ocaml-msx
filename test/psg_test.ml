@@ -315,7 +315,126 @@ let determinism () =
   let a = mixer ~now:1000 [] in
   check "sound started at T-state 1000 begins at sample 14" (Msx_audio.next_sample a = 14)
 
+(* 8. The fixture (test/psg/): events.txt is a register-write stimulus at
+   PSG ticks, openmsx.txt what openMSX 21.0's YM2149 played for it, per
+   channel and per window of ticks: the mean, the RMS around the mean, and
+   how often the signal rises through the mean. fixture.py made both.
+   openMSX records one sample a tick, full level as 32767.
+   - A channel with tone and noise off holds its volume: the window means
+     match, through the 16 envelope shapes as well.
+   - A tone: the RMS and the count match. The tone's phase is free, so a
+     window with a write in it is skipped: a few ticks of an old note can
+     be high on one side and low on the other.
+   - Noise: openMSX's register starts wherever C-BIOS left it, so the
+     sequence differs; the loudness and the rate of change match, in
+     windows without a write.
+   openMSX's recording runs one tick ahead of the events (its first sample
+   falls on its own sample boundary), which the windows do not see. Its
+   volume steps are 2^(-1/4) apart, ours 1.5 dB rounded to integers: 32
+   against 33 at volume 1, so levels match within 4%, not exactly. *)
+let read_lines path =
+  let ic = open_in path in
+  let rec go acc = match input_line ic with l -> go (l :: acc) | exception End_of_file -> close_in ic; List.rev acc in
+  go []
+
+let words l = List.filter (( <> ) "") (String.split_on_char ' ' l)
+
+let window_stats a =
+  let n = float (Array.length a) in
+  let mean = Array.fold_left (fun s v -> s +. float v) 0. a /. n in
+  let sq = Array.fold_left (fun s v -> s +. ((float v -. mean) ** 2.)) 0. a in
+  let zc = ref 0 in
+  for i = 1 to Array.length a - 1 do
+    if float a.(i - 1) <= mean && mean < float a.(i) then incr zc
+  done;
+  (mean, sqrt (sq /. n), !zc)
+
+type source = Hold | Tone | Noise
+
+let openmsx () =
+  let writes, stop =
+    List.fold_left
+      (fun (ws, stop) l ->
+        match words l with
+        | [ "end"; n ] -> (ws, int_of_string n)
+        | [ s; r; v ] -> ((int_of_string s, int_of_string r, int_of_string v) :: ws, stop)
+        | _ -> failwith ("events.txt: " ^ l))
+      ([], 0) (read_lines "psg/events.txt")
+  in
+  let first = ref 0 and window = ref 0 and windows = ref 0 in
+  let floats vs = Array.of_list (List.map float_of_string vs) in
+  let theirs_mean = Array.make 3 [||] and theirs_rms = Array.make 3 [||] and theirs_zc = Array.make 3 [||] in
+  List.iter
+    (fun l ->
+      match words l with
+      | "#" :: _ -> ()
+      | [ "first"; f; "window"; w; "windows"; n ] ->
+        first := int_of_string f;
+        window := int_of_string w;
+        windows := int_of_string n
+      | "mean" :: c :: vs -> theirs_mean.(int_of_string c) <- floats vs
+      | "rms" :: c :: vs -> theirs_rms.(int_of_string c) <- floats vs
+      | "zc" :: c :: vs -> theirs_zc.(int_of_string c) <- Array.of_list (List.map int_of_string vs)
+      | _ -> failwith ("openmsx.txt: " ^ l))
+    (read_lines "psg/openmsx.txt");
+  check "the fixture covers the stimulus" (!windows > 0 && !first + (!windows * !window) <= stop);
+  let p = Psg.create ~tick:!first (Array.make 14 0) in
+  let pending = ref (List.rev writes) in
+  let buf = Array.make_matrix 3 !window 0 in
+  let ours = Array.init 3 (fun _ -> Array.make !windows (0., 0., 0)) in
+  (* what a channel's mixer bits let through at some tick of the window *)
+  let source = Array.make_matrix 3 !windows Hold in
+  let written = Array.make !windows false in
+  let mixer = ref 0xff in
+  for k = !first to !first + (!windows * !window) - 1 do
+    let w = (k - !first) / !window and i = (k - !first) mod !window in
+    let rec apply () =
+      match !pending with
+      | (s, r, v) :: rest when s < k ->
+        Psg.write p r v;
+        written.(w) <- true;
+        if r = 7 then mixer := v;
+        pending := rest;
+        apply ()
+      | _ -> ()
+    in
+    apply ();
+    for c = 0 to 2 do
+      buf.(c).(i) <- Psg.channel_level p c;
+      if !mixer land (8 lsl c) = 0 then source.(c).(w) <- Noise
+      else if !mixer land (1 lsl c) = 0 && source.(c).(w) = Hold then source.(c).(w) <- Tone
+    done;
+    if i = !window - 1 then for c = 0 to 2 do ours.(c).(w) <- window_stats buf.(c) done;
+    Psg.tick p
+  done;
+  let scale = 32767. /. float Psg.full_level in
+  let near ~within ~slack theirs ours = Float.abs (theirs -. (scale *. ours)) <= (within *. theirs) +. slack in
+  let held = ref 0 and toned = ref 0 and noised = ref 0 in
+  for c = 0 to 2 do
+    for w = 0 to !windows - 1 do
+      let mean, rms, zc = ours.(c).(w) in
+      let tm = theirs_mean.(c).(w) and tr = theirs_rms.(c).(w) and tz = theirs_zc.(c).(w) in
+      let say what = Printf.sprintf "openMSX ch %d window %d %s: theirs %.1f/%.1f/%d, ours x%.0f %.1f/%.1f/%d" c w what tm tr tz scale (scale *. mean) (scale *. rms) zc in
+      match source.(c).(w) with
+      | Hold ->
+        if tm > 100. then incr held;
+        check (say "held level") (near ~within:0.04 ~slack:scale tm mean)
+      | Tone | Noise when written.(w) -> ()
+      | Tone ->
+        if tr > 100. then incr toned;
+        check (say "tone loudness") (near ~within:0.04 ~slack:scale tr rms);
+        check (say "tone pitch") (abs (zc - tz) <= 2)
+      | Noise ->
+        incr noised;
+        check (say "noise loudness") (near ~within:0.08 ~slack:scale tr rms);
+        check (say "noise rate") (float (abs (zc - tz)) <= (3. *. sqrt (float tz)) +. 2.)
+    done
+  done;
+  check (Printf.sprintf "openMSX: %d held, %d tone, %d noise windows" !held !toned !noised)
+    (!held >= 30 && !toned >= 60 && !noised >= 20)
+
 let () =
+  openmsx ();
   volume_table ();
   tone ();
   noise ();

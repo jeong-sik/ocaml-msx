@@ -263,6 +263,7 @@
 (test
  (name psg_test)
  (modules psg_test)
+ (deps psg/events.txt psg/openmsx.txt)
  (libraries msx))
 
 (test
