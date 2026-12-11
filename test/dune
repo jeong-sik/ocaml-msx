@@ -301,3 +301,9 @@
  (name disk_rom_slot_test)
  (modules disk_rom_slot_test)
  (libraries msx))
+
+(test
+ (name opl_test)
+ (modules opl_test)
+ (deps y8950/events.txt y8950/openmsx.txt)
+ (libraries oplcore))

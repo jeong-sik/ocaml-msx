@@ -32,6 +32,13 @@
  (libraries lfsr))
 
 (library
+ (name oplcore)
+ (public_name ocaml-msx.oplcore)
+ (wrapped false)
+ (modules opl opl_tables)
+ (libraries lfsr))
+
+(library
  (name msx)
  (public_name ocaml-msx.msx)
  (wrapped false)
