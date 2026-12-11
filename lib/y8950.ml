@@ -19,10 +19,10 @@ let status_buf_rdy = 0x08
 let status_pcm_bsy = 0x01
 let flags = status_t1 lor status_t2 lor status_eos lor status_buf_rdy  (* 0x78 *)
 
-(* What a status read always shows: the IRQ bit, PCM BSY and bits 1 and 2,
-   which read 1 on a Y8950 (openMSX Y8950::peekStatus). *)
-let status_unmasked = status_irq lor 0x07
+(* Bits 1 and 2 read 1 on a Y8950 (openMSX Y8950::peekStatus). A status
+   read always shows them, the IRQ bit and PCM BSY. *)
 let status_id = 0x06
+let status_unmasked = status_irq lor status_pcm_bsy lor status_id
 
 (* Register 07h's mode bits: START, REC, MEMORY DATA *)
 let reg_adpcm_control = 0x07
@@ -71,7 +71,7 @@ type timer = {
   flag : int;
   period : int;  (* T-states a count *)
   value_reg : int;
-  mutable running : bool;
+  start_bit : int;  (* in R#4; set, the timer runs *)
   mutable next : int;  (* T-state of the next overflow while running *)
 }
 
@@ -91,9 +91,10 @@ let register_file t = t.regs
 let latch t = t.latch
 let irq_from t = t.irq_from
 
-let new_timer ~flag ~period ~value_reg = { flag; period; value_reg; running = false; next = 0 }
+let new_timer ~flag ~period ~value_reg ~start_bit = { flag; period; value_reg; start_bit; next = 0 }
 
 let count t timer = timer_range - reg t timer.value_reg
+let running t timer = reg t reg_flags land timer.start_bit <> 0
 
 (* The line goes low at the first overflow of a running timer whose flag
    is unmasked, unless it is low already. *)
@@ -102,7 +103,7 @@ let update_irq t =
     (if t.status land status_irq <> 0 then 0
      else
        let due timer =
-         if timer.running && timer.flag land t.mask <> 0 then timer.next else max_int
+         if running t timer && timer.flag land t.mask <> 0 then timer.next else max_int
        in
        min (due t.t1) (due t.t2))
 
@@ -125,7 +126,7 @@ let change_mask t m =
    last one on takes the value register as it stands: a write to it comes
    after a [sync] to its own T-state. *)
 let sync_timer t timer ~at =
-  if timer.running && timer.next <= at then begin
+  if running t timer && timer.next <= at then begin
     let p = count t timer * timer.period in
     timer.next <- timer.next + (((at - timer.next) / p) + 1) * p;
     set_status t timer.flag
@@ -136,11 +137,10 @@ let sync t ~at =
   sync_timer t t.t2 ~at;
   update_irq t
 
-let set_start t timer on ~at =
-  if on <> timer.running then begin
-    timer.running <- on;
-    if on then timer.next <- at + (count t timer * timer.period)
-  end
+(* Before R#4 takes its new value: a timer that starts counts from [at]; one
+   that keeps running keeps its grid. *)
+let start_if_stopped t timer on ~at =
+  if on && not (running t timer) then timer.next <- at + (count t timer * timer.period)
 
 (* openMSX Y8950Adpcm::resetStatus: an idle unit, or one moving data to or
    from its memory, shows the buffer ready. *)
@@ -148,17 +148,21 @@ let adpcm_buffer_ready t =
   let mode = reg t reg_adpcm_control land adpcm_mode in
   if mode land lnot adpcm_rec = adpcm_memory || mode = 0 then set_status t status_buf_rdy
 
+(* openMSX Y8950::reset: R#4 masks the end of sample and buffer ready
+   flags, timers stopped; R#19 0x0F, "fixes 'Thunderbirds are Go'". *)
+let reset_flags = 0x18
+let reset_io_data = 0x0F
+
 let reset_registers t =
   Bytes.fill t.regs 0 registers '\000';
-  Bytes.set_uint8 t.regs reg_flags 0x18;
-  (* openMSX: "fixes 'Thunderbirds are Go'" *)
-  Bytes.set_uint8 t.regs reg_io_data 0x0F
+  Bytes.set_uint8 t.regs reg_flags reset_flags;
+  Bytes.set_uint8 t.regs reg_io_data reset_io_data
 
 let create () =
   let t =
     { regs = Bytes.create registers; latch = 0; status = 0; mask = 0;
-      t1 = new_timer ~flag:status_t1 ~period:timer1_period ~value_reg:reg_timer1;
-      t2 = new_timer ~flag:status_t2 ~period:timer2_period ~value_reg:reg_timer2;
+      t1 = new_timer ~flag:status_t1 ~period:timer1_period ~value_reg:reg_timer1 ~start_bit:start_t1;
+      t2 = new_timer ~flag:status_t2 ~period:timer2_period ~value_reg:reg_timer2 ~start_bit:start_t2;
       irq_from = max_int }
   in
   reset_registers t;
@@ -181,8 +185,8 @@ let write_data t ~at v =
     if v land irq_reset_bit <> 0 then reset_status t flags
     else begin
       change_mask t (lnot v land flags);
-      set_start t t.t1 (v land start_t1 <> 0) ~at;
-      set_start t t.t2 (v land start_t2 <> 0) ~at;
+      start_if_stopped t t.t1 (v land start_t1 <> 0) ~at;
+      start_if_stopped t t.t2 (v land start_t2 <> 0) ~at;
       Bytes.set_uint8 t.regs r v
     end;
     adpcm_buffer_ready t
@@ -207,13 +211,8 @@ let read_data t ~at =
     (reg t reg_io_data land control) lor (io_input land lnot control) lor io_high
   else reg t r
 
-let write_timer w timer =
-  State_codec.put_bool w timer.running;
-  State_codec.put_int w timer.next
-
-let read_timer r timer =
-  timer.running <- State_codec.get_bool r;
-  timer.next <- State_codec.get_int r ~min:0 ~max:max_int
+let write_timer w timer = State_codec.put_int w timer.next
+let read_timer r timer = timer.next <- State_codec.get_int r ~min:0 ~max:max_int
 
 let write_state w t =
   State_codec.put_bytes w t.regs;

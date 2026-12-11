@@ -61,8 +61,8 @@ val create :
     ({!Y8950.output_enabled}). The first output sample is the first one that starts at or
     after [now]: the one [now] falls inside would cover cycles before sound
     began, and is dropped. Raises [Invalid_argument] unless
-    [0 < rate <= clock_hz], [now >= 0], [psg] has at least 14 entries and
-    [music] and [fmpac], if given, have 64. *)
+    [0 < rate <= clock_hz], [now >= 0], [psg] has at least 14 entries,
+    [music] and [fmpac], if given, have 64 and [y8950], if given, 256. *)
 
 val render : t -> until:int -> unit
 (** Mix the T-states from {!position} to [until]. Nothing happens when

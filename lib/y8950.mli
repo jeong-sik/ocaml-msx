@@ -7,9 +7,11 @@
 
     Port 0xC0 written latches a register number; read, it gives the
     status. Port 0xC1 writes and reads the latched register. Every register
-    reads back the value last written, except 05h (the music keyboard: none
-    is plugged, so 0xFF), 0Fh, 13h, 14h and 1Ah (the ADPCM unit's data:
-    0, 0, 0 and 0xFF while it does nothing) and 19h (the I/O pins).
+    reads back the value last written, except 04h (a write with bit 7 set
+    clears the flags and is not kept), 05h (the music keyboard: none is
+    plugged, so 0xFF), 0Fh, 13h, 14h and 1Ah (the ADPCM unit's data: 0, 0,
+    0 and 0xFF while it does nothing), 16h and 17h (bits 6-7 and 0-2 kept)
+    and 19h (the I/O pins).
 
     Time is the Z80 T-state; the chip's clock is the Z80's. Timer 1 counts
     every 288 T-states (4 chip samples, 80.5 us), timer 2 every 1152 (322
@@ -22,8 +24,10 @@
     timer 2, bit 4 end of sample, bit 3 buffer ready, bit 0 ADPCM busy;
     bits 1 and 2 always read 1, which tells a Y8950 from a YM3526. Register
     04h with bit 7 clear takes bits 3-6 as masks: a masked flag is still
-    set but reads 0 and raises no IRQ, and it shows when unmasked. With
-    bit 7 set it clears the flags instead. The IRQ line is low (active)
+    set but reads 0 and raises no IRQ. The next such write keeps it when
+    it unmasks the flag, which then shows, and clears it when the flag
+    stays masked (openMSX changeStatusMask). With bit 7 set, 04h clears
+    the flags instead. The IRQ line is low (active)
     while an unmasked flag is set.
 
     The ADPCM unit does nothing yet: its registers are kept, the buffer
@@ -73,14 +77,17 @@ val reg_io_data : int
 
 val output_enabled : int -> int -> bool
 (** [output_enabled io_control io_data]: whether the Philips Music Module
-    lets the chip's sound out. Its I/O pin 3 does (openMSX
-    MusicModulePeriphery: a pin set as an input reads 1). *)
+    (NMS-1205) lets the chip's sound out. Its I/O pin 3 does (openMSX
+    MusicModulePeriphery: a pin set as an input reads 1). The Panasonic
+    FS-CA1 inverts the pin (openMSX PanasonicAudioPeriphery); this machine
+    models the Philips cartridge. *)
 
 (** {1 Save state} *)
 
 val write_state : State_codec.writer -> t -> unit
-(** The registers, the latch, the status and its mask, and each timer's
-    value, whether it runs and the T-state of its next overflow. *)
+(** The registers, the latch, the status and its mask, and the T-state of
+    each timer's next overflow. Whether a timer runs is its start bit in
+    R#4. *)
 
 val read_state : State_codec.reader -> t
 (** Refuses a status whose IRQ bit disagrees with its flags and mask, a

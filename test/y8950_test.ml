@@ -76,6 +76,17 @@ let timers () =
   wr y ~at:5000 0x04 0x5a;
   check "unmasked later, the flag it set shows and pulls the line (openMSX)"
     (status y ~at:5000 = 0x80 lor 0x20 lor id && Y8950.irq_from y <= 5000);
+  wr y ~at:5001 0x04 0x80;
+  check "rewriting R#4 with the start bit held keeps the timer's grid"
+    (Y8950.irq_from y = 5 * 1152);
+  (* an R#4 write that keeps a flag masked clears it *)
+  let y = Y8950.create () in
+  wr y ~at:0 0x03 0xff;
+  wr y ~at:0 0x04 0x7a;
+  wr y ~at:2000 0x04 0x7a;
+  wr y ~at:2001 0x04 0x5a;
+  check "a flag cleared while masked does not show when unmasked" (status y ~at:2001 = id);
+  check "the next overflow sets it again" (status y ~at:2304 = 0x80 lor 0x20 lor id);
   (* both timers; a long gap folds the overflows *)
   let y = Y8950.create () in
   wr y ~at:0 0x02 0x00;
@@ -179,6 +190,30 @@ let in_machine () =
     check "restored: the timer goes on as in the original"
       (Msx.serialize r = Msx.serialize t && Msx.mem_read r 0x8000 = Msx.mem_read t 0x8000)
 
+(* A state whose Y8950 block (the last one) is changed: the status, the
+   mask. *)
+let restore_refusals () =
+  let t = machine () in
+  Msx.insert_msx_audio t;
+  Msx.port_out t 0xc0 0x04;
+  Msx.port_out t 0xc1 0x60;
+  let s = Msx.serialize t in
+  let header = String.length "OCAML-MSX\000" + 1 + 16 in
+  let p = String.sub s header (String.length s - header) in
+  let status_at = String.length p - 32 and mask_at = String.length p - 24 in
+  let forged at v =
+    let b = Bytes.of_string p in
+    Bytes.set_int64_be b at (Int64.of_int v);
+    let p = Bytes.to_string b in
+    Printf.sprintf "OCAML-MSX\000%c" (Char.chr State_codec.format) ^ Digest.string p ^ p
+  in
+  let error state = match Msx.restore ~state with Ok _ -> "restored" | Error e -> e in
+  check "the forging keeps a state the build takes" (error (forged status_at 0x88) = "restored");
+  check "a flag the mask lets through without the IRQ bit is refused"
+    (error (forged status_at 0x08) = "Y8950 IRQ bit disagrees with its flags");
+  check "a status with bit 1 set is refused" (error (forged status_at 0x8a) = "invalid Y8950 status");
+  check "a mask outside bits 3-6 is refused" (error (forged mask_at 0x07) = "invalid Y8950 status mask")
+
 (* --- the sound *)
 
 let rate = 44100
@@ -248,13 +283,42 @@ let sound () =
     take t
   in
   let early = run 0 and late = run 3 in
-  check "a late start plays the same samples for a later note" (early = late && peak early > 2000)
+  check "a late start plays the same samples for a later note" (early = late && peak early > 2000);
+  (* ejecting one FM chip leaves the others playing: a wave that swings,
+     not a level held *)
+  let swings a = Array.fold_left max min_int a - Array.fold_left min max_int a > 1000 in
+  let rom = Bytes.make 0x4000 '\xff' in
+  let fmpac = match Fmpac.create rom with Ok f -> f | Error e -> failwith e in
+  let t = program_machine [ 0x18; 0xfe ] in
+  Msx.insert_msx_audio t;
+  Msx.insert_fmpac t fmpac;
+  Msx.start_audio t ~rate;
+  voice t;
+  key t true;
+  Msx.step t ~frames:1;
+  Msx.eject_slot1 t;
+  ignore (take t);
+  Msx.step t ~frames:2;
+  check "the FM-PAC ejected: MSX-AUDIO plays on" (swings (take t));
+  let t = Msx.create_with ~msx_music:true ~machine:{ Msx.ram_kb = 64; vram_kb = 128; roms = [ ""; ""; "" ] } in
+  Msx.port_out t 0xaa 0x50;
+  Msx.insert_msx_audio t;
+  Msx.start_audio t ~rate;
+  (* MSX-MUSIC: instrument 1 at full volume, F-number 0x15A, block 4, key on *)
+  List.iter (fun (r, v) -> Msx.port_out t 0x7c r; Msx.port_out t 0x7d v)
+    [ (0x30, 0x10); (0x10, 0x5a); (0x20, 0x19) ];
+  Msx.step t ~frames:1;
+  Msx.eject_msx_audio t;
+  ignore (take t);
+  Msx.step t ~frames:2;
+  check "MSX-AUDIO ejected: MSX-MUSIC plays on" (swings (take t))
 
 let () =
   status_flags ();
   timers ();
   registers ();
   in_machine ();
+  restore_refusals ();
   sound ();
   if !failures > 0 then begin
     Printf.eprintf "%d failure(s)\n%!" !failures;

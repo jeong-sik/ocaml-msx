@@ -144,8 +144,9 @@ val eject_slot1 : t -> unit
 val slot1 : t -> slot1
 
 val insert_msx_audio : t -> unit
-(** Plug an MSX-AUDIO cartridge with no ROM, as openMSX's "audio"
-    extension: a Y8950 ({!Y8950}) on ports 0xC0 (latch, status) and 0xC1
+(** Plug an MSX-AUDIO cartridge with no ROM: the Y8950 ({!Y8950}) of
+    openMSX's "audio" extension, without that extension's 8-bit DAC on
+    port 0x0A and its MIDI ports, on ports 0xC0 (latch, status) and 0xC1
     (data), from this T-state on, at reset. It takes no slot, so it goes
     with any cartridge. Software that drives the ports finds the chip by
     its status (bits 1 and 2 read 1); software that calls the MSX-AUDIO
