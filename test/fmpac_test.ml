@@ -292,10 +292,9 @@ let rules () =
     (large = small)
 
 let header = 27
-(* Format 13 appends the disk interface's tag (8 bytes, none here) and
-   format 14 whether an MSX-AUDIO is plugged (1 byte, none here); the
-   checks below forge format 12 states, which end before both. *)
-let after_v12 = 8 + 1
+(* The checks below forge format 12 states, which end before what later
+   formats append (Save_formats). *)
+let after_v12 = Save_formats.after 12
 let payload s = String.sub s header (String.length s - header - after_v12)
 let wrap v p = Printf.sprintf "OCAML-MSX\000%c" (Char.chr v) ^ Digest.string p ^ p
 

@@ -205,11 +205,8 @@ let () =
   Msx.step m ~frames:1;
   check "machine clock after 60 frames" (seconds m = 31);
   let header_size = String.length "OCAML-MSX\000" + 1 + 16 in
-  (* v7-v9 appended 25 bytes, then the YM2413 latch and 64 registers; v10
-     the MSX-MUSIC flag (1 byte) and its ROM (8 bytes of length, no ROM);
-     v11 the SCC+ mode register and the SCC, v12 the slot 1 tag, v13 the
-     disk interface tag, v14 the MSX-AUDIO flag (see state_test). *)
-  let after_v6 = 25 + (8 * (1 + 64)) + 1 + 8 + (8 + (8 * ((5 * 32) + (5 * 3) + 3 + (5 * 3)))) + 8 + 8 + 1 in
+  (* what formats 7 on append (Save_formats) *)
+  let after_v6 = Save_formats.after 6 in
   let payload = String.sub state header_size (String.length state - header_size - after_v6) in
   let v6 = "OCAML-MSX\000\006" ^ Digest.string payload ^ payload in
   List.iter

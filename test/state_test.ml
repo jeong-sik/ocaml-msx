@@ -179,33 +179,13 @@ let () =
           (Msx.serialize m = current)
     | Error e -> failwith e
   in
-  (* v9 appends the YM2413 address latch and its 64 registers, v10 whether
-     MSX-MUSIC is built in (1 byte) and its ROM (8 bytes of length, no ROM
-     here), v11 the SCC+ mode register and the SCC: 5 x 32 waveform bytes,
-     3 x 5 periods and volumes, enable, deformation and its timer, and 3 x 5
-     channel anchors and latched levels, 8 bytes each; v12 the slot 1
-     cartridge's tag (8 bytes, none here); v13 the disk interface's tag (8
-     bytes, none here; no inter-slot return is pending); v14 whether an
-     MSX-AUDIO is plugged (1 byte, none here); v15 its ADPCM unit (nothing
-     without one); v16 only a new slot 1 tag (nothing here). *)
-  let v16_bytes = 0 in
-  let v15_bytes = v16_bytes in
-  let v14_bytes = 1 + v15_bytes in
-  let v13_bytes = 8 + v14_bytes in
-  let v12_bytes = 8 + v13_bytes in
-  let v11_bytes = (8 + (8 * ((5 * 32) + (5 * 3) + 3 + (5 * 3)))) + v12_bytes in
-  let v10_bytes = 1 + 8 + v11_bytes in
-  let v9_bytes = (8 * (1 + 64)) + v10_bytes in
-  check_legacy 6 (25 + v9_bytes) (fresh ());
-  check_legacy 7 (9 + v9_bytes) t;
-  check_legacy 8 v9_bytes t;
-  check_legacy 9 v10_bytes t;
-  check_legacy 10 v11_bytes t;
-  check_legacy 11 v12_bytes t;
-  check_legacy 12 v13_bytes t;
-  check_legacy 13 v14_bytes t;
-  check_legacy 14 v15_bytes t;
-  check_legacy 15 v16_bytes t;
+  (* What each later format appends (Save_formats): the machines here have
+     no MSX-MUSIC ROM, slot 1 cartridge, disk interface, MSX-AUDIO or
+     Moonsound. *)
+  check_legacy 6 (Save_formats.after 6) (fresh ());
+  for version = 7 to State_codec.format - 1 do
+    check_legacy version (Save_formats.after version) t
+  done;
   let t = fresh () in
   Msx.load_disk ~interface_rom:false t (String.init 737280 (fun i -> Char.chr (i land 255)));
   same "mounted disk bytes restored" t (restored t);

@@ -50,8 +50,8 @@ type y8950 = {
 (** An MSX-AUDIO as the mix starts from it. *)
 
 val create :
-  ?music:int array -> ?fmpac:int array -> ?y8950:y8950 -> ?scc:Scc.t * int -> rate:int ->
-  now:int -> psg:int array -> click:bool -> unit -> t
+  ?music:int array -> ?fmpac:int array -> ?y8950:y8950 -> ?scc:Scc.t * int ->
+  ?moonsound:Bytes.t -> rate:int -> now:int -> psg:int array -> click:bool -> unit -> t
 (** Sound from T-state [now] on. [psg] holds the PSG registers (R#0-R#13
     are read), [click] whether PPI port C bit 7 is high, [music] the 64
     registers of MSX-MUSIC's YM2413 and [fmpac] those of an FM-PAC's; a
@@ -67,11 +67,18 @@ val create :
     {!Opl.mix} unit (openMSX's volumes 12000 and 21000; see
     msx_audio.ml), the ADPCM unit's {!Y8950_adpcm.level} as two of those
     units, while its cartridge's I/O pin 3 lets them out
-    ({!Y8950.output_enabled}). The first output sample is the first one that starts at or
+    ({!Y8950.output_enabled}). [moonsound] holds the 512 registers of a
+    Moonsound's FM part ({!Moonsound}): its OPL3 starts as {!Opl3.create}
+    has it at the sample that holds [now], one every 684 clocks of
+    33.8688 MHz (about 72.29 T-states), and the mean of its outputs A and
+    B weighs 17/21 of a PSG level unit per unit at the mix level of -9 dB
+    the chip starts with (openMSX's volumes 17000 and 21000; see
+    msx_audio.ml). The first output sample is the first one that starts at or
     after [now]: the one [now] falls inside would cover cycles before sound
     began, and is dropped. Raises [Invalid_argument] unless
     [0 < rate <= clock_hz], [now >= 0], [psg] has at least 14 entries,
-    [music] and [fmpac], if given, have 64 and [y8950], if given, 256. *)
+    [music] and [fmpac], if given, have 64, [y8950], if given, 256 and
+    [moonsound], if given, 512. *)
 
 val render : t -> until:int -> unit
 (** Mix the T-states from {!position} to [until]. Nothing happens when
@@ -129,6 +136,18 @@ val y8950_write : t -> at:int -> int -> int -> unit
 val set_y8950 : t -> at:int -> y8950 option -> unit
 (** From T-state [at] on, mix this MSX-AUDIO (a cartridge was plugged), or
     none. The chip starts as {!create} starts one. *)
+
+val moonsound_write : t -> at:int -> int -> int -> unit
+(** [moonsound_write t ~at r v]: the Moonsound's FM register [r]
+    (000h-1FFh, as {!Moonsound.data_register} names it) takes [v] at
+    T-state [at]. Mixes up to [at] first; the chip uses the value from its
+    next sample on. Raises [Invalid_argument] when [at] is before
+    {!position}, or without a Moonsound ({!set_moonsound}). *)
+
+val set_moonsound : t -> at:int -> Bytes.t option -> unit
+(** From T-state [at] on, mix a Moonsound's FM part starting from these
+    512 registers (a cartridge was plugged), or none. The chip starts as
+    {!create} starts one. *)
 
 val take : t -> Bytes.t
 (** The output samples finished since the last [take], 16-bit signed little

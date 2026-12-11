@@ -183,6 +183,20 @@ val eject_msx_audio : t -> unit
 
 val msx_audio_inserted : t -> bool
 
+val insert_moonsound : t -> unit
+(** Plug a Sunrise Moonsound, from this T-state on, at power-on, in place
+    of the one there was: its YMF278B's FM part ({!Moonsound}, an OPL3)
+    on ports 0xC4-0xC7. It takes no slot, so it goes with any cartridge
+    and with an MSX-AUDIO (0xC0-0xC3). A timer flag the chip does not mask
+    pulls the Z80's interrupt line, as the VDP's does. The FM part joins
+    the sound ({!Msx_audio.set_moonsound}). The wave part (ports
+    0x7E/0x7F) is not there yet: 0x7E and 0x7F answer nothing. *)
+
+val eject_moonsound : t -> unit
+(** Ports 0xC4-0xC7 answer nothing again. *)
+
+val moonsound_inserted : t -> bool
+
 val cart_mapper : t -> cart_mapper
 (** The mapper the plugged-in cart is using ([Flat] when none/plain, [Ram64]
     for a RAM cartridge). *)

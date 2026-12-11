@@ -10,17 +10,20 @@ let sample_min = -32768
 
 (* The mix is summed in 1/[scale] of a PSG level unit so that every weight
    is a whole number: the key click's 65024/21 asks for 21, the FM-PAC's
-   13/9 of MSX-MUSIC for 9; 63 holds both. Scaling every weight by one
-   factor leaves every rounded sample as it was. The PSG and MSX-MUSIC's
-   YM2413 weigh 1, as they did before the click came. *)
-let scale = 63
+   13/9 of MSX-MUSIC for 9, the Moonsound's mix levels and its two
+   outputs' mean for 32; 63 x 32 holds them all. Scaling every weight by
+   one factor leaves every rounded sample as it was. The PSG and
+   MSX-MUSIC's YM2413 weigh 1, as they did before the click came. The
+   weights below were worked out at 63 and are kept so, times [wide]. *)
+let wide = 32
+let scale = 63 * wide
 let psg_weight = scale
 let music_weight = scale
 
 (* The FM-PAC's YM2413 at 13/9 of MSX-MUSIC's: openMSX 21.0 gives the
    FM-PAC volume 13000 (share/extensions/fmpac.xml) and MSX-MUSIC 9000
    (share/machines/C-BIOS_MSX2+.xml), both the same YM2413 core. *)
-let fmpac_weight = 91
+let fmpac_weight = 91 * wide
 
 (* The Y8950 at 12/21 of a PSG level unit per Opl unit. openMSX 21.0
    gives MSX-AUDIO volume 12000 (share/extensions/audio.xml) against the
@@ -28,7 +31,7 @@ let fmpac_weight = 91
    2047) by 1/2048 (Y8950.cc DB2LIN_AMP_BITS) to one unit, as it does a
    PSG channel at volume 15 (AY8910.cc). Here a PSG channel at volume 15
    is 4096 and a full Opl channel 4084, taken as 4096: 63 x 12 / 21. *)
-let y8950_weight = 36
+let y8950_weight = 36 * wide
 
 (* The ADPCM unit's output in Opl units. openMSX 21.0 adds its sample
    (Y8950Adpcm::calcSample, a full-scale level at envelope 255 about 2040)
@@ -42,7 +45,28 @@ let adpcm_to_opl = 2
    (KeyClick.cc, DACSound8U.cc), at volume 16000 against the PSG's 21000
    (share/machines/C-BIOS_MSX2+.xml), and a PSG channel at volume 15 one
    unit (AY8910.cc): 127/128 x 16000/21000 x 4096 = 65024/21 = 195072/63. *)
-let click_high = 195072
+let click_high = 195072 * wide
+
+(* The Moonsound's FM part per unit of each of its outputs A and B.
+   openMSX 21.0 gives the Moonsound volume 17000
+   (share/extensions/moonsound.xml) against the PSG's 21000, and scales
+   its YMF262 by 1/4096 (YMF262::getAmplificationFactorImpl), where a
+   channel at full volume is about 4084, as one is here; the YMF278B's
+   mix level starts at -9 dB, 6/16, on both sides (YMF262::reset,
+   setMixLevel 0x1B). The mono mix is the outputs' mean:
+   63 x 32 x 17/21 x 6/16 / 2 = 306. *)
+let moonsound_fm_weight = 306
+
+(* The YMF278B's OPL3 makes a sample every 684 clocks of 33.8688 MHz:
+   13602271/188160 T-states (about 72.29). Sample [k] holds from the
+   first T-state at or after its start. *)
+let opl3_num = 13602271
+let opl3_den = 188160
+
+let opl3_boundary k = ((k / opl3_den) * opl3_num) + ((((k mod opl3_den) * opl3_num) + opl3_den - 1) / opl3_den)
+
+(* The sample holding T-state [c]: the last k with [opl3_boundary k <= c]. *)
+let opl3_index_at c = ((c / opl3_num) * opl3_den) + ((c mod opl3_num) * opl3_den / opl3_num)
 
 type t = {
   rate : int;
@@ -75,6 +99,10 @@ type t = {
   mutable scc_next : int;  (** T-state of its next sample; [max_int] without it *)
   mutable scc_level : int;  (** the SCC sample being held, channels summed *)
   mutable scc_stale : bool;  (** the SCC was written since [scc_level] *)
+  mutable opl3 : Opl3.t option;  (** a Moonsound's FM part *)
+  mutable opl3_index : int;  (** the sample it holds *)
+  mutable opl3_next : int;  (** T-state where its next sample starts; [max_int] without it *)
+  mutable opl3_level : int;  (** its sample being held, weighted *)
 }
 
 (* [j * clock_hz / rate] without forming the product, which passes 2^62
@@ -101,7 +129,7 @@ let click_level high = if high then click_high else 0
 let scc_from t scc ~weight ~at =
   let k = at / Scc.sample_cycles in
   t.scc <- Some scc;
-  t.scc_weight <- weight;
+  t.scc_weight <- weight * wide;
   t.scc_level <- Scc.output scc k;
   t.scc_stale <- false;
   t.scc_next <- (k + 1) * Scc.sample_cycles
@@ -136,9 +164,28 @@ let y8950_enabled periphery chip =
 
 let any_fm t = t.music <> None || t.fmpac <> None || t.y8950 <> None
 
+let opl3_level chip =
+  let l, r = Opl3.output chip in
+  moonsound_fm_weight * (l + r)
+
+(* The Moonsound's OPL3 holding the sample that holds T-state [at]. *)
+let opl3_from t ~at registers =
+  let k = opl3_index_at at in
+  let chip = Opl3.create ~tick:k ~registers in
+  Opl3.sample chip;
+  t.opl3 <- Some chip;
+  t.opl3_index <- k;
+  t.opl3_next <- opl3_boundary (k + 1);
+  t.opl3_level <- opl3_level chip
+
+let no_opl3 t =
+  t.opl3 <- None;
+  t.opl3_next <- max_int;
+  t.opl3_level <- 0
+
 let adpcm_level = function Some a -> Y8950_adpcm.level a | None -> 0
 
-let create ?music ?fmpac ?y8950 ?scc ~rate ~now ~psg ~click () =
+let create ?music ?fmpac ?y8950 ?scc ?moonsound ~rate ~now ~psg ~click () =
   if rate <= 0 || rate > clock_hz then invalid_arg "Msx_audio.create: need 0 < rate <= 3579545";
   if now < 0 then invalid_arg "Msx_audio.create: negative T-state";
   let index = index_at rate now in
@@ -180,9 +227,14 @@ let create ?music ?fmpac ?y8950 ?scc ~rate ~now ~psg ~click () =
     scc_weight = 0;
     scc_next = max_int;
     scc_level = 0;
-    scc_stale = false }
+    scc_stale = false;
+    opl3 = None;
+    opl3_index = 0;
+    opl3_next = max_int;
+    opl3_level = 0 }
   in
   (match scc with Some (chip, weight) -> scc_from t chip ~weight ~at:now | None -> ());
+  Option.iter (opl3_from t ~at:now) moonsound;
   t
 
 let position t = t.at
@@ -217,7 +269,7 @@ let finish t =
 let level t =
   (psg_weight * Psg.level t.psg) + (music_weight * t.music_level)
   + (fmpac_weight * t.fmpac_level) + t.click
-  + (t.scc_weight * t.scc_level)
+  + (t.scc_weight * t.scc_level) + t.opl3_level
   + (if t.y8950_on then y8950_weight * (t.y8950_level + (adpcm_to_opl * t.adpcm_level)) else 0)
 
 let render t ~until =
@@ -227,7 +279,7 @@ let render t ~until =
      t.scc_stale <- false
    | Some _ | None -> ());
   while t.at < until do
-    let e = min (min (min t.psg_next t.music_next) t.scc_next) (min t.stop until) in
+    let e = min (min (min t.psg_next t.music_next) (min t.scc_next t.opl3_next)) (min t.stop until) in
     t.sum <- t.sum + (level t * (e - t.at));
     t.at <- e;
     if e = t.stop then finish t;
@@ -264,6 +316,15 @@ let render t ~until =
          t.adpcm_level <- Y8950_adpcm.level a
        | None -> ());
       t.music_next <- e + opll_cycles
+    end;
+    if e = t.opl3_next then begin
+      match t.opl3 with
+      | Some chip ->
+        Opl3.sample chip;
+        t.opl3_level <- opl3_level chip;
+        t.opl3_index <- t.opl3_index + 1;
+        t.opl3_next <- opl3_boundary (t.opl3_index + 1)
+      | None -> ()
     end
   done
 
@@ -347,6 +408,19 @@ let set_y8950 t ~at chip =
     t.adpcm <- None;
     t.adpcm_level <- 0;
     if not (any_fm t) then t.music_next <- max_int
+
+let moonsound_write t ~at r v =
+  match t.opl3 with
+  | None -> invalid_arg "Msx_audio.moonsound_write: no Moonsound"
+  | Some chip ->
+    catch_up t ~at "Msx_audio.moonsound_write";
+    Opl3.write chip r v
+
+let set_moonsound t ~at registers =
+  catch_up t ~at "Msx_audio.set_moonsound";
+  match registers with
+  | Some registers -> opl3_from t ~at registers
+  | None -> no_opl3 t
 
 (* The canonical RIFF WAVE layout: a "fmt " chunk of 16 bytes for PCM
    (format 1), then the "data" chunk. *)
