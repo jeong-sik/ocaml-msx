@@ -92,6 +92,7 @@ let parse_tap_keys spec =
     (String.split_on_char ',' spec)
 let assert_boot = ref false
 let msx_music = ref true
+let sound_cart = ref ""
 
 let contains_sub hay needle =
   let n = String.length needle and m = String.length hay in
@@ -179,6 +180,9 @@ let () =
       ("--watch-mem", Arg.Set_string watch_mem, "A,B,C  RAM 쓰기 감시 (hex, 콤마 구분)");
       ("--frames", Arg.Int (fun n -> frames := n), "N  실행할 프레임");
       ("--roms", Arg.String (fun s -> rom_dir := s), "DIR  C-BIOS roms 디렉터리");
+      ( "--sound-cart",
+        Arg.Set_string sound_cart,
+        "scc|snatcher|sd-snatcher|expanded  슬롯 2 에 ROM 없는 사운드 카트 (빈 SCC, SCC+)" );
       ( "--no-msx-music",
         Arg.Clear msx_music,
         "  MSX-MUSIC 없이 (기본은 --roms 의 cbios_music.rom 을 슬롯 3-1 에)" );
@@ -205,6 +209,20 @@ let () =
     if !cart <> "" || !disk <> "" then
       failwith "--ram-cart takes slot 2: it cannot be used with --cart or --disk";
     Msx.insert_ram_cartridge t
+  end;
+  if !sound_cart <> "" then begin
+    if !cart <> "" || !ram_cart then
+      failwith "--sound-cart takes slot 2: it cannot be used with --cart or --ram-cart";
+    let mapper : Msx.cart_mapper =
+      match !sound_cart with
+      | "scc" -> Scc_cart
+      | "snatcher" -> Scc_plus Snatcher
+      | "sd-snatcher" -> Scc_plus Sd_snatcher
+      | "expanded" -> Scc_plus Expanded
+      | other -> Printf.ksprintf failwith "unknown --sound-cart %s" other
+    in
+    Msx.load_cartridge ~mapper t "";
+    Printf.printf "sound cart=%s\n" (Rom_db.mapper_name mapper)
   end;
   if !cart <> "" then begin
     let rom = read_file !cart in
