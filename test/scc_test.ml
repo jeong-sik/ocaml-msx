@@ -530,8 +530,8 @@ let cart_scc_plus () =
   mw t mode_reg 0x00;
   mw t 0x9000 0x0f;
   check "and lands in RAM" (rd t 0x9800 = 0x22);
-  (* a sound cart's buffer holds no ROM: boot_disk mounts the disk
-     interface ROM over it, as its doc says *)
+  (* the disk interface has slot 3-3: boot_disk leaves a sound cart in
+     slot 2 *)
   let booted mapper =
     let t = machine () in
     Msx.load_cartridge ~mapper t "";
@@ -540,8 +540,8 @@ let cart_scc_plus () =
     | Error e -> failwith e
     | Ok () -> Msx.cart_mapper t
   in
-  check "boot_disk replaces an SCC+ cart" (booted (Msx.Scc_plus Snatcher) = Msx.Flat);
-  check "and an empty SCC cart" (booted Msx.Scc_cart = Msx.Flat);
+  check "boot_disk keeps an SCC+ cart" (booted (Msx.Scc_plus Snatcher) = Msx.Scc_plus Snatcher);
+  check "and an empty SCC cart" (booted Msx.Scc_cart = Msx.Scc_cart);
   check "too many bytes for the RAM are refused"
     (match Msx.load_cartridge ~mapper:(Msx.Scc_plus Snatcher) t (String.make 0x10001 'x') with
      | exception Invalid_argument _ -> true
@@ -686,9 +686,10 @@ let reenvelope version payload =
   "OCAML-MSX\000" ^ String.make 1 (Char.chr version) ^ Digest.string payload ^ payload
 
 (* What format 11 appends: the SCC+ mode register and the SCC; then what
-   later formats append (format 12's empty slot 1 tag). *)
+   later formats append (format 12's empty slot 1 tag, format 13's disk
+   interface tag). *)
 let v11_bytes = 8 + (8 * ((5 * 32) + (5 * 3) + 3 + (5 * 3)))
-let after_v11 = 8
+let after_v11 = 8 + 8
 
 let as_format_10 state =
   reenvelope 10 (String.sub state header (String.length state - header - v11_bytes - after_v11))

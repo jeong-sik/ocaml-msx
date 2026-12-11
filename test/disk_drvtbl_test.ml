@@ -50,8 +50,8 @@ let () =
    | Error e -> check ("boot_disk: " ^ e) false
    | Ok () ->
      check "DRVTBL says one drive" (Msx.mem_read t 0xfb21 = 1);
-     (* the interface ROM boot_disk mounts sits in slot 2, not expanded *)
-     check "DRVTBL names slot 2 for the interface" (Msx.mem_read t 0xfb22 = 2);
+     (* the interface ROM boot_disk mounts sits in slot 3-3 *)
+     check "DRVTBL names slot 3-3 for the interface" (Msx.mem_read t 0xfb22 = 0x8f);
      Msx.step t ~frames:2;
      let got = Msx.mem_read t result_addr in
      check

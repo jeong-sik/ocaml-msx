@@ -296,3 +296,8 @@
  (name fmpac_test)
  (modules fmpac_test)
  (libraries msx))
+
+(test
+ (name disk_rom_slot_test)
+ (modules disk_rom_slot_test)
+ (libraries msx))

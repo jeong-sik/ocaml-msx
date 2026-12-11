@@ -96,7 +96,10 @@ let in_slot1 () =
   check "ejected: slot 1 reads 0xFF" (Msx.mem_read t 0x4000 = 0xff)
 
 let header = 27
-let payload s = String.sub s header (String.length s - header)
+(* Format 13 appends the disk interface's tag (8 bytes, none here); the
+   checks below forge format 12 states, which end before it. *)
+let v13_bytes = 8
+let payload s = String.sub s header (String.length s - header - v13_bytes)
 let wrap v p = Printf.sprintf "OCAML-MSX\000%c" (Char.chr v) ^ Digest.string p ^ p
 
 (* Format 12 appends the slot 1 tag (8 bytes) and the cartridge after it. *)
