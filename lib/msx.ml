@@ -1711,6 +1711,7 @@ let replay_ppi = 0xff
 let replay_slot3 = 0xae
 let replay_ppi_slot2 = 0xfb
 let replay_slot3_slot2 = 0xaa
+let slttbl_slot3 = 0xfcc8
 
 let boot_disk t =
   if Bytes.length t.disk = 0 then Error "no disk loaded"
@@ -1766,6 +1767,10 @@ let boot_disk t =
       mem_write t (0xfcc5 + i) 0x00;
       mem_write t (0xf340 + i) 0x8b
     done;
+    (* SLTTBL holds each expanded slot's secondary slot register as the BIOS
+       last wrote it; slot 3's is the one set above, page 1 on the
+       interface. *)
+    mem_write t slttbl_slot3 t.slot3_sel;
     (* What a real disk ROM's INIT leaves for the BIOS, which the warm-up
        replay skips (#147). Europa Sensen's boot sector needs both:
        - DRVTBL (0xFB21): drive count, then the interface's slot id. It halts

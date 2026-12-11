@@ -55,9 +55,8 @@ type t
     [Scc_plus] is Konami's SCC+ sound cartridge ({!Scc_plus}): an SCC-I and
     64KB or 128KB of RAM, no ROM. Plug the two with
     [load_cartridge ~mapper] and an empty string (for [Scc_plus], bytes to
-    put at the front of its RAM). They share slot 2's buffer with the disk
-    interface ROM: {!load_disk} with an interface ROM, and {!boot_disk},
-    replace them. *)
+    put at the front of its RAM). The disk interface has slot 3-3 of its
+    own, so they stay next to a disk ({!load_disk}, {!boot_disk}). *)
 type cart_mapper =
   | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Neo8 | Neo16 | Ram64
   | Scc_cart | Scc_plus of Scc_plus.kind
@@ -112,8 +111,9 @@ val load_cartridge : ?mapper:cart_mapper -> t -> string -> unit
 val insert_ram_cartridge : t -> unit
 (** Plug a 64KB RAM cartridge into slot 2, as openMSX's [-extb ram64k] does:
     RAM over all four pages, every byte 0xFF, slot 2 not expanded. It replaces
-    a ROM cartridge. The disk interface ROM shares the cartridge's storage, so
-    a RAM cart and a disk do not mix: {!load_disk} replaces the RAM cart.
+    a ROM cartridge. It does not mix with the disk warm-up: C-BIOS puts the
+    system area (pages 2 and 3) in this cart, and {!boot_disk} moves those
+    pages to slot 3-2, away from it.
     Some MSX1 tape loaders look for RAM by switching primary slots only; the
     NMS8250's RAM sits in expanded slot 3-2, and this cart gives them RAM in
     a primary slot. *)

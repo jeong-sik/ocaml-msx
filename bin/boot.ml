@@ -150,7 +150,7 @@ let () =
       ("--disk", Arg.Set_string disk, "PATH  플로피 이미지(.dsk) — 드라이브 A.");
       ( "--ram-cart",
         Arg.Set ram_cart,
-        "  슬롯 2 에 64KB RAM 카트 (openMSX -extb ram64k). --cart 와 같이 못 쓴다." );
+        "  슬롯 2 에 64KB RAM 카트 (openMSX -extb ram64k). --cart·--disk 와 같이 못 쓴다." );
       ( "--rtc-time",
         Arg.Set_string rtc_time,
         "host|YYYY-MM-DDTHH:MM:SS  RTC 시작 시각 (없으면 00-00-00 00:00:00)" );
@@ -166,7 +166,7 @@ let () =
         "  720프레임 워밍업 뒤 Disk ROM 2차 호출 재생 (게임 화면 경로)" );
       ( "--disk-real",
         Arg.Set disk_real,
-        "  실 디스크 ROM 코드를 cart 에 (DISK_ROM env 로 경로, 기본 --roms 의 cbios_disk.rom)" );
+        "  실 디스크 ROM 을 슬롯 3-3 에 (DISK_ROM env 로 경로, 기본 --roms 의 cbios_disk.rom)" );
       ( "--cart-mapper",
         Arg.String (fun s -> cart_mapper := s),
         "NAME  mapper override: plain|ascii8|ascii16|konami|konami-scc|koei|neo8|neo16" );
@@ -218,7 +218,11 @@ let () =
      swallows every following statement (run loop, prints), so a no-cart boot
      (BIOS only or disk) ran nothing and exited silently. *)
   if !ram_cart then begin
-    if !cart <> "" then failwith "--ram-cart takes slot 2: it cannot be used with --cart";
+    (* With a RAM cart, C-BIOS puts the system area (pages 2 and 3) in it;
+       the disk warm-up replay moves those pages to slot 3-2 and strands
+       it. *)
+    if !cart <> "" || !disk <> "" then
+      failwith "--ram-cart takes slot 2: it cannot be used with --cart or --disk";
     Msx.insert_ram_cartridge t
   end;
   (* A SRAM file is read before the run and written after it. A file that

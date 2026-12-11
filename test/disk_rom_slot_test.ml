@@ -44,22 +44,26 @@ let plain_cart =
 (* A 128KB Konami MegaROM: each 8KB segment starts with its own number. *)
 let konami_cart = String.init 0x20000 (fun i -> if i land 0x1fff = 0 then Char.chr (i lsr 13) else '\000')
 
-(* Boot sector: at +0x1E JP 0xC080, which loops (JR $). *)
 let sector_bytes = 512
-let idle_disk () =
-  let b = Bytes.make (720 * 1024) '\000' in
-  List.iteri (fun i v -> Bytes.set b (0x1e + i) (Char.chr v)) [ 0xc3; 0x80; 0xc0 ];
-  List.iteri (fun i v -> Bytes.set b (0x80 + i) (Char.chr v)) [ 0x18; 0xfe ];
-  Bytes.to_string b
-
-(* Boot sector that reads sector 5 through H.PHYD (as Europa Sensen's
-   does) and stores its first byte at 0xC0F0. *)
 let marker_sector = 5
 let marker = 0x77
 let result_addr = 0xc0f0
 
+(* Boot sector: at +0x1E JP 0xC080, which loops (JR $). Sector 5 starts
+   with the marker. *)
+let idle_disk () =
+  let b = Bytes.make (720 * 1024) '\000' in
+  List.iteri (fun i v -> Bytes.set b (0x1e + i) (Char.chr v)) [ 0xc3; 0x80; 0xc0 ];
+  List.iteri (fun i v -> Bytes.set b (0x80 + i) (Char.chr v)) [ 0x18; 0xfe ];
+  Bytes.set b (marker_sector * sector_bytes) (Char.chr marker);
+  Bytes.to_string b
+
+(* Boot sector that reads sector 5 through H.PHYD (as Europa Sensen's
+   does) and stores its first byte at 0xC0F0. *)
+
+let buffer = 0xc100
+
 let hphyd_disk () =
-  let buffer = 0xc100 in
   let code =
     [ 0xd0;  (* RET NC *)
       0x21; buffer land 0xff; buffer lsr 8;  (* LD HL,buffer *)
@@ -75,6 +79,42 @@ let hphyd_disk () =
   List.iteri (fun i v -> Bytes.set b (0x1e + i) (Char.chr v)) code;
   Bytes.set b (marker_sector * sector_bytes) (Char.chr marker);
   Bytes.to_string b
+
+(* Once a booted idle disk loops at 0xC080, jump to [code] at 0xC040 and
+   run a frame. *)
+let run_from_c040 m code =
+  Msx.step m ~frames:1;
+  List.iteri (fun i b -> Msx.mem_write m (0xc040 + i) b) code;
+  List.iteri (fun i b -> Msx.mem_write m (0xc080 + i) b) [ 0xc3; 0x40; 0xc0 ];
+  Msx.step m ~frames:1
+
+(* Read sector 5 by calling DSKIO (0x4010) in page 1 directly, and store
+   its first byte at 0xC0F0: the marker when the traps serve the call. *)
+let dskio_result m =
+  Msx.mem_write m buffer 0;
+  Msx.mem_write m result_addr 0;
+  run_from_c040 m
+    [ 0x21; buffer land 0xff; buffer lsr 8;  (* LD HL,buffer *)
+      0x11; marker_sector; 0x00;  (* LD DE,sector *)
+      0x01; 0xf9; 0x01;  (* LD BC,0x01F9 *)
+      0xaf;  (* XOR A *)
+      0xcd; 0x10; 0x40;  (* CALL 0x4010 *)
+      0x3a; buffer land 0xff; buffer lsr 8;  (* LD A,(buffer) *)
+      0x32; result_addr land 0xff; result_addr lsr 8;  (* LD (result),A *)
+      0x18; 0xfe ];
+  Msx.mem_read m result_addr
+
+(* RST 30h (the BIOS's inter-slot call vector) to slot 3-2 0xC400. The
+   traps serve it and 0xC400 stores 0x44; without them page 0's RAM runs
+   and stores 0x33. *)
+let rst30_result m =
+  let result = 0xc311 in
+  let store v = [ 0x3e; v; 0x32; result land 0xff; result lsr 8; 0x18; 0xfe ] in
+  List.iteri (fun i b -> Msx.mem_write m (0x0030 + i) b) (store 0x33);
+  List.iteri (fun i b -> Msx.mem_write m (0xc400 + i) b) (store 0x44);
+  Msx.mem_write m result 0;
+  run_from_c040 m [ 0xf7; 0x8b; 0x00; 0xc4; 0x18; 0xfe ];
+  Msx.mem_read m result
 
 (* Slot views: pages 1 and 2 on slot 2, or page 1 on slot 3-3. Page 3
    stays on slot 3 so 0xFFFF reaches the secondary slot register. *)
@@ -96,15 +136,16 @@ let payload s = String.sub s header (String.length s - header)
 let wrap v p = Printf.sprintf "OCAML-MSX\000%c" (Char.chr v) ^ Digest.string p ^ p
 
 (* Format 13 appends the interface tag (8 bytes) and, per pending inter-slot
-   return, a flag (1 byte, none pending here); [after_v13] is what later
-   formats append after that (none yet). A format 12 state is the same
-   machine without them, so an older build's bytes are these cut. *)
+   return, a flag (1 byte while the return has no secondary slot to put
+   back); [after_v13] is what later formats append after that (none yet).
+   A format 12 state is the same machine without them, so an older build's
+   bytes are these cut. *)
 let after_v13 = 0
 let current = State_codec.format
 
-let as_format_12 s =
+let as_format_12 ?(pending = 0) s =
   let p = payload s in
-  wrap 12 (String.sub p 0 (String.length p - 8 - after_v13))
+  wrap 12 (String.sub p 0 (String.length p - 8 - pending - after_v13))
 
 let restored state = match Msx.restore ~state with Ok t -> t | Error e -> failwith ("restore: " ^ e)
 let restore_error state = match Msx.restore ~state with Ok _ -> "restored" | Error e -> e
@@ -182,8 +223,9 @@ let real_rom () =
         && Msx.mem_read e (0x4000 + rom_marker_at) = rom_marker);
      check "boot_disk: the real ROM writes DRVTBL itself" (Msx.mem_read e 0xfb22 = before))
 
-(* The stub: C-BIOS's slot scan finds it in 3-3, and slot 2 holds a sound
-   cartridge at the same time. *)
+(* The stub sits in 3-3, where C-BIOS's slot scan looks for "AB" headers
+   (disk_test boots the C-BIOS ROMs through it), and slot 2 holds a sound
+   cartridge or a game at the same time. *)
 let stub_in_33 () =
   let t = machine () in
   Msx.load_cartridge ~mapper:Msx.Scc_cart t "";
@@ -199,6 +241,12 @@ let stub_in_33 () =
   Msx.mem_write t 0x9800 0x42;
   check "the SCC cart answers in slot 2 next to the disk" (Msx.mem_read t 0x9800 = 0x42);
   check "slot 2 page 1 is not the interface" (Msx.mem_read t 0x4000 <> Char.code 'A');
+  let g = machine () in
+  Msx.load_cartridge g plain_cart;
+  Msx.load_disk g (idle_disk ());
+  view_slot2 g;
+  check "a game cart next to the stub keeps the bytes under the FDC window"
+    (Msx.mem_read g 0x7ff8 = 0x11 && Msx.mem_read g 0x7fff = 0x18);
   (* the warm-up replay mounts the stub in 3-3, not over the sound cart *)
   let w = machine () in
   Msx.load_cartridge ~mapper:(Msx.Scc_plus Scc_plus.Snatcher) w "";
@@ -212,6 +260,7 @@ let stub_in_33 () =
      check "boot_disk: the stub shows in page 1" (Msx.mem_read w 0x4000 = Char.code 'A');
      check "boot_disk: DRVTBL and H.PHYD name 3-3"
        (Msx.mem_read w 0xfb22 = 0x8f && Msx.mem_read w 0xffa8 = 0x8f);
+     check "boot_disk: SLTTBL holds slot 3's secondary slot register" (Msx.mem_read w 0xfcc8 = 0xae);
      check "boot_disk: the SCC+ cart stays" (Msx.cart_mapper w = Msx.Scc_plus Scc_plus.Snatcher);
      Msx.step w ~frames:2;
      check "the sector read through H.PHYD and 3-3 arrives" (Msx.mem_read w result_addr = marker);
@@ -279,6 +328,46 @@ let legacy_stub () =
   let r = restored (as_format_12 (Msx.serialize warm)) in
   check "format 12 warm-up: restores as a fresh machine" (Msx.serialize r = Msx.serialize warm)
 
+(* A format 12 state saved in the middle of an inter-slot call into the
+   slot 2 interface restores with its pending return and keeps running as
+   the machine that saved it. *)
+let legacy_mid_call () =
+  (* the stub with a callee at 0x4200 that counts BC down from 0x1000 (about
+     two frames) and returns *)
+  let cart = Bytes.of_string stub in
+  List.iteri (fun i b -> Bytes.set cart (0x200 + i) (Char.chr b))
+    [ 0x01; 0x00; 0x10;  (* LD BC,0x1000 *)
+      0x0b;  (* DEC BC *)
+      0x78;  (* LD A,B *)
+      0xb1;  (* OR C *)
+      0x20; 0xfb;  (* JR NZ,-5 *)
+      0xc9 ];
+  let old = machine () in
+  Msx.load_cartridge ~mapper:Msx.Flat old (Bytes.to_string cart);
+  Msx.load_disk ~interface_rom:false old (idle_disk ());
+  let t = restored (as_format_12 (Msx.serialize old)) in
+  (match Msx.boot_disk t with Ok () -> () | Error e -> failwith e);
+  (* page 1 off the interface, RST 30h to slot 2 0x4200, then store 0x5A
+     at 0xC310 and loop *)
+  Msx.mem_write t 0xc310 0;
+  run_from_c040 t
+    [ 0x3e; 0xff; 0xd3; 0xa8;  (* LD A,0xFF; OUT (0xA8),A *)
+      0xf7; 0x02; 0x00; 0x42;  (* RST 30h: slot 2, 0x4200 *)
+      0x3e; 0x5a; 0x32; 0x10; 0xc3;  (* LD A,0x5A; LD (0xC310),A *)
+      0x18; 0xfe ];
+  check "format 12 mid-call: in the callee, page 1 on slot 2"
+    (Msx.port_in t 0xa8 = 0xfb && Msx.dump_pc t >= 0x4200 && Msx.dump_pc t <= 0x4208);
+  let s = Msx.serialize t in
+  let r = restored (as_format_12 ~pending:1 s) in
+  check "format 12 mid-call: restores as the machine that saved it" (Msx.serialize r = s);
+  List.iter
+    (fun (name, m) ->
+      Msx.step m ~frames:3;
+      check (name ^ ": the return puts page 1 back and the caller goes on")
+        (Msx.port_in m 0xa8 = 0xff && Msx.mem_read m 0xc310 = 0x5a))
+    [ ("format 12 mid-call original", t); ("format 12 mid-call restored", r) ];
+  check "format 12 mid-call: both run the same" (Msx.serialize r = Msx.serialize t)
+
 (* Formats 2-12 kept a real ROM in the cart buffer behind a flag, slot 2 an
    empty bus. It moves to 3-3, where it showed, and the traps stay off. *)
 let legacy_real_rom () =
@@ -303,10 +392,20 @@ let legacy_real_rom () =
   check "format 12 real ROM: slot 2 is an empty bus" (Msx.mem_read r 0x4000 = 0xff);
   view_slot33 r;
   check "format 12 real ROM: in 3-3" (Msx.mem_read r (0x4000 + rom_marker_at) = rom_marker);
-  let before = drvtbl_slot r in
-  (match Msx.boot_disk r with
-   | Error e -> check ("boot_disk: " ^ e) false
-   | Ok () -> check "format 12 real ROM: the traps stand back" (Msx.mem_read r 0xfb22 = before));
+  (* The traps stand back: a DSKIO call reaches the ROM's own code (RET)
+     and RST 30h runs page 0's RAM. The stub's machine shows the traps
+     serving both. *)
+  let booted m = match Msx.boot_disk m with Ok () -> m | Error e -> failwith ("boot_disk: " ^ e) in
+  let state = wrap 12 (Bytes.to_string p) in
+  check "format 12 real ROM: DSKIO runs the ROM" (dskio_result (booted (restored state)) = 0);
+  check "format 12 real ROM: RST 30h runs page 0" (rst30_result (booted (restored state)) = 0x33);
+  let stub_machine () =
+    let h = machine () in
+    Msx.load_disk ~interface_rom:false h (idle_disk ());
+    booted h
+  in
+  check "the stub in 3-3: the traps serve DSKIO" (dskio_result (stub_machine ()) = marker);
+  check "the stub in 3-3: the traps serve RST 30h" (rst30_result (stub_machine ()) = 0x44);
   (* format 13 and later keep 0 in the flag's place *)
   let now = Bytes.of_string (payload (Msx.serialize old)) in
   Bytes.set_int64_be now flag_at 1L;
@@ -318,6 +417,7 @@ let () =
   stub_in_33 ();
   inter_slot_return ();
   legacy_stub ();
+  legacy_mid_call ();
   legacy_real_rom ();
   if !failures > 0 then begin
     Printf.eprintf "%d failure(s)\n%!" !failures;
