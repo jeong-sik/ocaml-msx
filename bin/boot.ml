@@ -93,6 +93,9 @@ let parse_tap_keys spec =
 let assert_boot = ref false
 let msx_music = ref true
 let sound_cart = ref ""
+let pac_path = ref ""
+let fmpac_rom = ref ""
+let fmpac_sram = ref ""
 
 let contains_sub hay needle =
   let n = String.length needle and m = String.length hay in
@@ -180,6 +183,15 @@ let () =
       ("--watch-mem", Arg.Set_string watch_mem, "A,B,C  RAM 쓰기 감시 (hex, 콤마 구분)");
       ("--frames", Arg.Int (fun n -> frames := n), "N  실행할 프레임");
       ("--roms", Arg.String (fun s -> rom_dir := s), "DIR  C-BIOS roms 디렉터리");
+      ( "--pac",
+        Arg.Set_string pac_path,
+        "PATH  슬롯 1 에 PAC SRAM 카트. openMSX pac.pac 형식, 없으면 빈 SRAM 으로 시작하고 끝날 때 쓴다" );
+      ( "--fmpac",
+        Arg.Set_string fmpac_rom,
+        "ROM  슬롯 1 에 FM-PAC. ROM 은 FM-PAC BIOS(16/32/64KB) — 저장소에 없다" );
+      ( "--fmpac-sram",
+        Arg.Set_string fmpac_sram,
+        "PATH  FM-PAC 의 SRAM 파일 (openMSX pac 형식). 없으면 빈 SRAM 으로 시작하고 끝날 때 쓴다" );
       ( "--sound-cart",
         Arg.Set_string sound_cart,
         "scc|snatcher|sd-snatcher|expanded  슬롯 2 에 ROM 없는 사운드 카트 (빈 SCC, SCC+)" );
@@ -210,6 +222,49 @@ let () =
       failwith "--ram-cart takes slot 2: it cannot be used with --cart or --disk";
     Msx.insert_ram_cartridge t
   end;
+  (* A SRAM file is read before the run and written after it. A file that
+     is not a PAC file stops the run, so its contents are never replaced. *)
+  let read_sram path =
+    if not (Sys.file_exists path) then Pac.blank_sram ()
+    else
+      match Pac.sram_of_file (read_file path) with
+      | Ok s -> s
+      | Error e -> Printf.ksprintf failwith "--fmpac-sram %s: %s" path e
+  in
+  if !pac_path <> "" && !fmpac_rom <> "" then
+    failwith "--pac and --fmpac both take slot 1";
+  if !fmpac_sram <> "" && !fmpac_rom = "" then failwith "--fmpac-sram needs --fmpac";
+  let sram_out =
+    if !pac_path <> "" then begin
+      let p =
+        if not (Sys.file_exists !pac_path) then Pac.create ()
+        else
+          match Pac.of_file (read_file !pac_path) with
+          | Ok p -> p
+          | Error e -> Printf.ksprintf failwith "--pac %s: %s" !pac_path e
+      in
+      Msx.insert_pac t p;
+      Some (!pac_path, Pac.sram p)
+    end
+    else if !fmpac_rom <> "" then begin
+      let sram = if !fmpac_sram = "" then None else Some (read_sram !fmpac_sram) in
+      match Fmpac.create ?sram (Bytes.of_string (read_file !fmpac_rom)) with
+      | Error e -> Printf.ksprintf failwith "--fmpac %s: %s" !fmpac_rom e
+      | Ok f ->
+        Msx.insert_fmpac t f;
+        Option.map (fun _ -> (!fmpac_sram, Fmpac.sram f)) sram
+    end
+    else None
+  in
+  (* at_exit: --assert-boot ends the run with [exit] before the dumps. *)
+  (match sram_out with
+   | None -> ()
+   | Some (path, sram) ->
+     at_exit (fun () ->
+         let oc = open_out_bin path in
+         output_string oc (Pac.file_of_sram sram);
+         close_out oc;
+         Printf.printf "wrote %s\n" path));
   if !sound_cart <> "" then begin
     (* The disk interface ROM shares slot 2's buffer and would replace the
        sound cart, so a disk game cannot have one yet. *)
