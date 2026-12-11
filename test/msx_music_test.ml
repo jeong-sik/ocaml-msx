@@ -76,11 +76,18 @@ let slot_search () =
   check "an 8KB ROM repeats over the page"
     (Msx.mem_read t 0x4018 = Char.code 'A' && Msx.mem_read t 0x6018 = Char.code 'A'
      && Msx.mem_read t 0x6000 = Char.code 'A');
+  Msx.mem_write t 0xffff 0xaa;
+  Msx.mem_write t 0x4018 0x5a;
+  Msx.mem_write t 0xffff (0xa2 lor (1 lsl 2));
   Msx.mem_write t 0x4018 0;
   check "the ROM does not take writes" (Msx.mem_read t 0x4018 = Char.code 'A');
   Msx.mem_write t 0xffff 0xaa;
   Msx.port_out t 0xa8 0xff;
-  check "slot 3-2 is still RAM on every page" (Msx.mem_read t 0x4018 <> Char.code 'A');
+  check "nor do they reach the RAM in 3-2" (Msx.mem_read t 0x4018 = 0x5a);
+  check "slot 3-2 is RAM on every page"
+    (List.for_all
+       (fun a -> Msx.mem_write t a (a lsr 8); Msx.mem_read t a = a lsr 8)
+       [ 0x0400; 0x4400; 0x8400; 0xc400 ]);
   let refused f = match f () with _ -> false | exception Invalid_argument _ -> true in
   let make ~msx_music music () =
     Msx.create_with ~msx_music ~machine:{ Msx.ram_kb = 64; vram_kb = 128; roms = [ ""; ""; ""; music ] }
@@ -152,6 +159,8 @@ let saves () =
   let ym_at = String.length state - header - 9 - (8 * 64) in
   check "a state that wrote the YM2413 without MSX-MUSIC is refused"
     (Result.is_error (forge (fun p -> Bytes.set_int64_be p ym_at 1L)));
+  check "so is one that set its address latch"
+    (Result.is_error (forge (fun p -> Bytes.set_int64_be p (ym_at - 8) 1L)));
   let with_rom ~msx_music size =
     let p = String.sub state header (String.length state - header - 9) in
     let flag = if msx_music then "\001" else "\000" in

@@ -4,11 +4,12 @@
     {!step} 호출로만 진행한다. P0 의 Z80 과 P1 의 V9938(TMS 호환)·PPI·
     RAM 매퍼를 배선한 MSX2 머신이다.
 
-    Sound is the PSG and MSX-MUSIC's YM2413 (ports 0x7C/0x7D) as PCM, on
-    request: {!start_audio}. Versioned save states include CPU, VDP,
-    memory, mounted media, the WD2793 drive state (format v3, ocaml-msx
-    #46), the i8255 PPI control word and latches (format v4), the YM2413
-    registers (format v9) and device state; file IO belongs to callers. *)
+    Sound is the PSG, the key click and MSX-MUSIC's YM2413 (ports
+    0x7C/0x7D) as PCM, on request: {!start_audio}. Versioned save states
+    include CPU, VDP, memory, mounted media, the WD2793 drive state (format
+    v3, ocaml-msx #46), the i8255 PPI control word and latches (format v4),
+    the YM2413 registers (format v9), whether MSX-MUSIC is built in and its
+    ROM (format v10) and device state; file IO belongs to callers. *)
 
 type key =
   | Up
@@ -49,7 +50,7 @@ type cart_mapper =
   | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Neo8 | Neo16 | Ram64
 
 val create : machine:machine -> t
-(** [create_with ~msx_music:true]: an MSX2+ with MSX-MUSIC built in. *)
+(** [create_with ~msx_music:true]: the machine with MSX-MUSIC built in. *)
 
 val create_with : msx_music:bool -> machine:machine -> t
 (** A machine with MSX-MUSIC built in or not. MSX2+ machines have it; an
@@ -61,7 +62,11 @@ val create_with : msx_music:bool -> machine:machine -> t
     YM2413, and the fourth ROM of [machine.roms], if given, sits in
     secondary slot 3-1, page 1 (0x4000-0x7FFF), where openMSX 21.0's
     C-BIOS_MSX2+ machine puts MSX-MUSIC. Software that searches the slots
-    for "APRLOPLL" at 0x4018 finds it there. Slot 3-1 is the NMS 8250's
+    for "APRLOPLL" at 0x4018 finds it there. C-BIOS's cbios_music.rom has
+    the signature but no FM-BIOS: its entry points from 0x4110 only print
+    "music: ... called" through the debug ports 0x2E/0x2F, which this core
+    writes to stderr. Software that plays FM through ports 0x7C/0x7D
+    sounds; software that calls the FM-BIOS does not. Slot 3-1 is the NMS 8250's
     empty secondary slot, so the ROM moves nothing: RAM (3-2), the main and
     sub ROMs (0, 3-0), the disk interface (3-3) and the cartridge slots 1
     and 2 stay where they were. Without a fourth ROM, slot 3-1 reads 0xFF
@@ -227,7 +232,8 @@ val frame_number : t -> int
     The key click is PPI port C bit 7, a 1-bit source mixed with the PSG
     (The MSX Red Book, ch. 1; MSX2 Technical Handbook, fig. 5.10). It
     follows the port C pins: high from power-on until the BIOS first drives
-    port C, then the latch's bit 7. Its level, 0.756 of a PSG channel at
+    port C high as an output, then bit 7 of what it drives; while port C
+    high is an input the pins, and the click, hold. Its level, 0.756 of a PSG channel at
     volume 15, is openMSX 21.0's ratio ({!Msx_audio.click_level}). Port C
     bit 5, the cassette write signal, is not mixed: on an MSX it goes,
     filtered, to the cassette MIC line and not to the sound output (Red
