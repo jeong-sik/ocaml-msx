@@ -35,7 +35,7 @@
  (name oplcore)
  (public_name ocaml-msx.oplcore)
  (wrapped false)
- (modules opl opl_tables)
+ (modules opl opl3 opl_tables)
  (libraries lfsr))
 
 (library

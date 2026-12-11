@@ -328,3 +328,8 @@
  (name msx_audio_bios_test)
  (modules msx_audio_bios_test)
  (libraries msx))
+
+(test
+ (name opl3_test)
+ (modules opl3_test opl3_ymfm_reference)
+ (libraries oplcore))
