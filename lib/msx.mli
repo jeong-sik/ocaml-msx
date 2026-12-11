@@ -4,11 +4,12 @@
     {!step} 호출로만 진행한다. P0 의 Z80 과 P1 의 V9938(TMS 호환)·PPI·
     RAM 매퍼를 배선한 MSX2 머신이다.
 
-    Sound is the PSG and MSX-MUSIC's YM2413 (ports 0x7C/0x7D) as PCM, on
-    request: {!start_audio}. Versioned save states include CPU, VDP,
-    memory, mounted media, the WD2793 drive state (format v3, ocaml-msx
-    #46), the i8255 PPI control word and latches (format v4), the YM2413
-    registers (format v9) and device state; file IO belongs to callers. *)
+    Sound is the PSG, the key click and MSX-MUSIC's YM2413 (ports
+    0x7C/0x7D) as PCM, on request: {!start_audio}. Versioned save states
+    include CPU, VDP, memory, mounted media, the WD2793 drive state (format
+    v3, ocaml-msx #46), the i8255 PPI control word and latches (format v4),
+    the YM2413 registers (format v9), whether MSX-MUSIC is built in and its
+    ROM (format v10) and device state; file IO belongs to callers. *)
 
 type key =
   | Up
@@ -32,8 +33,10 @@ type machine = {
   ram_kb : int;  (** 64 / 128 / 256 / 512 *)
   vram_kb : int;  (** 128 (MSX2). 16 만 에뮬레이트됨 *)
   roms : string list;
-      (** C-BIOS 순서: [main(32KB); logo(16KB); sub(16KB)] — 없는 것은
-          빈 문자열. 카트리지는 {!load_cartridge}. *)
+      (** C-BIOS 순서: [main(32KB); logo(16KB); sub(16KB); music] — 없는
+          것은 빈 문자열이나 생략. [music] 은 MSX-MUSIC ROM
+          (C-BIOS [cbios_music.rom], 16KB)으로, 슬롯 3-1 의 page 1 에
+          보인다 ({!create}). 카트리지는 {!load_cartridge}. *)
 }
 
 type t
@@ -47,6 +50,37 @@ type cart_mapper =
   | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Neo8 | Neo16 | Ram64
 
 val create : machine:machine -> t
+(** [create_with ~msx_music:true]: the machine with MSX-MUSIC built in. *)
+
+val create_with : msx_music:bool -> machine:machine -> t
+(** A machine with MSX-MUSIC built in or not. MSX2+ machines have it; an
+    MSX1 does not, and an MSX2 may or may not (openMSX's C-BIOS MSX2
+    machine does not). The core has no MSX1 model; a caller that wants one
+    passes [false].
+
+    With [msx_music], the ports 0x7C (register) and 0x7D (data) reach a
+    YM2413, and the fourth ROM of [machine.roms], if given, sits in
+    secondary slot 3-1, page 1 (0x4000-0x7FFF), where openMSX 21.0's
+    C-BIOS_MSX2+ machine puts MSX-MUSIC. Software that searches the slots
+    for "APRLOPLL" at 0x4018 finds it there. C-BIOS's cbios_music.rom has
+    the signature but no FM-BIOS: its entry points from 0x4110 only print
+    "music: ... called" through the debug ports 0x2E/0x2F, which this core
+    writes to stderr. Software that plays FM through ports 0x7C/0x7D
+    sounds; software that calls the FM-BIOS does not. Slot 3-1 is the NMS 8250's
+    empty secondary slot, so the ROM moves nothing: RAM (3-2), the main and
+    sub ROMs (0, 3-0), the disk interface (3-3) and the cartridge slots 1
+    and 2 stay where they were. Without a fourth ROM, slot 3-1 reads 0xFF
+    and the ports still reach the YM2413, as format 9 states had them.
+
+    Without [msx_music], nothing listens at 0x7C/0x7D and slot 3-1 reads
+    0xFF.
+
+    Raises [Invalid_argument] when the fourth ROM is not a power of two up
+    to 16KB (a smaller one repeats over the page, as openMSX's
+    MSXMusicBase reads it), or is given with [msx_music = false]. *)
+
+val msx_music : t -> bool
+(** Whether MSX-MUSIC is built in ({!create_with}). *)
 
 val name : t -> string
 
@@ -192,11 +226,24 @@ val frame_number : t -> int
 
 (** {1 Sound}
 
-    The PSG and the YM2413 of MSX-MUSIC, whose ports 0x7C (register) and
-    0x7D (data) take writes as an MSX2+ with built-in MSX-MUSIC does. The
-    MSX-MUSIC BIOS ROM is not mounted, so software that looks for its
-    "APRLOPLL" signature does not find FM. {!Msx_audio} gives the timing,
-    the grids and how the two are mixed.
+    The PSG, the key click and the YM2413 of MSX-MUSIC ({!create_with}).
+    {!Msx_audio} gives the timing, the grids and how they are mixed.
+
+    The key click is PPI port C bit 7, a 1-bit source mixed with the PSG
+    (The MSX Red Book, ch. 1; MSX2 Technical Handbook, fig. 5.10). It
+    follows the port C pins: high from power-on until the BIOS first drives
+    port C high as an output, then bit 7 of what it drives; while port C
+    high is an input the pins, and the click, hold. Its level, 0.756 of a PSG channel at
+    volume 15, is openMSX 21.0's ratio ({!Msx_audio.click_level}). Port C
+    bit 5, the cassette write signal, is not mixed: on an MSX it goes,
+    filtered, to the cassette MIC line and not to the sound output (Red
+    Book, ch. 1), and openMSX passes it to the cassette port only.
+
+    The levels follow openMSX 21.0's machine volumes for C-BIOS_MSX2+
+    (PSG 21000, PPI 16000, MSX-MUSIC 9000), except the ratio between the
+    PSG and the YM2413, which stays 1:1 (a PSG channel at volume 15 is
+    4096, the YM2413's outputs are summed as {!Ym2413} gives them): that is
+    this emulator's own choice, not openMSX's.
 
     Sound only listens. Turning it on, taking samples or never asking
     changes neither the machine's path nor the bytes {!serialize} returns.

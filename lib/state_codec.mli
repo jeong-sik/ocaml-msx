@@ -10,11 +10,14 @@ val finish : writer -> string
 val reader : string -> reader
 (* Decode a v1 envelope using the post-#38 payload layout. *)
 val reader_with_current_v1_layout : string -> reader
+val format : int
+(* The layout version [finish] writes, and the newest [reader] takes. *)
 val version : reader -> int
 (* Layout version of the decoded state: 1 (pre-#38), 2 (#38 envelope),
     3 (#47 WD2793 drive state), 4 (i8255 control word), 5 (cassette) or
-    6 (RTC clock), 7 (NEO banks), 8 (VDP search) or 9 (YM2413 registers).
-    Bumped when the payload layout changes. *)
+    6 (RTC clock), 7 (NEO banks), 8 (VDP search), 9 (YM2413 registers) or
+    10 (MSX-MUSIC built in or not, and its ROM). Bumped when the payload
+    layout changes. *)
 val end_of_input : reader -> unit
 val remaining : reader -> int
 val fail : string -> 'a

@@ -20,7 +20,7 @@ let rejection name expected state =
 (* Recompute the envelope after payload edits: these cases must reach the
    decoder, rather than merely fail the corruption checksum. *)
 let edit_payload state edit =
-  let magic = "OCAML-MSX\000\009" in
+  let magic = String.sub state 0 (String.length "OCAML-MSX\000" + 1) in
   let offset = String.length magic + 16 in
   let payload = String.sub state offset (String.length state - offset) |> edit in
   magic ^ Digest.string payload ^ payload
@@ -167,7 +167,7 @@ let () =
   (* The older payloads end before the fields added by later formats. *)
   let check_legacy version added_bytes machine =
     let current = Msx.serialize machine in
-    let header_size = String.length "OCAML-MSX\000\009" + 16 in
+    let header_size = String.length "OCAML-MSX\000" + 1 + 16 in
     let payload =
       String.sub current header_size (String.length current - header_size - added_bytes)
     in
@@ -179,11 +179,15 @@ let () =
           (Msx.serialize m = current)
     | Error e -> failwith e
   in
-  (* v9 appends the YM2413 address latch and its 64 registers. *)
-  let v9_bytes = 8 * (1 + 64) in
+  (* v9 appends the YM2413 address latch and its 64 registers, v10 whether
+     MSX-MUSIC is built in (1 byte) and its ROM (8 bytes of length, no ROM
+     here). *)
+  let v10_bytes = 1 + 8 in
+  let v9_bytes = (8 * (1 + 64)) + v10_bytes in
   check_legacy 6 (25 + v9_bytes) (fresh ());
   check_legacy 7 (9 + v9_bytes) t;
   check_legacy 8 v9_bytes t;
+  check_legacy 9 v10_bytes t;
   let t = fresh () in
   Msx.load_disk ~interface_rom:false t (String.init 737280 (fun i -> Char.chr (i land 255)));
   same "mounted disk bytes restored" t (restored t);

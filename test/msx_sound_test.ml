@@ -29,9 +29,12 @@ let rms a =
   sqrt (Array.fold_left (fun s v -> s +. ((float v -. mean) ** 2.)) 0. a /. n)
 
 (* Every page on RAM (slot 3-2, mapper segments 3-0), [code] at 0x0000, the
-   CPU at T-state 0 with interrupts off. *)
+   CPU at T-state 0 with interrupts off. Port C is driven as a BIOS drives
+   it (0x50: motor off, CAPS LED off, key click low); until then its pins
+   hold their power-on ones and the key click is high. *)
 let machine code =
   let t = Msx.create ~machine:{ Msx.ram_kb = 64; vram_kb = 128; roms = [ ""; ""; "" ] } in
+  Msx.port_out t 0xaa 0x50;
   Msx.port_out t 0xa8 0xff;
   Msx.mem_write t 0xffff 0xaa;
   List.iteri (fun i seg -> Msx.port_out t (0xfc + i) seg) [ 3; 2; 1; 0 ];
@@ -306,7 +309,7 @@ let fixture () =
     (read_lines "ym2413/nukeykt.txt");
   (* the data write of chip sample s lands half a sample in, as fixture.py
      times it; the chip uses it from sample s + 1 *)
-  let a = Msx_audio.create ~rate ~now:0 ~psg:(Array.make 16 0) ~opll:(Array.make 64 0) in
+  let a = Msx_audio.create ~rate ~now:0 ~psg:(Array.make 16 0) ~music:(Array.make 64 0) ~click:false () in
   List.iter (fun (s, r, v) -> Msx_audio.opll_write a ~at:((s * 72) + 36) r v) (List.rev writes);
   Msx_audio.render a ~until:(stop * 72);
   let s = int16s (Msx_audio.take a) in
@@ -378,7 +381,7 @@ let opll_grid_and_clipping () =
             (base + (72 * 300) - 1, 0x0e, 0x20); (base + (72 * 350), 0x0e, 0x00) ]
       in
       let until = base + (72 * 400) in
-      let a = Msx_audio.create ~rate:clock ~now ~psg ~opll:(Array.make 64 0) in
+      let a = Msx_audio.create ~rate:clock ~now ~psg ~music:(Array.make 64 0) ~click:false () in
       List.iter (fun (w, r, v) -> Msx_audio.opll_write a ~at:w r v) writes;
       Msx_audio.render a ~until;
       let got = int16s (Msx_audio.take a) in
@@ -433,7 +436,7 @@ let cpu_opll_timing () =
   let reference at =
     let regs = Array.make 64 0 in
     List.iter (fun (r, v) -> regs.(r) <- v) setup;
-    let a = Msx_audio.create ~rate:clock ~now:0 ~psg:(Array.make 16 0) ~opll:regs in
+    let a = Msx_audio.create ~rate:clock ~now:0 ~psg:(Array.make 16 0) ~music:regs ~click:false () in
     Msx_audio.opll_write a ~at 0x20 key;
     Msx_audio.render a ~until:(Bytes.length got / 2);
     Msx_audio.take a

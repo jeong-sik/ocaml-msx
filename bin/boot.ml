@@ -91,6 +91,7 @@ let parse_tap_keys spec =
       | _ -> Printf.ksprintf failwith "bad --tap-key entry %s" pair)
     (String.split_on_char ',' spec)
 let assert_boot = ref false
+let msx_music = ref true
 
 let contains_sub hay needle =
   let n = String.length needle and m = String.length hay in
@@ -178,6 +179,9 @@ let () =
       ("--watch-mem", Arg.Set_string watch_mem, "A,B,C  RAM 쓰기 감시 (hex, 콤마 구분)");
       ("--frames", Arg.Int (fun n -> frames := n), "N  실행할 프레임");
       ("--roms", Arg.String (fun s -> rom_dir := s), "DIR  C-BIOS roms 디렉터리");
+      ( "--no-msx-music",
+        Arg.Clear msx_music,
+        "  MSX-MUSIC 없이 (기본은 --roms 의 cbios_music.rom 을 슬롯 3-1 에)" );
       ("--out", Arg.String (fun s -> out_prefix := s), "PREFIX  덤프 접두어") ]
     (fun _ -> ())
     "boot — C-BIOS 부트";
@@ -187,10 +191,11 @@ let () =
   let roms =
     List.map
       (fun f -> read_file (Filename.concat !rom_dir f))
-      [ "cbios_main_msx2.rom"; "cbios_logo_msx2.rom"; "cbios_sub.rom" ]
+      ([ "cbios_main_msx2.rom"; "cbios_logo_msx2.rom"; "cbios_sub.rom" ]
+       @ if !msx_music then [ "cbios_music.rom" ] else [])
   in
   let t =
-    Msx.create ~machine:{ ram_kb = 512; vram_kb = 128; roms }
+    Msx.create_with ~msx_music:!msx_music ~machine:{ ram_kb = 512; vram_kb = 128; roms }
   in
   if !rtc_time <> "" then Msx.set_rtc_time t (parse_rtc_time !rtc_time);
   (* [begin..end] bounds the then-branch: without it the [let mapper = .. in]

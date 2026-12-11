@@ -1,5 +1,6 @@
-(* Box averages of the PSG and YM2413 levels on the T-state grid. See
-   msx_audio.mli. *)
+(* Box averages of the PSG, the key click and the YM2413 levels on the
+   T-state grid. See msx_audio.mli for the grids and msx.mli for where the
+   weights come from. *)
 
 let clock_hz = 3579545
 let opll_cycles = 72
@@ -7,21 +8,38 @@ let opll_cycles = 72
 let sample_max = 32767
 let sample_min = -32768
 
+(* The mix is summed in 1/[scale] of a PSG level unit so that every weight
+   is a whole number: the key click's 65024/21 asks for 21. The PSG and the
+   YM2413 weigh 1, as they did before the click came. *)
+let scale = 21
+let psg_weight = scale
+let music_weight = scale
+
+(* The key click while PPI port C bit 7 is high: 65024/21 PSG units, about
+   0.756 of one PSG channel at volume 15. openMSX 21.0 gives the click a
+   1-bit DAC stepping from 0x80 to 0xFF, 127/128 of the DAC's range
+   (KeyClick.cc, DACSound8U.cc), at volume 16000 against the PSG's 21000
+   (share/machines/C-BIOS_MSX2+.xml), and a PSG channel at volume 15 one
+   unit (AY8910.cc): 127/128 x 16000/21000 x 4096 = 65024/21. *)
+let click_high = 65024
+
 type t = {
   rate : int;
   first_index : int;  (** the first sample [take] returns *)
   mutable index : int;  (** the sample being filled *)
   mutable first : int;  (** its first T-state *)
   mutable stop : int;  (** the T-state after its last *)
-  mutable sum : int;  (** level × T-states over [first, at) *)
+  mutable sum : int;  (** level x T-states over [first, at), in 1/scale units *)
   mutable at : int;  (** the first T-state not mixed *)
   out : Buffer.t;
   mutable clipped : int;
   psg : Psg.t;
   mutable psg_next : int;  (** T-state of the next PSG tick *)
-  opll : Ym2413.t;
-  mutable opll_next : int;  (** T-state where the next YM2413 sample starts *)
-  mutable fm : int;  (** the YM2413 sample being held, outputs summed *)
+  mutable click : int;  (** the key click's level now, in 1/scale units *)
+  music : Ym2413.t option;  (** MSX-MUSIC's YM2413, when the machine has one *)
+  mutable music_next : int;
+      (** T-state where its next sample starts; [max_int] without it *)
+  mutable music_level : int;  (** the YM2413 sample being held, outputs summed *)
 }
 
 (* [j * clock_hz / rate] without forming the product, which passes 2^62
@@ -41,14 +59,22 @@ let fm_level o =
   done;
   !s
 
-let create ~rate ~now ~psg ~opll =
+let click_level high = if high then click_high else 0
+
+let create ?music ~rate ~now ~psg ~click () =
   if rate <= 0 || rate > clock_hz then invalid_arg "Msx_audio.create: need 0 < rate <= 3579545";
   if now < 0 then invalid_arg "Msx_audio.create: negative T-state";
   let index = index_at rate now in
   let first = boundary rate index in
   let tick = now / Psg.tick_cycles and sample = now / opll_cycles in
-  let chip = Ym2413.resume ~sample ~registers:opll in
-  Ym2413.step chip;
+  let music =
+    Option.map
+      (fun registers ->
+        let chip = Ym2413.resume ~sample ~registers in
+        Ym2413.step chip;
+        chip)
+      music
+  in
   { rate;
     first_index = (if first = now then index else index + 1);
     index;
@@ -60,9 +86,10 @@ let create ~rate ~now ~psg ~opll =
     clipped = 0;
     psg = Psg.create ~tick psg;
     psg_next = (tick + 1) * Psg.tick_cycles;
-    opll = chip;
-    opll_next = (sample + 1) * opll_cycles;
-    fm = fm_level chip }
+    click = click_level click;
+    music;
+    music_next = (match music with Some _ -> (sample + 1) * opll_cycles | None -> max_int);
+    music_level = (match music with Some chip -> fm_level chip | None -> 0) }
 
 let position t = t.at
 let clipped t = t.clipped
@@ -80,7 +107,7 @@ let div_round a b = if a >= 0 then (a + (b / 2)) / b else -((-a + (b / 2)) / b)
 
 let finish t =
   if t.index >= t.first_index then begin
-    let v = div_round t.sum (t.stop - t.first) in
+    let v = div_round t.sum ((t.stop - t.first) * scale) in
     let v =
       if v > sample_max then (t.clipped <- t.clipped + 1; sample_max)
       else if v < sample_min then (t.clipped <- t.clipped + 1; sample_min)
@@ -93,21 +120,25 @@ let finish t =
   t.stop <- boundary t.rate (t.index + 1);
   t.sum <- 0
 
+let level t = (psg_weight * Psg.level t.psg) + (music_weight * t.music_level) + t.click
+
 let render t ~until =
   while t.at < until do
-    let e = min (min t.psg_next t.opll_next) (min t.stop until) in
-    t.sum <- t.sum + ((Psg.level t.psg + t.fm) * (e - t.at));
+    let e = min (min t.psg_next t.music_next) (min t.stop until) in
+    t.sum <- t.sum + (level t * (e - t.at));
     t.at <- e;
     if e = t.stop then finish t;
     if e = t.psg_next then begin
       Psg.tick t.psg;
       t.psg_next <- e + Psg.tick_cycles
     end;
-    if e = t.opll_next then begin
-      Ym2413.step t.opll;
-      t.fm <- fm_level t.opll;
-      t.opll_next <- e + opll_cycles
-    end
+    if e = t.music_next then
+      match t.music with
+      | Some chip ->
+        Ym2413.step chip;
+        t.music_level <- fm_level chip;
+        t.music_next <- e + opll_cycles
+      | None -> ()
   done
 
 let catch_up t ~at name =
@@ -118,9 +149,16 @@ let psg_write t ~at r v =
   catch_up t ~at "Msx_audio.psg_write";
   Psg.write t.psg r v
 
+let click_write t ~at high =
+  catch_up t ~at "Msx_audio.click_write";
+  t.click <- click_level high
+
 let opll_write t ~at r v =
-  catch_up t ~at "Msx_audio.opll_write";
-  Ym2413.write_register t.opll r v
+  match t.music with
+  | None -> invalid_arg "Msx_audio.opll_write: no MSX-MUSIC"
+  | Some chip ->
+    catch_up t ~at "Msx_audio.opll_write";
+    Ym2413.write_register chip r v
 
 (* The canonical RIFF WAVE layout: a "fmt " chunk of 16 bytes for PCM
    (format 1), then the "data" chunk. *)

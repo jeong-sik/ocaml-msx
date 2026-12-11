@@ -9,17 +9,12 @@ type reader = { input : string; mutable pos : int; version : int }
    clock (test register, fraction of a second, last counted tick); see
    Msx.serialize. v7: appends two more bank registers, the NEO regions
    at 0x8000 and 0xA000. v8 appends the VDP search result. v9 appends
-   MSX-MUSIC's YM2413 address latch and 64 registers. *)
+   MSX-MUSIC's YM2413 address latch and 64 registers. v10 appends whether
+   MSX-MUSIC is built in and its ROM. *)
+let format = 10
 let magic_prefix = "OCAML-MSX\000"
-let magic = magic_prefix ^ "\002"
-let magic_v3 = magic_prefix ^ "\003"
-let magic_v4 = magic_prefix ^ "\004"
-let magic_v5 = magic_prefix ^ "\005"
-let magic_v6 = magic_prefix ^ "\006"
-let magic_v7 = magic_prefix ^ "\007"
-let magic_v8 = magic_prefix ^ "\008"
-let magic_v9 = magic_prefix ^ "\009"
-let magic_v1 = magic_prefix ^ "\001"
+let magic_of version = magic_prefix ^ String.make 1 (Char.chr version)
+let magic = magic_of 2
 let writer () = Buffer.create 1024
 let put_int w n =
   let b = Bytes.create 8 in
@@ -30,24 +25,19 @@ let put_bytes w b = put_int w (Bytes.length b); Buffer.add_bytes w b
 let put_int_array w a = Array.iter (put_int w) a
 let finish w =
   let payload = Buffer.contents w in
-  magic_v9 ^ Digest.string payload ^ payload
+  magic_of format ^ Digest.string payload ^ payload
 let reader input =
   let start = String.length magic + 16 in
   if String.length input < start then fail "unsupported or truncated MSX state header";
   let head = String.sub input 0 (String.length magic) in
   let version =
-    if head = magic_v9 then 9
-    else if head = magic_v8 then 8
-    else if head = magic_v7 then 7
-    else if head = magic_v6 then 6
-    else if head = magic_v5 then 5
-    else if head = magic_v4 then 4
-    else if head = magic_v3 then 3
-    else if head = magic then 2 else if head = magic_v1 then 1
-    else if String.sub head 0 (String.length magic_prefix) = magic_prefix then
-      fail (Printf.sprintf "MSX state saved as format %d; this build reads formats 1-9"
-              (Char.code head.[String.length magic_prefix]))
-    else fail "unsupported or truncated MSX state header" in
+    if String.sub head 0 (String.length magic_prefix) <> magic_prefix then
+      fail "unsupported or truncated MSX state header"
+    else
+      let v = Char.code head.[String.length magic_prefix] in
+      if v >= 1 && v <= format then v
+      else fail (Printf.sprintf "MSX state saved as format %d; this build reads formats 1-%d" v format)
+  in
   let payload = String.sub input start (String.length input - start) in
   if String.sub input (String.length magic) 16 <> Digest.string payload then
     fail "MSX state checksum mismatch";

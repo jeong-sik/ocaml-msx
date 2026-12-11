@@ -23,7 +23,7 @@ MSX2+ 를 OCaml 로 에뮬레이트한다. 최종 목표는 두 개다:
 | P0 | Z80 코어 + zexall/zexdoc 하네스 | **완료 (2026-09-07)** — zexall·zexdoc 전 그룹 PASS, 5.76B 명령 / 46.7G T-state. 하네스: `bin/zex.exe`, 단위 벡터 `bin/vectors.exe`, C 오라클 차등 `bin/trace.exe` + `test/zex/diff_driver.c` |
 | P1 | MSX1 — V9938 의 TMS 호환 모드, PPI, RAM, C-BIOS | **완료 (2026-09-07)** — XSpelunker(32KB 카트리지, SCREEN 2 + 스프라이트 모드 1) 가 부트 로고 → 타이틀 → LEVEL 1-1 → 게임플레이. 하네스 `bin/boot.exe --roms roms/cbios --cart <rom> --tap-space 340,420`. 남은 틈: 색 0 투명 → R#7 배경색, 스프라이트 라인 제한·충돌 플래그, 멀티컬러(SCREEN 3). 조이스틱 방향은 방향키가 커서(행 8)와 joy1 비트(PSG R#14)를 함께 구동해 닫힘 |
 | P2 | MSX2 — command engine, 라인 인터럽트, 128KB VRAM, 팔레트 | 바리스 1·2 (사람이 TUI 로) |
-| P3 | 디스크·사운드 — FDC(.DSK), PSG, YM2413, PAC | 이스 II (FM 음악, 세이브). 소리(2026-12-11): PSG 를 합성하고, 포트 0x7C·0x7D 의 YM2413 을 출력에 이었다. `start_audio`·`take_audio` 로 PCM 을 가져간다. 남은 틈: MSX-MUSIC ROM(`APRLOPLL`)을 슬롯에 꽂지 않아 FM 을 찾는 게임이 못 찾는다. FM-PAC(메모리 0x7FF4·0x7FF5, PAC SRAM)도 아직 없다 |
+| P3 | 디스크·사운드 — FDC(.DSK), PSG, YM2413, PAC | 이스 II (FM 음악, 세이브). 소리(2026-12-11): PSG 를 합성하고, 포트 0x7C·0x7D 의 YM2413 을 출력에 이었다. `start_audio`·`take_audio` 로 PCM 을 가져간다. MSX-MUSIC ROM(`APRLOPLL`)은 openMSX C-BIOS_MSX2+ 처럼 슬롯 3-1 page 1 에 꽂는다. ROM 을 넘기는 곳은 boot.exe 뿐이다. replay.exe 와 masc 는 아직 ROM 셋만 넘겨, 그쪽 기계에서는 슬롯 3-1 이 비어 있다(포트 0x7C·0x7D 의 YM2413 은 있다). C-BIOS ROM 의 FM-BIOS 진입점은 stderr 에 한 줄을 찍는 자리표시뿐이라, FM-BIOS 를 부르는 게임은 소리가 나지 않는다. 키 클릭(포트 C bit 7)도 섞는다. 카세트 출력(bit 5)은 MIC 선으로만 가서 섞지 않는다. 남은 틈: FM-PAC(메모리 0x7FF4·0x7FF5, PAC SRAM) |
 | P4 | MSX2+ — V9958 (YJK/YAE 등) | MSX2+ 타이틀 확정 시 지정 |
 | P5 | 동시 플레이 — masc 도구 표면, 멀티 클라이언트 키 집합 | 사람과 Keeper 가 같은 세션에서 룬 마스터 II |
 
@@ -42,7 +42,7 @@ MSX2+ 를 OCaml 로 에뮬레이트한다. 최종 목표는 두 개다:
 - **재생**: `bin/replay.exe --roms DIR --cart ROM --ledger ledger.jsonl --out-dir DIR` 이 masc 가
   기록한 입력 원장(`frame, who, key, edge`)을 결정론적으로 다시 돌려 프레임을 PPM 으로 덤프한다.
   같은 카트리지 + 같은 원장 = 같은 화면(코어는 시계·난수를 안 읽는다). 사후 관전·GIF 용.
-- **세이브 스테이트**: v3 봉투가 WD2793 드라이브 상태(cmd/track/sector/data/side/motor/step_out/busy/drq/intr/buf/pos/side_reg/drive_reg/intr_fired)를 저장한다(ocaml-msx #46). 복원은 냉시동으로 다시 출발하지 않는다. v4 는 PPI(i8255) 제어 워드와 래치를 더한다. v9 는 YM2413 주소 래치와 레지스터 64개를 더한다. 소리를 켜지 않아도 쓴다.
+- **세이브 스테이트**: v3 봉투가 WD2793 드라이브 상태(cmd/track/sector/data/side/motor/step_out/busy/drq/intr/buf/pos/side_reg/drive_reg/intr_fired)를 저장한다(ocaml-msx #46). 복원은 냉시동으로 다시 출발하지 않는다. v4 는 PPI(i8255) 제어 워드와 래치를 더한다. v9 는 YM2413 주소 래치와 레지스터 64개를 더한다. 소리를 켜지 않아도 쓴다. v10 은 MSX-MUSIC 이 있는지와 그 ROM 바이트를 더한다(main·sub ROM 처럼 상태에 ROM 을 싣는다). v9 이하를 복원하면 MSX-MUSIC 은 있고 ROM 은 없는 기계가 된다.
 - **라이브 관전**: masc TUI `&` 화면이 서버 프레임을 받아 그린다 (RFC-0439 §3.7, masc PR).
 
 ## 클라이언트
