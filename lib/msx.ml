@@ -265,9 +265,11 @@ type t = {
           [msx_music] is false: nothing reaches them. *)
   mutable opll_latch : int;  (** the register number port 0x7C last took *)
   mutable y8950 : Y8950.t option;
-      (** An MSX-AUDIO cartridge's Y8950 behind ports 0xC0/0xC1, when one
-          is plugged ({!insert_msx_audio}). It answers on its ports alone,
-          in no slot, as openMSX's ROM-less "audio" extension. *)
+      (** An MSX-AUDIO cartridge's Y8950, when one is plugged
+          ({!insert_msx_audio}). Without the BIOS it answers on 0xC0/0xC1
+          alone, in no slot, as openMSX's ROM-less "audio" extension; with
+          the BIOS in slot 1, on 0xC0-0xC3 as 0x7FFF turns them on
+          ({!msx_audio_port}). *)
   mutable audio : Msx_audio.t option;
       (** The sound observer {!start_audio} attaches. Not machine state:
           {!serialize} leaves it out, and nothing the machine does reads it. *)
@@ -3205,7 +3207,7 @@ let restore_with_reader reader state =
     let bios = has_msx_audio_bios t in
     if State_codec.version r >= 14 && State_codec.get_bool r then
       t.y8950 <- Some (Y8950.read_state r ~periphery:(if bios then Panasonic else Music_module));
-    if bios && t.y8950 = None then State_codec.fail "MSX-AUDIO BIOS without its Y8950";
+    if bios && Option.is_none t.y8950 then State_codec.fail "MSX-AUDIO BIOS without its Y8950";
     (* Before v15 the ADPCM unit was not saved: it never left its reset. *)
     if State_codec.version r >= 15 then
       Option.iter (fun y -> Y8950.read_adpcm_state r y ~at:(Z80.t_states t.cpu)) t.y8950;

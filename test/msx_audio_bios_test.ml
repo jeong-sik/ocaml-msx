@@ -124,6 +124,41 @@ let in_machine () =
   Msx.eject_msx_audio t;
   check "ejecting it empties slot 1" (Msx.slot1 t = Msx.Empty_slot1 && not (Msx.msx_audio_inserted t))
 
+(* The sound follows a cartridge plugged while it runs, and a late start
+   hears what an early one hears. *)
+let sound () =
+  let pin3_high t =
+    reg t 0x18 0x08;
+    reg t 0x19 0x08
+  in
+  let t = machine () in
+  Msx.insert_msx_audio t;
+  Msx.start_audio t ~rate:44100;
+  Msx.insert_msx_audio ~bios:(bios ()) t;
+  Msx.mem_write t 0x7FFF 0x01;
+  play t;
+  pin3_high t;
+  Msx.step t ~frames:2;
+  let s = take t in
+  check "plugged while sound runs: the FS-CA1's pin 3 high is silence" (peak (Array.sub s 1 (Array.length s - 1)) = 0);
+  (* the same run with sound from the start, after the plug, or never *)
+  let run start =
+    let t = machine () in
+    if start = 0 then Msx.start_audio t ~rate:44100;
+    Msx.insert_msx_audio ~bios:(bios ()) t;
+    Msx.mem_write t 0x7FFF 0x01;
+    play t;
+    Msx.step t ~frames:1;
+    if start = 1 then Msx.start_audio t ~rate:44100;
+    Msx.step t ~frames:1;
+    ignore (take t);
+    Msx.step t ~frames:2;
+    (take t, Msx.serialize t)
+  in
+  let early, s0 = run 0 and late, s1 = run 1 and _, s2 = run 2 in
+  check "a late start plays the same samples" (early = late && peak early > 1000);
+  check "the state is the same with sound on, late or off" (s0 = s1 && s1 = s2)
+
 let header = String.length "OCAML-MSX\000" + 1 + 16
 let payload s = String.sub s header (String.length s - header)
 let wrap ~version p = Printf.sprintf "OCAML-MSX\000%c" (Char.chr version) ^ Digest.string p ^ p
@@ -159,6 +194,7 @@ let save () =
 let () =
   cartridge ();
   in_machine ();
+  sound ();
   save ();
   if !failures > 0 then begin
     Printf.eprintf "%d failure(s)\n%!" !failures;

@@ -136,8 +136,9 @@ val insert_pac : t -> Pac.t -> unit
     with {!Pac.to_file} when the run ends. *)
 
 val insert_fmpac : t -> Fmpac.t -> unit
-(** Plug an FM-PAC into slot 1. Its YM2413 joins the sound from this
-    T-state on, starting from its registers ({!Msx_audio.set_fmpac}).
+(** Plug an FM-PAC into slot 1, in place of what was there (an MSX-AUDIO
+    with its BIOS comes out whole, Y8950 too). Its YM2413 joins the sound
+    from this T-state on, starting from its registers ({!Msx_audio.set_fmpac}).
 
     MSX-MUSIC ({!create_with}) and an FM-PAC are two chips, as in openMSX:
     0x7FF4/0x7FF5 reach the FM-PAC's alone; ports 0x7C/0x7D reach
@@ -166,11 +167,14 @@ val insert_msx_audio : ?bios:Msx_audio_bios.t -> t -> unit
     chip answers at 0xC0/0xC1 and 0xC2/0xC3 only once the BIOS turns
     those ports on through 0x7FFF. Its I/O pin 3 lets the sound out when
     low ({!Y8950.periphery}). The ROM is the operator's; the machine runs
-    without it.
+    without it. The machine shares [Msx_audio_bios.t] (bank, ports, RAM)
+    with the caller: plug a fresh {!Msx_audio_bios.create} for a cartridge
+    at power-on.
 
     A timer or ADPCM flag the chip does not mask pulls the Z80's interrupt
     line, as the VDP's does. The ADPCM unit has 256KB of sample memory
-    ({!Y8950_adpcm}), the size openMSX gives the "audio" extension. The FM
+    ({!Y8950_adpcm}), the size openMSX gives the "audio" extension, with
+    the BIOS too: a real FS-CA1 has 32KB. The FM
     part and the ADPCM unit join the sound ({!Msx_audio.set_y8950}). A
     second call puts a fresh chip in. *)
 

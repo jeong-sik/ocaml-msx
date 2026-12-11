@@ -225,6 +225,7 @@ let () =
   if !msx_audio_bios <> "" then begin
     if !pac_path <> "" || !fmpac_rom <> "" then
       failwith "--msx-audio-bios takes slot 1: it cannot be used with --pac or --fmpac";
+    if !msx_audio then failwith "--msx-audio-bios plugs its own MSX-AUDIO: drop --msx-audio";
     match Msx_audio_bios.create (Bytes.of_string (read_file !msx_audio_bios)) with
     | Error e -> Printf.ksprintf failwith "--msx-audio-bios %s: %s" !msx_audio_bios e
     | Ok bios ->
