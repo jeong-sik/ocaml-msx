@@ -14,6 +14,14 @@ dune exec bin/msx_demo.exe -- --frames 3  # 3프레임만 찍고 종료 (CI/확�
 
 라이선스: MIT. 기계 BIOS 는 C-BIOS(2-clause BSD)만 실는다. 게임 덤프는 사용자 소관.
 
+소리는 요청할 때만 만든다. `Msx.start_audio t ~rate` 를 부르면 그 T-state 부터
+PSG 와 MSX-MUSIC 의 YM2413(포트 0x7C·0x7D)을 섞어 PCM 을 만든다.
+`Msx.take_audio` 는 지난번 뒤로 끝난 샘플을 16비트 모노로 돌려준다.
+`Msx.wav_header` 는 그 샘플 앞에 붙일 WAV 헤더다.
+소리를 켜든 끄든 기계가 가는 길과 세이브 스테이트 바이트는 같다.
+소리를 끄면 아무것도 합성하지 않는다.
+늦게 켰을 때와 복원 뒤에 달라지는 점은 `lib/msx.mli` 의 Sound 절에 적었다.
+
 Use `replay --restore-state checkpoint.state --change-disk next.dsk --ledger input.jsonl --trace-disk` to diagnose the exact BIOS/BDOS calls after a media change. The trace includes extended disk BIOS entries and is opt-in.
 
 Replay ledgers contain one JSON object per line with a nonnegative integer `frame`, a nonempty string `key`, and `edge` equal to `down` or `up`; caller metadata such as `who` is retained in the source ledger but does not affect input. JSON whitespace and escapes are accepted, blank lines are ignored, and malformed rows or duplicate fields fail with a line number instead of being skipped. Same-frame edges retain their recorded order. An empty ledger deliberately replays no input.
