@@ -211,8 +211,10 @@ let () =
     Msx.insert_ram_cartridge t
   end;
   if !sound_cart <> "" then begin
-    if !cart <> "" || !ram_cart then
-      failwith "--sound-cart takes slot 2: it cannot be used with --cart or --ram-cart";
+    (* The disk interface ROM shares slot 2's buffer and would replace the
+       sound cart, so a disk game cannot have one yet. *)
+    if !cart <> "" || !ram_cart || !disk <> "" then
+      failwith "--sound-cart takes slot 2: it cannot be used with --cart, --ram-cart or --disk";
     let mapper : Msx.cart_mapper =
       match !sound_cart with
       | "scc" -> Scc_cart
