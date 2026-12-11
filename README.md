@@ -26,6 +26,9 @@ ROM 없는 사운드 카트는 `Msx.load_cartridge ~mapper:Scc_cart t ""`(빈 SC
 슬롯 1 에는 PAC SRAM 카트(`Msx.insert_pac`, `boot.exe --pac PATH`)나 FM-PAC(`Msx.insert_fmpac`, `boot.exe --fmpac ROM --fmpac-sram PATH`)을 꽂는다.
 FM-PAC BIOS 는 저작권이 있어 저장소에 없다. 호출자가 ROM 파일을 준다.
 SRAM 파일은 openMSX 의 `pac.pac` 형식(`PAC2 BACKUP DATA` + 8190바이트)이고, 실행이 끝나면 쓴다.
+MSX-AUDIO(Y8950)는 `Msx.insert_msx_audio`, `boot.exe --msx-audio` 로 꽂는다. 포트 0xC0·0xC1 로 닿는다.
+FM 9채널과 리듬, 타이머 둘, 상태 플래그, IRQ 가 돈다. ADPCM 은 아직 소리가 없다.
+MSX-AUDIO BIOS 는 싣지 않는다. 확장 BIOS 로 MSX-AUDIO 를 찾는 소프트웨어는 못 찾는다.
 `Msx.take_audio` 는 지난번 뒤로 끝난 샘플을 16비트 모노로 돌려준다.
 `Msx.wav_header` 는 그 샘플 앞에 붙일 WAV 헤더다.
 소리를 켜든 끄든 기계가 가는 길과 세이브 스테이트 바이트는 같다.
