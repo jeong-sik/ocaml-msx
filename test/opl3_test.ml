@@ -45,7 +45,7 @@ let exact_step = 2      (* Ref.Exact *)
 let silent_step = 32    (* Ref.Silent_half *)
 let fm_share = 0.02     (* Ref.Fm *)
 
-(* ymfm's sample i against ours i + 1 (see Ymfm_opl3_reference), at
+(* ymfm's sample i against ours i + 1 (see Opl3_ymfm_reference), at
    twice ours *)
 let test_ymfm () =
   List.iter

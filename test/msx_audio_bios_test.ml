@@ -190,7 +190,10 @@ let save () =
        && Msx.port_in r 0xc2 = 0xff));
   let p = payload s in
   check "format 15 had no BIOS to restore" (error (wrap ~version:15 p) = "invalid slot 1 cartridge");
-  let no_chip = String.sub p 0 (String.length p - after_adpcm - adpcm_block - y8950_block - 1) ^ "\000\000" in
+  let no_chip =
+    String.sub p 0 (String.length p - after_adpcm - adpcm_block - y8950_block - 1)
+    ^ "\000" ^ String.sub p (String.length p - after_adpcm) after_adpcm
+  in
   check "a BIOS without its chip is refused"
     (error (wrap ~version:State_codec.format no_chip) = "MSX-AUDIO BIOS without its Y8950")
 

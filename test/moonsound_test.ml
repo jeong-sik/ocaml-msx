@@ -80,6 +80,18 @@ let timers () =
   wr s ~at:(k - 1000) 0x04 0x80;
   check (Printf.sprintf "the 1000th overflow at %d, not a T-state off" k)
     (k = 74025965 && Moonsound.read_status s ~at:(k - 1) = 0 && Moonsound.read_status s ~at:k = 0xc0);
+  (* a sync after a long gap (5.3 and 14.2 days of machine time) at count 1 *)
+  List.iter
+    (fun far ->
+      let s = Moonsound.create () in
+      wr s ~at:0 0x02 0xff;
+      wr s ~at:0 0x04 0x01;
+      wr s ~at:far 0x04 0x80;
+      let k = (far * 47040 / 13602271) + 1 in
+      let k = if overflow ~count:1 k <= far then k + 1 else k in
+      check (Printf.sprintf "after a gap of %d T-states the next overflow is still on the grid" far)
+        (Moonsound.irq_from s = overflow ~count:1 k))
+    [ (3 lsl 39) + 12345; (1 lsl 42) + 777 ];
   (* timer 2: four times the count *)
   let s = Moonsound.create () in
   wr s ~at:10 0x03 0xff;
@@ -125,6 +137,18 @@ let timer_program ~r4 =
   main @ List.init (0x38 - List.length main) (fun _ -> 0) @ isr
 
 let ports () =
+  (* OUT (C),A puts B on the high address byte: 0xC6 with B = 1 still
+     selects the second bank *)
+  let t =
+    program_machine
+      [ 0x01; 0xc6; 0x01; 0x3e; 0x05; 0xed; 0x79; 0x0c; 0x3e; 0x01; 0xed; 0x79; 0x18; 0xfe ]
+  in
+  Msx.insert_moonsound t;
+  Msx.step t ~frames:1;
+  Msx.port_out t 0xc6 0x05;
+  check "OUT (C) with B set reaches the second bank" (Msx.port_in t 0xc7 = 0x01);
+  Msx.port_out t 0xc4 0x05;
+  check "and not the first" (Msx.port_in t 0xc5 = 0x00);
   let t = machine () in
   check "no Moonsound: 0xC4-0xC7 read 0xFF" (List.for_all (fun p -> Msx.port_in t p = 0xff) [ 0xc4; 0xc5; 0xc6; 0xc7 ]);
   Msx.insert_moonsound t;
@@ -204,7 +228,13 @@ let save () =
   let timer1_next = block - (2 * 17) + 1 in
   check "a timer overflow further ahead than a period is refused" (forged timer1_next max_int <> "restored");
   let busy = block - (2 * 17) - 8 in
-  check "a busy time further ahead than a write is refused" (forged busy max_int <> "restored")
+  check "a busy time further ahead than a write is refused" (forged busy max_int <> "restored");
+  check "a timer fraction of a whole T-state is refused" (forged (timer1_next + 8) 47040 <> "restored");
+  let pending = busy - 2 in
+  let b = Bytes.of_string p in
+  Bytes.set_uint8 b (at + pending) 1;
+  check "a pending NEW2 bit never signalled is refused"
+    (error (wrap ~version:State_codec.format (Bytes.to_string b)) = "invalid Moonsound NEW2 signal")
 
 (* --- sound *)
 
@@ -297,7 +327,18 @@ let sound () =
   Msx.eject_moonsound t;
   Msx.step t ~frames:1;
   let s = take t in
-  check "ejected: silence" (peak (Array.sub s 1 (Array.length s - 1)) = 0)
+  check "ejected: silence" (peak (Array.sub s 1 (Array.length s - 1)) = 0);
+  (* a restored machine plays its Moonsound once sound is on again *)
+  let t = program_machine [ 0x18; 0xfe ] in
+  Msx.insert_moonsound t;
+  voice t ~c0:0x31;
+  match Msx.restore ~state:(Msx.serialize t) with
+  | Error e -> check ("restore: " ^ e) false
+  | Ok r ->
+    Msx.start_audio r ~rate;
+    key r true;
+    Msx.step r ~frames:2;
+    check "restored, then sound on: heard" (peak (take r) > 1000)
 
 let () =
   chip ();

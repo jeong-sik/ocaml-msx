@@ -37,10 +37,10 @@ val opll_cycles : int
 (** 72: T-states per YM2413 sample. *)
 
 val click_level : bool -> int
-(** The key click's contribution to the mix, in units of 1/63 of a PSG
-    level: 0 while PPI port C bit 7 is low, 195072 (195072/63 = 3096.4 PSG
-    units, 0.756 of a PSG channel at volume 15) while it is high. The ratio
-    is openMSX 21.0's, as msx_audio.ml derives it. *)
+(** The key click's contribution to the mix, in units of 1/2016 of a PSG
+    level: 0 while PPI port C bit 7 is low, 6242304 (6242304/2016 =
+    3096.4 PSG units, 0.756 of a PSG channel at volume 15) while it is
+    high. The ratio is openMSX 21.0's, as msx_audio.ml derives it. *)
 
 type y8950 = {
   registers : Bytes.t;  (** the Y8950's 256 registers *)

@@ -1254,7 +1254,7 @@ let port_write m ~at port v =
       Y8950.write_data y ~at v)
   | 0xC4 | 0xC6 -> (
     match m.moonsound with
-    | Some s -> Moonsound.write_address s ~at:(access_cycle m ~at) ~second:(port = 0xC6) v
+    | Some s -> Moonsound.write_address s ~at:(access_cycle m ~at) ~second:(port land 0xff = 0xC6) v
     | None -> ())
   | 0xC5 | 0xC7 -> (
     match m.moonsound with

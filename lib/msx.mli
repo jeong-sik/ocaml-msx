@@ -5,15 +5,17 @@
     RAM 매퍼를 배선한 MSX2 머신이다.
 
     Sound is the PSG, the key click, MSX-MUSIC's YM2413 (ports 0x7C/0x7D),
-    a slot 1 FM-PAC's YM2413, a slot 2 cartridge's Konami SCC and an
-    MSX-AUDIO's Y8950 FM part as PCM, on request: {!start_audio}. Versioned save states include CPU, VDP,
+    a slot 1 FM-PAC's YM2413, a slot 2 cartridge's Konami SCC, an
+    MSX-AUDIO's Y8950 (FM part and ADPCM) and a Moonsound's FM part (an
+    OPL3) as PCM, on request: {!start_audio}. Versioned save states include CPU, VDP,
     memory, mounted media, the WD2793 drive state (format v3, ocaml-msx
     #46), the i8255 PPI control word and latches (format v4), the YM2413
     registers (format v9), whether MSX-MUSIC is built in and its ROM
     (format v10), the SCC (format v11), the PAC or FM-PAC in slot 1 (format
     v12), the disk interface in slot 3-3 (format v13), the MSX-AUDIO's Y8950
-    (format v14) with its ADPCM unit (format v15) and device state; file IO
-    belongs to callers. *)
+    (format v14) with its ADPCM unit (format v15), the MSX-AUDIO BIOS in
+    slot 1 (format v16), the Moonsound's FM part (format v17) and device
+    state; file IO belongs to callers. *)
 
 type key =
   | Up
@@ -397,10 +399,11 @@ val start_audio : t -> rate:int -> unit
       rhythm mode's hi-hat and top cymbal differ too, and a test register
       (0x0F) other than 0 before the start moves the LFO and the envelope
       counter.
-    - The Y8950's FM part starts as {!Opl.create} says: every envelope
-      silent, a key held on sounds only after it goes off and on again,
-      and the hi-hat, snare and cymbal follow an earlier start only once
-      their operators have been keyed.
+    - The Y8950's FM part starts as {!Opl.create} says, and the
+      Moonsound's OPL3 as {!Opl3.create} says: every envelope silent, a
+      key held on sounds only after it goes off and on again, and the
+      hi-hat, snare and cymbal follow an earlier start only once their
+      operators have been keyed.
     - The SCC has no such state: its level is a function of its registers
       and the sample index ({!Scc.output}), so a later start plays the same
       samples.

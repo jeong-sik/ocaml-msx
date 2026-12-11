@@ -2,7 +2,9 @@
    with no MSX-MUSIC ROM, no slot 1 cartridge, no disk interface, no
    inter-slot return pending, no MSX-AUDIO and no Moonsound. Tests that
    forge an older format cut [after v] bytes off the end of a current
-   state; state_test checks every [v] against Msx.serialize. *)
+   state; state_test checks every [v] against Msx.serialize. [after v]
+   also holds for a machine with any of those devices whose blocks all
+   come at or before format [v] (an MSX-AUDIO, its BIOS: [after 15]). *)
 
 let appended = function
   | 7 -> 16  (* the RTC's clock anchor and the NEO bank registers *)

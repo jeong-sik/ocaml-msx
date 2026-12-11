@@ -95,7 +95,7 @@ type t = {
   mutable adpcm : Y8950_adpcm.t option;  (** a copy of its ADPCM unit, fed the same writes *)
   mutable adpcm_level : int;  (** the unit's sample being held ({!Y8950_adpcm.level}) *)
   mutable scc : Scc.t option;  (** the cartridge's SCC, read and never written *)
-  mutable scc_weight : int;  (** 1/63 PSG units per SCC level unit *)
+  mutable scc_weight : int;  (** 1/2016 PSG units per SCC level unit: the caller's 1/63 x [wide] *)
   mutable scc_next : int;  (** T-state of its next sample; [max_int] without it *)
   mutable scc_level : int;  (** the SCC sample being held, channels summed *)
   mutable scc_stale : bool;  (** the SCC was written since [scc_level] *)
