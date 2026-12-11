@@ -1,0 +1,87 @@
+(** The Y8950 (MSX-AUDIO) as the machine sees it: the register file, the
+    address latch, the two timers, the status register and its IRQ line,
+    and the four I/O pins (openMSX 21.0 src/sound/Y8950.cc, MSXAudio.cc,
+    Y8950Periphery.cc, EmuTimer.cc). The machine keeps this state; the
+    sound observer ({!Msx_audio}) gets every register write with its
+    T-state and synthesizes from its own copy ({!Opl}).
+
+    Port 0xC0 written latches a register number; read, it gives the
+    status. Port 0xC1 writes and reads the latched register. Every register
+    reads back the value last written, except 05h (the music keyboard: none
+    is plugged, so 0xFF), 0Fh, 13h, 14h and 1Ah (the ADPCM unit's data:
+    0, 0, 0 and 0xFF while it does nothing) and 19h (the I/O pins).
+
+    Time is the Z80 T-state; the chip's clock is the Z80's. Timer 1 counts
+    every 288 T-states (4 chip samples, 80.5 us), timer 2 every 1152 (322
+    us). A timer started at T-state [s] with register value [v] overflows
+    at [s + (256 - v) * period], then every [(256 - v) * period] with the
+    value it holds at each overflow. Started and stopped by register 04h,
+    as openMSX's EmuTimer counts from the write.
+
+    Status (openMSX Y8950::peekStatus): bit 7 IRQ, bit 6 timer 1, bit 5
+    timer 2, bit 4 end of sample, bit 3 buffer ready, bit 0 ADPCM busy;
+    bits 1 and 2 always read 1, which tells a Y8950 from a YM3526. Register
+    04h with bit 7 clear takes bits 3-6 as masks: a masked flag is still
+    set but reads 0 and raises no IRQ, and it shows when unmasked. With
+    bit 7 set it clears the flags instead. The IRQ line is low (active)
+    while an unmasked flag is set.
+
+    The ADPCM unit does nothing yet: its registers are kept, the buffer
+    ready flag reads as openMSX has it for an idle unit, and no other ADPCM
+    flag is ever set. *)
+
+type t
+
+val registers : int
+(** 256: registers 00h-FFh. *)
+
+val create : unit -> t
+(** The chip after reset (openMSX Y8950::reset): every register 0 but 04h
+    (0x18) and 19h (0x0F), both timers stopped at value 0, the buffer ready
+    flag set, no mask, the IRQ line high. *)
+
+val write_address : t -> int -> unit
+(** Port 0xC0: latch the register number. *)
+
+val latch : t -> int
+
+val write_data : t -> at:int -> int -> unit
+(** Port 0xC1: the latched register takes the value at T-state [at]. *)
+
+val read_status : t -> at:int -> int
+(** Port 0xC0 read at T-state [at]. *)
+
+val read_data : t -> at:int -> int
+(** Port 0xC1 read at T-state [at]. *)
+
+val irq_from : t -> int
+(** The first T-state at which the IRQ line is low, as the chip stands:
+    at or before now when it is low already, [max_int] when no running
+    timer can raise it. A register write can move it. *)
+
+val register : t -> int -> int
+(** The value register [r] last took. *)
+
+val register_file : t -> Bytes.t
+(** The 256 registers as written. Shared; do not write. *)
+
+val reg_io_control : int
+(** 18h: which I/O pins are outputs. *)
+
+val reg_io_data : int
+(** 19h: what the output pins drive. *)
+
+val output_enabled : int -> int -> bool
+(** [output_enabled io_control io_data]: whether the Philips Music Module
+    lets the chip's sound out. Its I/O pin 3 does (openMSX
+    MusicModulePeriphery: a pin set as an input reads 1). *)
+
+(** {1 Save state} *)
+
+val write_state : State_codec.writer -> t -> unit
+(** The registers, the latch, the status and its mask, and each timer's
+    value, whether it runs and the T-state of its next overflow. *)
+
+val read_state : State_codec.reader -> t
+(** Refuses a status whose IRQ bit disagrees with its flags and mask, a
+    mask outside bits 3-6 and a negative overflow T-state. *)

@@ -5,14 +5,14 @@
     RAM 매퍼를 배선한 MSX2 머신이다.
 
     Sound is the PSG, the key click, MSX-MUSIC's YM2413 (ports 0x7C/0x7D),
-    a slot 1 FM-PAC's YM2413 and a slot 2 cartridge's Konami SCC as PCM, on
-    request: {!start_audio}. Versioned save states include CPU, VDP,
+    a slot 1 FM-PAC's YM2413, a slot 2 cartridge's Konami SCC and an
+    MSX-AUDIO's Y8950 FM part as PCM, on request: {!start_audio}. Versioned save states include CPU, VDP,
     memory, mounted media, the WD2793 drive state (format v3, ocaml-msx
     #46), the i8255 PPI control word and latches (format v4), the YM2413
     registers (format v9), whether MSX-MUSIC is built in and its ROM
     (format v10), the SCC (format v11), the PAC or FM-PAC in slot 1 (format
-    v12), the disk interface in slot 3-3 (format v13) and device state; file
-    IO belongs to callers. *)
+    v12), the disk interface in slot 3-3 (format v13), the MSX-AUDIO's Y8950
+    (format v14) and device state; file IO belongs to callers. *)
 
 type key =
   | Up
@@ -142,6 +142,22 @@ val eject_slot1 : t -> unit
 (** Slot 1 empty again. *)
 
 val slot1 : t -> slot1
+
+val insert_msx_audio : t -> unit
+(** Plug an MSX-AUDIO cartridge with no ROM, as openMSX's "audio"
+    extension: a Y8950 ({!Y8950}) on ports 0xC0 (latch, status) and 0xC1
+    (data), from this T-state on, at reset. It takes no slot, so it goes
+    with any cartridge. Software that drives the ports finds the chip by
+    its status (bits 1 and 2 read 1); software that calls the MSX-AUDIO
+    BIOS through the extended BIOS finds nothing, since there is no BIOS.
+    A timer flag the chip does not mask pulls the Z80's interrupt line,
+    as the VDP's does. The FM part joins the sound ({!Msx_audio.set_y8950});
+    the ADPCM unit does nothing yet. A second call puts a fresh chip in. *)
+
+val eject_msx_audio : t -> unit
+(** Ports 0xC0/0xC1 answer nothing again. *)
+
+val msx_audio_inserted : t -> bool
 
 val cart_mapper : t -> cart_mapper
 (** The mapper the plugged-in cart is using ([Flat] when none/plain, [Ram64]
@@ -278,9 +294,10 @@ val frame_number : t -> int
 (** {1 Sound}
 
     The PSG, the key click, the YM2413 of MSX-MUSIC ({!create_with}), the
-    YM2413 of an FM-PAC in slot 1 ({!insert_fmpac}) and the Konami SCC of a
-    cartridge in slot 2 ([Konami_scc], [Scc_cart], [Scc_plus]). {!Msx_audio} gives the timing, the grids and how they are
-    mixed.
+    YM2413 of an FM-PAC in slot 1 ({!insert_fmpac}), the Konami SCC of a
+    cartridge in slot 2 ([Konami_scc], [Scc_cart], [Scc_plus]) and the FM
+    part of an MSX-AUDIO's Y8950 ({!insert_msx_audio}). {!Msx_audio} gives
+    the timing, the grids and how they are mixed.
 
     The key click is PPI port C bit 7, a 1-bit source mixed with the PSG
     (The MSX Red Book, ch. 1; MSX2 Technical Handbook, fig. 5.10). It
@@ -303,6 +320,10 @@ val frame_number : t -> int
     AY8910.cc) at the cartridge's volume against the PSG's 21000: 9000 for
     a ROM cartridge, 11500 for the empty SCC cartridge (extensions/scc.xml),
     13000 for the SCC+ cartridges (Konami_Snatcher_Sound_Cartridge.xml).
+    The Y8950 follows openMSX's ratio as well: a channel at full volume
+    is 12000/21000 of a PSG channel at volume 15 (extensions/audio.xml,
+    Y8950.cc, AY8910.cc), while its I/O pin 3 lets the sound out as the
+    Philips Music Module's does.
     The SCC's registers, and the FM-PAC's YM2413 through 0x7FF5, are
     written at the T-state the instruction that writes them starts: the
     core gives memory writes no cycle within the instruction, so they land
@@ -338,6 +359,10 @@ val start_audio : t -> rate:int -> unit
       rhythm mode's hi-hat and top cymbal differ too, and a test register
       (0x0F) other than 0 before the start moves the LFO and the envelope
       counter.
+    - The Y8950's FM part starts as {!Opl.create} says: every envelope
+      silent, a key held on sounds only after it goes off and on again,
+      and the hi-hat, snare and cymbal follow an earlier start only once
+      their operators have been keyed.
     - The SCC has no such state: its level is a function of its registers
       and the sample index ({!Scc.output}), so a later start plays the same
       samples.

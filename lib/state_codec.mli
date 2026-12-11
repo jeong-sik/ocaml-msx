@@ -17,8 +17,8 @@ val version : reader -> int
     3 (#47 WD2793 drive state), 4 (i8255 control word), 5 (cassette) or
     6 (RTC clock), 7 (NEO banks), 8 (VDP search), 9 (YM2413 registers),
     10 (MSX-MUSIC built in or not, and its ROM), 11 (SCC and SCC+
-    cartridges), 12 (the PAC or FM-PAC in slot 1) or 13 (the disk
-    interface in slot 3-3). Bumped when the
+    cartridges), 12 (the PAC or FM-PAC in slot 1), 13 (the disk interface
+    in slot 3-3) or 14 (the MSX-AUDIO's Y8950). Bumped when the
     payload layout changes. *)
 val end_of_input : reader -> unit
 val remaining : reader -> int

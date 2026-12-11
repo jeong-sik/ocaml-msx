@@ -1,0 +1,242 @@
+(* The Y8950 as the machine sees it. See y8950.mli; the behaviour follows
+   openMSX 21.0 src/sound/Y8950.cc, MSXAudio.cc, Y8950Periphery.cc and
+   EmuTimer.cc. *)
+
+let registers = 0x100
+
+(* Register 04h: IRQ reset, the four flag masks and the two timer starts *)
+let reg_flags = 0x04
+let irq_reset_bit = 0x80
+let start_t1 = 0x01
+let start_t2 = 0x02
+
+(* Status bits (openMSX Y8950.hh) *)
+let status_irq = 0x80
+let status_t1 = 0x40
+let status_t2 = 0x20
+let status_eos = 0x10
+let status_buf_rdy = 0x08
+let status_pcm_bsy = 0x01
+let flags = status_t1 lor status_t2 lor status_eos lor status_buf_rdy  (* 0x78 *)
+
+(* What a status read always shows: the IRQ bit, PCM BSY and bits 1 and 2,
+   which read 1 on a Y8950 (openMSX Y8950::peekStatus). *)
+let status_unmasked = status_irq lor 0x07
+let status_id = 0x06
+
+(* Register 07h's mode bits: START, REC, MEMORY DATA *)
+let reg_adpcm_control = 0x07
+let adpcm_mode = 0xE0
+let adpcm_rec = 0x40
+let adpcm_memory = 0x20
+
+let reg_timer1 = 0x02
+let reg_timer2 = 0x03
+let reg_keyboard_in = 0x05
+let reg_dac_low = 0x16
+let reg_dac_exponent = 0x17
+let reg_io_control = 0x18
+let reg_io_data = 0x19
+
+(* The ADPCM unit's data registers as an idle unit reads them (openMSX
+   Y8950Adpcm::peekReg with nothing playing): 0Fh 0, 13h and 14h its
+   output 0, 1Ah (the A/D converter) 0xFF. *)
+let reg_adpcm_data = 0x0F
+let reg_adpcm_out_low = 0x13
+let reg_adpcm_out_high = 0x14
+let reg_pcm_data = 0x1A
+let no_ad_converter = 0xFF
+
+(* No music keyboard is plugged into the connector (openMSX
+   Y8950KeyboardConnector with nothing plugged). *)
+let no_keyboard = 0xFF
+
+(* The I/O pins (openMSX MusicModulePeriphery): pin 3 lets the chip's sound
+   out, pin 0 the 8-bit DAC's. Read as inputs, pin 3 gives 1 and the others
+   0; the high nibble of 19h reads 1s. *)
+let io_input = 0x08
+let io_high = 0xF0
+let io_sound_pin = 0x08
+
+let output_enabled io_control io_data =
+  ((io_control land io_data) lor (lnot io_control land io_input)) land io_sound_pin <> 0
+
+(* openMSX EmuTimer::createOPL3_1 / _2 at the Z80's clock: 72 x 4 and
+   72 x 16 clocks a count. A count of 256 - value runs to the overflow. *)
+let timer1_period = 288
+let timer2_period = 1152
+let timer_range = 256
+
+type timer = {
+  flag : int;
+  period : int;  (* T-states a count *)
+  value_reg : int;
+  mutable running : bool;
+  mutable next : int;  (* T-state of the next overflow while running *)
+}
+
+type t = {
+  regs : Bytes.t;
+  mutable latch : int;
+  mutable status : int;
+  mutable mask : int;  (* flags that raise the IRQ: ~R#4 & 0x78 *)
+  t1 : timer;
+  t2 : timer;
+  mutable irq_from : int;
+}
+
+let reg t r = Bytes.get_uint8 t.regs r
+let register t r = reg t (r land 0xFF)
+let register_file t = t.regs
+let latch t = t.latch
+let irq_from t = t.irq_from
+
+let new_timer ~flag ~period ~value_reg = { flag; period; value_reg; running = false; next = 0 }
+
+let count t timer = timer_range - reg t timer.value_reg
+
+(* The line goes low at the first overflow of a running timer whose flag
+   is unmasked, unless it is low already. *)
+let update_irq t =
+  t.irq_from <-
+    (if t.status land status_irq <> 0 then 0
+     else
+       let due timer =
+         if timer.running && timer.flag land t.mask <> 0 then timer.next else max_int
+       in
+       min (due t.t1) (due t.t2))
+
+(* openMSX Y8950::setStatus / resetStatus / changeStatusMask *)
+let set_status t f =
+  t.status <- t.status lor f;
+  if t.status land t.mask <> 0 then t.status <- t.status lor status_irq
+
+let reset_status t f =
+  t.status <- t.status land lnot f;
+  if t.status land t.mask = 0 then t.status <- t.status land lnot status_irq
+
+let change_mask t m =
+  t.mask <- m;
+  t.status <- t.status land (status_unmasked lor m);
+  if t.status land t.mask <> 0 then t.status <- t.status lor status_irq
+  else t.status <- t.status land lnot status_irq
+
+(* Overflows up to and including T-state [at]. Every overflow from the
+   last one on takes the value register as it stands: a write to it comes
+   after a [sync] to its own T-state. *)
+let sync_timer t timer ~at =
+  if timer.running && timer.next <= at then begin
+    let p = count t timer * timer.period in
+    timer.next <- timer.next + (((at - timer.next) / p) + 1) * p;
+    set_status t timer.flag
+  end
+
+let sync t ~at =
+  sync_timer t t.t1 ~at;
+  sync_timer t t.t2 ~at;
+  update_irq t
+
+let set_start t timer on ~at =
+  if on <> timer.running then begin
+    timer.running <- on;
+    if on then timer.next <- at + (count t timer * timer.period)
+  end
+
+(* openMSX Y8950Adpcm::resetStatus: an idle unit, or one moving data to or
+   from its memory, shows the buffer ready. *)
+let adpcm_buffer_ready t =
+  let mode = reg t reg_adpcm_control land adpcm_mode in
+  if mode land lnot adpcm_rec = adpcm_memory || mode = 0 then set_status t status_buf_rdy
+
+let reset_registers t =
+  Bytes.fill t.regs 0 registers '\000';
+  Bytes.set_uint8 t.regs reg_flags 0x18;
+  (* openMSX: "fixes 'Thunderbirds are Go'" *)
+  Bytes.set_uint8 t.regs reg_io_data 0x0F
+
+let create () =
+  let t =
+    { regs = Bytes.create registers; latch = 0; status = 0; mask = 0;
+      t1 = new_timer ~flag:status_t1 ~period:timer1_period ~value_reg:reg_timer1;
+      t2 = new_timer ~flag:status_t2 ~period:timer2_period ~value_reg:reg_timer2;
+      irq_from = max_int }
+  in
+  reset_registers t;
+  (* the idle ADPCM unit's reset (openMSX Y8950Adpcm::reset) *)
+  set_status t status_buf_rdy;
+  update_irq t;
+  t
+
+let write_address t v = t.latch <- v land 0xFF
+
+(* Register 16h keeps bits 6-7, 17h bits 0-2 (openMSX Y8950::writeReg). *)
+let dac_low_bits = 0xC0
+let dac_exponent_bits = 0x07
+
+let write_data t ~at v =
+  let v = v land 0xFF in
+  sync t ~at;
+  let r = t.latch in
+  if r = reg_flags then begin
+    if v land irq_reset_bit <> 0 then reset_status t flags
+    else begin
+      change_mask t (lnot v land flags);
+      set_start t t.t1 (v land start_t1 <> 0) ~at;
+      set_start t t.t2 (v land start_t2 <> 0) ~at;
+      Bytes.set_uint8 t.regs r v
+    end;
+    adpcm_buffer_ready t
+  end
+  else if r = reg_dac_low then Bytes.set_uint8 t.regs r (v land dac_low_bits)
+  else if r = reg_dac_exponent then Bytes.set_uint8 t.regs r (v land dac_exponent_bits)
+  else Bytes.set_uint8 t.regs r v;
+  update_irq t
+
+let read_status t ~at =
+  sync t ~at;
+  t.status land (status_unmasked lor t.mask) lor status_id
+
+let read_data t ~at =
+  sync t ~at;
+  let r = t.latch in
+  if r = reg_keyboard_in then no_keyboard
+  else if r = reg_adpcm_data || r = reg_adpcm_out_low || r = reg_adpcm_out_high then 0
+  else if r = reg_pcm_data then no_ad_converter
+  else if r = reg_io_data then
+    let control = reg t reg_io_control in
+    (reg t reg_io_data land control) lor (io_input land lnot control) lor io_high
+  else reg t r
+
+let write_timer w timer =
+  State_codec.put_bool w timer.running;
+  State_codec.put_int w timer.next
+
+let read_timer r timer =
+  timer.running <- State_codec.get_bool r;
+  timer.next <- State_codec.get_int r ~min:0 ~max:max_int
+
+let write_state w t =
+  State_codec.put_bytes w t.regs;
+  State_codec.put_int w t.latch;
+  State_codec.put_int w t.status;
+  State_codec.put_int w t.mask;
+  write_timer w t.t1;
+  write_timer w t.t2
+
+let read_state r =
+  let t = create () in
+  let regs = State_codec.get_bytes r in
+  if Bytes.length regs <> registers then State_codec.fail "invalid Y8950 register file";
+  Bytes.blit regs 0 t.regs 0 registers;
+  t.latch <- State_codec.get_int r ~min:0 ~max:0xFF;
+  t.status <- State_codec.get_int r ~min:0 ~max:0xFF;
+  t.mask <- State_codec.get_int r ~min:0 ~max:flags;
+  if t.mask land lnot flags <> 0 then State_codec.fail "invalid Y8950 status mask";
+  if (t.status land status_irq <> 0) <> (t.status land t.mask <> 0) then
+    State_codec.fail "Y8950 IRQ bit disagrees with its flags";
+  if t.status land (status_id lor status_eos lor status_pcm_bsy) <> 0 then
+    State_codec.fail "invalid Y8950 status";
+  read_timer r t.t1;
+  read_timer r t.t2;
+  update_irq t;
+  t

@@ -22,6 +22,14 @@ let music_weight = scale
    (share/machines/C-BIOS_MSX2+.xml), both the same YM2413 core. *)
 let fmpac_weight = 91
 
+(* The Y8950 at 12/21 of a PSG level unit per Opl unit. openMSX 21.0
+   gives MSX-AUDIO volume 12000 (share/extensions/audio.xml) against the
+   PSG's 21000, and scales a Y8950 channel at full volume (dB2LinTab's
+   2047) by 1/2048 (Y8950.cc DB2LIN_AMP_BITS) to one unit, as it does a
+   PSG channel at volume 15 (AY8910.cc). Here a PSG channel at volume 15
+   is 4096 and a full Opl channel 4084, taken as 4096: 63 x 12 / 21. *)
+let y8950_weight = 36
+
 (* The key click while PPI port C bit 7 is high: 65024/21 PSG units, about
    0.756 of one PSG channel at volume 15. openMSX 21.0 gives the click a
    1-bit DAC stepping from 0x80 to 0xFF, 127/128 of the DAC's range
@@ -46,10 +54,13 @@ type t = {
   music : Ym2413.t option;  (** MSX-MUSIC's YM2413, when the machine has one *)
   mutable fmpac : Ym2413.t option;  (** an FM-PAC cartridge's YM2413 *)
   mutable music_next : int;
-      (** T-state where the YM2413s' next sample starts; [max_int] without
-          either *)
+      (** T-state where the FM chips' next sample starts (the YM2413s' and
+          the Y8950's, all on the 72 T-state grid); [max_int] without any *)
   mutable music_level : int;  (** MSX-MUSIC's sample being held, outputs summed *)
   mutable fmpac_level : int;  (** the FM-PAC's *)
+  mutable y8950 : Opl.t option;  (** an MSX-AUDIO cartridge's Y8950 FM part *)
+  mutable y8950_level : int;  (** its sample being held, after its DAC *)
+  mutable y8950_on : bool;  (** its I/O pin 3 lets the sound out ({!Y8950.output_enabled}) *)
   mutable scc : Scc.t option;  (** the cartridge's SCC, read and never written *)
   mutable scc_weight : int;  (** 1/63 PSG units per SCC level unit *)
   mutable scc_next : int;  (** T-state of its next sample; [max_int] without it *)
@@ -102,7 +113,19 @@ let resume_at ~at registers =
 
 let opll_after at = ((at / opll_cycles) + 1) * opll_cycles
 
-let create ?music ?fmpac ?scc ~rate ~now ~psg ~click () =
+(* The Y8950 about to make the sample holding T-state [at], stepped once
+   so that it holds it, as [resume_at] has a YM2413. *)
+let y8950_at ~at registers =
+  let chip = Opl.create ~tick:(at / opll_cycles) ~registers in
+  Opl.sample chip;
+  chip
+
+let y8950_enabled chip =
+  Y8950.output_enabled (Opl.register chip Y8950.reg_io_control) (Opl.register chip Y8950.reg_io_data)
+
+let any_fm t = t.music <> None || t.fmpac <> None || t.y8950 <> None
+
+let create ?music ?fmpac ?y8950 ?scc ~rate ~now ~psg ~click () =
   if rate <= 0 || rate > clock_hz then invalid_arg "Msx_audio.create: need 0 < rate <= 3579545";
   if now < 0 then invalid_arg "Msx_audio.create: negative T-state";
   let index = index_at rate now in
@@ -110,6 +133,7 @@ let create ?music ?fmpac ?scc ~rate ~now ~psg ~click () =
   let tick = now / Psg.tick_cycles in
   let music = Option.map (resume_at ~at:now) music in
   let fmpac = Option.map (resume_at ~at:now) fmpac in
+  let y8950 = Option.map (y8950_at ~at:now) y8950 in
   let t =
   { rate;
     first_index = (if first = now then index else index + 1);
@@ -126,9 +150,14 @@ let create ?music ?fmpac ?scc ~rate ~now ~psg ~click () =
     music;
     fmpac;
     music_next =
-      (match music, fmpac with None, None -> max_int | Some _, _ | None, Some _ -> opll_after now);
+      (match music, fmpac, y8950 with
+       | None, None, None -> max_int
+       | Some _, _, _ | None, Some _, _ | None, None, Some _ -> opll_after now);
     music_level = (match music with Some chip -> fm_level chip | None -> 0);
     fmpac_level = (match fmpac with Some chip -> fm_level chip | None -> 0);
+    y8950;
+    y8950_level = (match y8950 with Some chip -> Opl.mix chip | None -> 0);
+    y8950_on = (match y8950 with Some chip -> y8950_enabled chip | None -> false);
     scc = None;
     scc_weight = 0;
     scc_next = max_int;
@@ -171,6 +200,7 @@ let level t =
   (psg_weight * Psg.level t.psg) + (music_weight * t.music_level)
   + (fmpac_weight * t.fmpac_level) + t.click
   + (t.scc_weight * t.scc_level)
+  + (if t.y8950_on then y8950_weight * t.y8950_level else 0)
 
 let render t ~until =
   (match t.scc with
@@ -204,6 +234,11 @@ let render t ~until =
        | Some chip ->
          Ym2413.step chip;
          t.fmpac_level <- fm_level chip
+       | None -> ());
+      (match t.y8950 with
+       | Some chip ->
+         Opl.sample chip;
+         t.y8950_level <- Opl.mix chip
        | None -> ());
       t.music_next <- e + opll_cycles
     end
@@ -250,13 +285,38 @@ let set_fmpac t ~at registers =
   match registers with
   | Some registers ->
     let chip = resume_at ~at registers in
+    let was = any_fm t in
     t.fmpac <- Some chip;
     t.fmpac_level <- fm_level chip;
-    if t.music = None then t.music_next <- opll_after at
+    if not was then t.music_next <- opll_after at
   | None ->
     t.fmpac <- None;
     t.fmpac_level <- 0;
-    if t.music = None then t.music_next <- max_int
+    if not (any_fm t) then t.music_next <- max_int
+
+let y8950_write t ~at r v =
+  match t.y8950 with
+  | None -> invalid_arg "Msx_audio.y8950_write: no MSX-AUDIO"
+  | Some chip ->
+    catch_up t ~at "Msx_audio.y8950_write";
+    Opl.write chip r v;
+    if r = Y8950.reg_io_control || r = Y8950.reg_io_data then t.y8950_on <- y8950_enabled chip
+
+let set_y8950 t ~at registers =
+  catch_up t ~at "Msx_audio.set_y8950";
+  match registers with
+  | Some registers ->
+    let chip = y8950_at ~at registers in
+    let was = any_fm t in
+    t.y8950 <- Some chip;
+    t.y8950_level <- Opl.mix chip;
+    t.y8950_on <- y8950_enabled chip;
+    if not was then t.music_next <- opll_after at
+  | None ->
+    t.y8950 <- None;
+    t.y8950_level <- 0;
+    t.y8950_on <- false;
+    if not (any_fm t) then t.music_next <- max_int
 
 (* The canonical RIFF WAVE layout: a "fmt " chunk of 16 bytes for PCM
    (format 1), then the "data" chunk. *)
