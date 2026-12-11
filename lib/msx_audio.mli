@@ -1,14 +1,14 @@
-(** The MSX's sound as PCM: the PSG, the key click, MSX-MUSIC's YM2413 and
-    a cartridge's Konami SCC mixed to one output rate.
+(** The MSX's sound as PCM: the PSG, the key click, MSX-MUSIC's YM2413, an
+    FM-PAC's YM2413 and a cartridge's Konami SCC mixed to one output rate.
 
     Time is the Z80's T-state counter, 3579545 a second. Every grid counts
     from T-state 0, never from the moment sound was turned on:
     - The PSG ticks every 16 T-states ({!Psg.tick_cycles}).
     - The key click is PPI port C bit 7, a 1-bit level that changes at the
       T-state of the port write that changes it.
-    - The YM2413 makes sample [i] at T-state [72 i] and holds it until
-      [72 (i + 1)]: one chip sample per 72 of its clocks ({!Ym2413}), and
-      its clock is the Z80's.
+    - Each YM2413 (MSX-MUSIC's, an FM-PAC's) makes sample [i] at T-state
+      [72 i] and holds it until [72 (i + 1)]: one chip sample per 72 of its
+      clocks ({!Ym2413}), and its clock is the Z80's.
     - The SCC makes sample [k] at T-state [32 k] and holds it until
       [32 (k + 1)] ({!Scc}).
     - Output sample [j] covers T-states [b j] to [b (j + 1)], where
@@ -36,25 +36,28 @@ val opll_cycles : int
 (** 72: T-states per YM2413 sample. *)
 
 val click_level : bool -> int
-(** The key click's contribution to the mix, in units of 1/21 of a PSG
-    level: 0 while PPI port C bit 7 is low, 65024 (65024/21 = 3096.4 PSG
+(** The key click's contribution to the mix, in units of 1/63 of a PSG
+    level: 0 while PPI port C bit 7 is low, 195072 (195072/63 = 3096.4 PSG
     units, 0.756 of a PSG channel at volume 15) while it is high. The ratio
     is openMSX 21.0's, as msx_audio.ml derives it. *)
 
 val create :
-  ?music:int array -> ?scc:Scc.t * int -> rate:int -> now:int -> psg:int array -> click:bool ->
-  unit -> t
+  ?music:int array -> ?fmpac:int array -> ?scc:Scc.t * int -> rate:int -> now:int ->
+  psg:int array -> click:bool -> unit -> t
 (** Sound from T-state [now] on. [psg] holds the PSG registers (R#0-R#13
     are read), [click] whether PPI port C bit 7 is high, [music] the 64
-    registers of MSX-MUSIC's YM2413; without [music] there is no YM2413 to
-    mix. [scc] is a cartridge's SCC and its weight, in 1/21 PSG level units
-    per SCC level unit (see {!set_scc}). The PSG starts as {!Psg.create} has it at tick [now / 16]; the
-    YM2413 as {!Ym2413.resume} has it at sample [now / 72], with keys held
-    on silent. The first output sample is the first one that starts at or
+    registers of MSX-MUSIC's YM2413 and [fmpac] those of an FM-PAC's; a
+    YM2413 not given is not mixed. MSX-MUSIC's weighs as a PSG level unit
+    per output unit, the FM-PAC's 13/9 of that (openMSX's volumes 9000 and
+    13000). [scc] is a cartridge's SCC and its weight, in 1/63 PSG level
+    units per SCC level unit (see {!set_scc}). The PSG starts as
+    {!Psg.create} has it at tick [now / 16]; each YM2413 as
+    {!Ym2413.resume} has it at sample [now / 72], with keys held on
+    silent. The first output sample is the first one that starts at or
     after [now]: the one [now] falls inside would cover cycles before sound
     began, and is dropped. Raises [Invalid_argument] unless
     [0 < rate <= clock_hz], [now >= 0], [psg] has at least 14 entries and
-    [music], if given, has 64. *)
+    [music] and [fmpac], if given, have 64. *)
 
 val render : t -> until:int -> unit
 (** Mix the T-states from {!position} to [until]. Nothing happens when
@@ -81,7 +84,7 @@ val scc_write : t -> at:int -> unit
 
 val set_scc : t -> at:int -> (Scc.t * int) option -> unit
 (** From T-state [at] on, mix this SCC (a cartridge was plugged) or none.
-    The weight is in 1/21 PSG level units per SCC level unit (-120..119 a
+    The weight is in 1/63 PSG level units per SCC level unit (-120..119 a
     channel). The mix only reads the SCC, and its level is a function of
     the SCC's registers and the sample index ({!Scc.output}), so a mix
     started late plays the same samples. *)
@@ -91,6 +94,17 @@ val opll_write : t -> at:int -> int -> int -> unit
     T-state [at]. Mixes up to [at] first; the chip uses the value from its
     next sample on. Raises [Invalid_argument] when [at] is before
     {!position}, or when [t] was made without [music]. *)
+
+val fmpac_write : t -> at:int -> int -> int -> unit
+(** [fmpac_write t ~at r v]: the FM-PAC's YM2413 register [r] takes [v] at
+    T-state [at], as {!opll_write} does for MSX-MUSIC's. Raises
+    [Invalid_argument] when [at] is before {!position}, or without an
+    FM-PAC ({!set_fmpac}). *)
+
+val set_fmpac : t -> at:int -> int array option -> unit
+(** From T-state [at] on, mix an FM-PAC's YM2413 starting from these 64
+    registers (a cartridge was plugged), or none. The chip starts as
+    {!create} starts one. *)
 
 val take : t -> Bytes.t
 (** The output samples finished since the last [take], 16-bit signed little

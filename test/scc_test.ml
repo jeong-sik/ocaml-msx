@@ -338,10 +338,10 @@ let int16s b = Array.init (Bytes.length b / 2) (fun i -> Bytes.get_int16_le b (2
 
 let mix_weight () =
   let t = playing (fun t -> fill t 0 0x7f; period t 0 100) in
-  let a = Msx_audio.create ~scc:(t, 288) ~rate ~now:0 ~psg:psg_silent ~click:false () in
+  let a = Msx_audio.create ~scc:(t, 864) ~rate ~now:0 ~psg:psg_silent ~click:false () in
   Msx_audio.render a ~until:100_000;
   let s = int16s (Msx_audio.take a) in
-  check "119 at weight 288 is 119 x 288 / 21 = 1632" (s.(10) = 1632 && s.(1000) = 1632)
+  check "119 at weight 864 is 119 x 864 / 63 = 1632" (s.(10) = 1632 && s.(1000) = 1632)
 
 (* A script of SCC writes. Started at [now], a mix gives the samples a mix
    running from T-state 0 gave from there, however often it is taken. *)
@@ -358,7 +358,7 @@ let run_script ~now ~takes =
   ramp chip 1;
   let out = Buffer.create 4096 in
   let mix = ref None in
-  let start () = mix := Some (Msx_audio.create ~scc:(chip, 288) ~rate ~now ~psg:psg_silent ~click:false ()) in
+  let start () = mix := Some (Msx_audio.create ~scc:(chip, 864) ~rate ~now ~psg:psg_silent ~click:false ()) in
   let take_at at =
     match !mix with
     | Some a -> Msx_audio.render a ~until:at; Buffer.add_bytes out (Msx_audio.take a)
@@ -592,8 +592,8 @@ let machine_sound () =
     Msx.step t ~frames:1;
     (int16s (take t)).(100)
   in
-  check "Konami SCC cart: weight 288, 119 is 1632" (dc Msx.Konami_scc = 1632);
-  check "empty SCC cart: weight 368, 119 is 2085" (dc Msx.Scc_cart = 2085);
+  check "Konami SCC cart: 119 x 864 / 63 is 1632" (dc Msx.Konami_scc = 1632);
+  check "empty SCC cart: 119 x 1104 / 63 is 2085" (dc Msx.Scc_cart = 2085);
   let t = program_machine ~mapper:(Msx.Scc_plus Snatcher) jr_self in
   for i = 0 to 31 do mw t (0x9800 + i) 0x7f done;
   mw t 0x9880 100;
@@ -601,7 +601,7 @@ let machine_sound () =
   mw t 0x988f 0x01;
   Msx.start_audio t ~rate;
   Msx.step t ~frames:1;
-  check "SCC+ cart: weight 416, 119 is 2357" ((int16s (take t)).(100) = 2357);
+  check "SCC+ cart: 119 x 1248 / 63 is 2357" ((int16s (take t)).(100) = 2357);
   (* plugged with sound on, the cart joins the mix; unplugged, it leaves *)
   let t = program_machine jr_self in
   Msx.load_cartridge t (String.make 0x8000 '\000');
@@ -685,11 +685,13 @@ let header = 10 + 1 + 16
 let reenvelope version payload =
   "OCAML-MSX\000" ^ String.make 1 (Char.chr version) ^ Digest.string payload ^ payload
 
-(* What format 11 appends: the SCC+ mode register and the SCC. *)
+(* What format 11 appends: the SCC+ mode register and the SCC; then what
+   later formats append (format 12's empty slot 1 tag). *)
 let v11_bytes = 8 + (8 * ((5 * 32) + (5 * 3) + 3 + (5 * 3)))
+let after_v11 = 8
 
 let as_format_10 state =
-  reenvelope 10 (String.sub state header (String.length state - header - v11_bytes))
+  reenvelope 10 (String.sub state header (String.length state - header - v11_bytes - after_v11))
 
 let saves () =
   let restored state = match Msx.restore ~state with Ok t -> t | Error e -> failwith e in
@@ -715,12 +717,13 @@ let saves () =
     (Msx.serialize r = state && rd r 0x4000 = 0x5a
      && (mw r 0xb000 0x80; mw r 0xb880 0x22; rd r 0xb880 = 0x22));
   let forge state f =
-    let p = Bytes.of_string (String.sub state header (String.length state - header)) in
+    let p = Bytes.of_string (String.sub state header (String.length state - header - after_v11)) in
     f p;
     Msx.restore ~state:(reenvelope 11 (Bytes.to_string p))
   in
   let plain = Msx.serialize (program_machine ~mapper:Msx.Scc_cart jr_self) in
-  let mode_at = String.length plain - header - v11_bytes in
+  check "a format 12 state cut to format 11 restores" (Result.is_ok (forge plain ignore));
+  let mode_at = String.length plain - header - after_v11 - v11_bytes in
   check "an SCC+ mode register without an SCC+ cart is refused"
     (Result.is_error (forge plain (fun p -> Bytes.set_int64_be p mode_at 0x20L)));
   (* the SCC block ends with 5 anchor bytes and 5 latched levels; channel

@@ -21,6 +21,9 @@ MSX-MUSIC 이 없는 기계는 `Msx.create_with ~msx_music:false` 로 만든다.
 슬롯 2 카트리지의 Konami SCC 도 섞는다. Konami SCC MegaROM(`Konami_scc`)은 0x9000 에 0x3F 를 쓰면 0x9800 에 SCC 가 열린다.
 ROM 없는 사운드 카트는 `Msx.load_cartridge ~mapper:Scc_cart t ""`(빈 SCC 카트)와 `~mapper:(Scc_plus Snatcher)`(SCC+, `Sd_snatcher`·`Expanded` 도 있다)로 꽂는다.
 `boot.exe --sound-cart scc|snatcher|sd-snatcher|expanded` 가 같은 일을 한다. 디스크 인터페이스 ROM 이 슬롯 2 를 같이 써서 `--disk` 와는 함께 쓰지 못한다.
+슬롯 1 에는 PAC SRAM 카트(`Msx.insert_pac`, `boot.exe --pac PATH`)나 FM-PAC(`Msx.insert_fmpac`, `boot.exe --fmpac ROM --fmpac-sram PATH`)을 꽂는다.
+FM-PAC BIOS 는 저작권이 있어 저장소에 없다. 호출자가 ROM 파일을 준다.
+SRAM 파일은 openMSX 의 `pac.pac` 형식(`PAC2 BACKUP DATA` + 8190바이트)이고, 실행이 끝나면 쓴다.
 `Msx.take_audio` 는 지난번 뒤로 끝난 샘플을 16비트 모노로 돌려준다.
 `Msx.wav_header` 는 그 샘플 앞에 붙일 WAV 헤더다.
 소리를 켜든 끄든 기계가 가는 길과 세이브 스테이트 바이트는 같다.

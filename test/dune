@@ -286,3 +286,13 @@
  (name scc_test)
  (modules scc_test)
  (libraries msx))
+
+(test
+ (name pac_test)
+ (modules pac_test)
+ (libraries msx))
+
+(test
+ (name fmpac_test)
+ (modules fmpac_test)
+ (libraries msx))

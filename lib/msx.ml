@@ -96,6 +96,11 @@ type cart_mapper =
   | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Neo8 | Neo16 | Ram64
   | Scc_cart | Scc_plus of Scc_plus.kind
 
+(* Cartridge slot 1. The NMS 8250's is empty; a PAC or an FM-PAC answers in
+   its page 1 (openMSX puts the "pac" and "fmpac" extensions in slot 1 when
+   slot 2 holds a cart). *)
+type slot1 = Empty_slot1 | Pac_slot1 of Pac.t | Fmpac_slot1 of Fmpac.t
+
 (* The RAM cartridge covers all four 16KB pages of its slot. *)
 let ram_cart_bytes = 0x10000
 
@@ -142,6 +147,7 @@ type t = {
       (** 8KB page (0-7) where a [Flat] cart's first byte sits. Derived from
       [cart] by [plain_rom_first_page]; [set_cart] keeps the two together. *)
   mutable cart_mapper : cart_mapper;
+  mutable slot1 : slot1;
   scc : Scc.t;
       (** The SCC of the cartridge in slot 2, when its mapper has one
           ([Konami_scc], [Scc_cart], [Scc_plus]); at power-up otherwise. *)
@@ -591,17 +597,17 @@ let ram_offset m page off =
   let seg = m.mapper.(page) in
   (if seg < n then seg else seg land (n - 1)) * 0x4000 + off
 
-(* The SCC weights in 1/21 PSG level units per SCC level unit: openMSX gives
+(* The SCC weights in 1/63 PSG level units per SCC level unit: openMSX gives
    the SCC an amplification of 1/128 (SCC.cc) against the PSG's 1.0 at
    volume 21000 (C-BIOS_MSX2+.xml), a PSG channel at volume 15 is 4096 here,
    and the volume is the cartridge's: 9000 for a ROM cartridge
    (HardwareConfig::createRomConfig), 11500 for the empty SCC cartridge
    (extensions/scc.xml), 13000 for the SCC+ cartridges
-   (extensions/Konami_Snatcher_Sound_Cartridge.xml). 4096 x 21 x V / 128 /
-   21000 = 0.032 V. *)
-let scc_weight_rom = 288
-let scc_weight_empty_cart = 368
-let scc_weight_plus = 416
+   (extensions/Konami_Snatcher_Sound_Cartridge.xml). 4096 x 63 x V / 128 /
+   21000 = 0.096 V. *)
+let scc_weight_rom = 864
+let scc_weight_empty_cart = 1104
+let scc_weight_plus = 1248
 
 let scc_weight = function
   | Konami_scc -> Some scc_weight_rom
@@ -656,6 +662,33 @@ let scc_cart_write m a v =
     true
   | Flat | Konami | Ascii8 | Ascii16 | Ascii8_sram | Neo8 | Neo16 | Ram64 -> false
 
+(* An FM-PAC YM2413 data write (0x7FF5, or port 0x7D while enabled): the
+   register the latch names, when it names one, takes [v] after the mix has
+   caught up to [at]. *)
+let fmpac_data m f ~at v =
+  let latch = Fmpac.latch f in
+  if latch < Ym2413.registers then begin
+    let r = Ym2413.canonical latch in
+    (match m.audio with None -> () | Some a -> Msx_audio.fmpac_write a ~at r v);
+    Fmpac.set_register f r v
+  end
+
+(* Slot 1 answers in page 1 only, and only with a cartridge in it. *)
+let slot1_read m page a =
+  if page <> 1 then 0xff
+  else
+    match m.slot1 with
+    | Empty_slot1 -> 0xff
+    | Pac_slot1 p -> Pac.read p a
+    | Fmpac_slot1 f -> Fmpac.read f a
+
+let slot1_write m page a v =
+  if page = 1 then
+    match m.slot1 with
+    | Empty_slot1 -> ()
+    | Pac_slot1 p -> Pac.write p a v
+    | Fmpac_slot1 f -> if Fmpac.is_data a then fmpac_data m f ~at:(mem_cycle m) v else Fmpac.write f a v
+
 let mem_read m addr =
   let a = addr land 0xffff in
   let page = a lsr 14 in
@@ -668,6 +701,7 @@ let mem_read m addr =
   in
   let scc = if slot = 2 then scc_cart_read m a else -1 in
   if a = 0xffff && slot = 3 then lnot m.slot3_sel land 0xff
+  else if slot = 1 then slot1_read m page a
   else if slot = 2 && m.cart_mapper = Ram64 then Char.code (Bytes.get m.cart a)
   else if scc >= 0 then scc
   else if
@@ -835,6 +869,7 @@ let mem_write m addr v =
     | _ -> (m.ppi_a lsr 6) land 3
   in
   if a = 0xffff && slot = 3 then m.slot3_sel <- v land 0xff
+  else if slot = 1 then slot1_write m page a v
   else if slot = 2 && m.cart_mapper = Ram64 then Bytes.set m.cart a (Char.chr (v land 0xff))
   else if slot = 2 && scc_cart_write m a v then ()
   else if
@@ -1092,16 +1127,25 @@ let port_write m ~at port v =
        | Some a -> Msx_audio.psg_write a ~at:(access_cycle m ~at) m.psg_latch v);
       m.psg.(m.psg_latch) <- v land 0xff
     end
-  (* MSX-MUSIC's ports: without it built in, nothing listens there. *)
-  | 0x7C when m.msx_music -> m.opll_latch <- v land 0xff
-  | 0x7D when m.msx_music ->
-    if m.opll_latch < Ym2413.registers then begin
+  (* MSX-MUSIC's ports, and an FM-PAC's while 0x7FF6 bit 0 lets them reach
+     it: two chips, each with its own latch, as openMSX has them. Without
+     either, nothing listens there. *)
+  | 0x7C ->
+    if m.msx_music then m.opll_latch <- v land 0xff;
+    (match m.slot1 with
+     | Fmpac_slot1 f when Fmpac.ports_enabled f -> Fmpac.set_latch f v
+     | Fmpac_slot1 _ | Pac_slot1 _ | Empty_slot1 -> ())
+  | 0x7D ->
+    if m.msx_music && m.opll_latch < Ym2413.registers then begin
       let r = Ym2413.canonical m.opll_latch in
       (match m.audio with
        | None -> ()
        | Some a -> Msx_audio.opll_write a ~at:(access_cycle m ~at) r v);
       m.opll.(r) <- v land 0xff
-    end
+    end;
+    (match m.slot1 with
+     | Fmpac_slot1 f when Fmpac.ports_enabled f -> fmpac_data m f ~at:(access_cycle m ~at) v
+     | Fmpac_slot1 _ | Pac_slot1 _ | Empty_slot1 -> ())
   | 0xFC | 0xFD | 0xFE | 0xFF ->
     mapper_writes.(port land 3) <- mapper_writes.(port land 3) + 1;
     m.mapper.(port land 3) <- v land mapper_mask m
@@ -1183,6 +1227,7 @@ let create_with ~msx_music ~machine =
       cart = Bytes.make 0 '\000';
       cart_first_page = 0;
       cart_mapper = Flat;
+      slot1 = Empty_slot1;
       scc = Scc.create ~mode:Real;
       scc_plus_mode = 0;
       cart_banks = [| 0; 1; 2; 3; 4; 5 |];
@@ -1292,6 +1337,31 @@ let load_cartridge ?mapper t rom =
    not expanded, covering 0x0000-0xFFFF. MSXRam::powerUp fills it with 0xFF.
    Unlike [load_cartridge] the slot selection stays as it is: nothing in a RAM
    cart asks to be booted, and the BIOS RAM search finds it on its own. *)
+(* The sound observer follows slot 1: an FM-PAC plugged is mixed from the
+   T-state it went in, one removed no longer. *)
+let slot1_changed t =
+  match t.audio with
+  | None -> ()
+  | Some a ->
+    Msx_audio.set_fmpac a ~at:(Z80.t_states t.cpu)
+      (match t.slot1 with
+       | Fmpac_slot1 f -> Some (Fmpac.registers f)
+       | Pac_slot1 _ | Empty_slot1 -> None)
+
+let insert_pac t p =
+  t.slot1 <- Pac_slot1 p;
+  slot1_changed t
+
+let insert_fmpac t f =
+  t.slot1 <- Fmpac_slot1 f;
+  slot1_changed t
+
+let eject_slot1 t =
+  t.slot1 <- Empty_slot1;
+  slot1_changed t
+
+let slot1 t = t.slot1
+
 let insert_ram_cartridge t =
   t.cart <- Bytes.make ram_cart_bytes '\xff';
   t.cart_mapper <- Ram64;
@@ -2482,9 +2552,14 @@ let frame_number t = t.frames
 let start_audio t ~rate =
   let music = if t.msx_music then Some t.opll else None in
   let scc = Option.map (fun w -> (t.scc, w)) (scc_weight t.cart_mapper) in
+  let fmpac =
+    match t.slot1 with
+    | Fmpac_slot1 f -> Some (Fmpac.registers f)
+    | Pac_slot1 _ | Empty_slot1 -> None
+  in
   t.audio <-
     Some
-      (Msx_audio.create ?music ?scc ~rate ~now:(Z80.t_states t.cpu) ~psg:t.psg
+      (Msx_audio.create ?music ?fmpac ?scc ~rate ~now:(Z80.t_states t.cpu) ~psg:t.psg
          ~click:(key_click t) ())
 
 let take_audio t =
@@ -2613,6 +2688,11 @@ let mapper_of_code = function
 (* The sound cartridges' codes 9-12 came with format 11. *)
 let max_mapper_code r = if State_codec.version r >= 11 then 12 else 8
 
+(* The slot 1 cartridge's tag in a v12 state. *)
+let slot1_empty = 0
+let slot1_pac = 1
+let slot1_fmpac = 2
+
 let serialize t =
   let w = State_codec.writer () in
   (* RAM/media first so restore can create correctly bound CPU callbacks. *)
@@ -2700,6 +2780,15 @@ let serialize t =
   (* v11: the SCC+ mode register and the SCC. *)
   State_codec.put_int w t.scc_plus_mode;
   Scc.write_state w t.scc;
+  (* v12: the cartridge in slot 1. *)
+  (match t.slot1 with
+   | Empty_slot1 -> State_codec.put_int w slot1_empty
+   | Pac_slot1 p ->
+     State_codec.put_int w slot1_pac;
+     Pac.write_state w p
+   | Fmpac_slot1 f ->
+     State_codec.put_int w slot1_fmpac;
+     Fmpac.write_state w f);
   State_codec.finish w
 
 let restore_with_reader reader state =
@@ -2853,6 +2942,14 @@ let restore_with_reader reader state =
       Scc.read_state r t.scc
     end
     else Scc.power_up t.scc;
+    (* Before v12 nothing could sit in slot 1. *)
+    if State_codec.version r >= 12 then
+      t.slot1 <-
+        (let tag = State_codec.get_int r ~min:0 ~max:max_int in
+         if tag = slot1_empty then Empty_slot1
+         else if tag = slot1_pac then Pac_slot1 (Pac.read_state r)
+         else if tag = slot1_fmpac then Fmpac_slot1 (Fmpac.read_state r)
+         else State_codec.fail "invalid slot 1 cartridge");
     State_codec.end_of_input r;
     Ok t
   with State_codec.Invalid_state message -> Error message
