@@ -39,7 +39,7 @@ let crossings a =
   done;
   !c
 
-let mixer ?(now = 0) ?(rate = rate) psg = Msx_audio.create ~rate ~now ~psg:(regs psg) ~opll:no_opll
+let mixer ?(now = 0) ?(rate = rate) psg = Msx_audio.create ~rate ~now ~psg:(regs psg) ~music:no_opll ~click:false ()
 
 let run_samples a ~from ~n =
   Msx_audio.render a ~until:(from + (n * clock / rate) + 1000);
@@ -166,7 +166,7 @@ let envelope () =
     shapes;
   (* a ramp lasts 256 EP / fc = 512 EP T-states: shape 12 at EP 100 is at
      its top step just before T-state 51200 and back at 0 there *)
-  let a = Msx_audio.create ~rate:clock ~now:0 ~psg:(regs [ (7, all_off); (8, 0x10); (11, 100) ]) ~opll:no_opll in
+  let a = Msx_audio.create ~rate:clock ~now:0 ~psg:(regs [ (7, all_off); (8, 0x10); (11, 100) ]) ~music:no_opll ~click:false () in
   Msx_audio.psg_write a ~at:0 13 12;
   Msx_audio.render a ~until:52000;
   let s = int16s (Msx_audio.take a) in

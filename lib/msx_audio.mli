@@ -1,9 +1,11 @@
-(** The MSX's sound as PCM: the PSG and MSX-MUSIC's YM2413 mixed to one
-    output rate.
+(** The MSX's sound as PCM: the PSG, the key click and MSX-MUSIC's YM2413
+    mixed to one output rate.
 
     Time is the Z80's T-state counter, 3579545 a second. Every grid counts
     from T-state 0, never from the moment sound was turned on:
     - The PSG ticks every 16 T-states ({!Psg.tick_cycles}).
+    - The key click is PPI port C bit 7, a 1-bit level that changes at the
+      T-state of the port write that changes it.
     - The YM2413 makes sample [i] at T-state [72 i] and holds it until
       [72 (i + 1)]: one chip sample per 72 of its clocks ({!Ym2413}), and
       its clock is the Z80's.
@@ -11,12 +13,13 @@
       [b j = j * 3579545 / rate] (integer division).
 
     An output sample is the average of the mixed level over its T-states:
-    the PSG level plus the YM2413's fourteen outputs summed, each held
-    between its changes. This is resampling with a box filter, not a
-    pass-through. At [rate] 49716 an output sample is 71 or 72 T-states
-    long, so it averages the one or two YM2413 samples it overlaps by the
-    T-states it shares with each. A PSG tone faster than half the output
-    rate is averaged, not removed, and folds back as a quieter alias.
+    the PSG level, the YM2413's fourteen outputs summed, and the key click
+    at {!click_level} while it is high, each held between its changes. This
+    is resampling with a box filter, not a pass-through. At [rate] 49716 an
+    output sample is 71 or 72 T-states long, so it averages the one or two
+    YM2413 samples it overlaps by the T-states it shares with each. A PSG
+    tone faster than half the output rate is averaged, not removed, and
+    folds back as a quieter alias.
 
     The module only listens. It copies the registers it starts from and
     gets every later write from the caller; it reads no clock and writes
@@ -30,15 +33,24 @@ val clock_hz : int
 val opll_cycles : int
 (** 72: T-states per YM2413 sample. *)
 
-val create : rate:int -> now:int -> psg:int array -> opll:int array -> t
+val click_level : bool -> int
+(** The key click's contribution to the mix, in units of 1/21 of a PSG
+    level: 0 while PPI port C bit 7 is low, 65024 (65024/21 = 3096.4 PSG
+    units, 0.756 of a PSG channel at volume 15) while it is high. The ratio
+    is openMSX 21.0's, as msx_audio.ml derives it. *)
+
+val create :
+  ?music:int array -> rate:int -> now:int -> psg:int array -> click:bool -> unit -> t
 (** Sound from T-state [now] on. [psg] holds the PSG registers (R#0-R#13
-    are read), [opll] the 64 YM2413 registers. The PSG starts as
-    {!Psg.create} has it at tick [now / 16]; the YM2413 as {!Ym2413.resume}
-    has it at sample [now / 72], with keys held on silent. The first output
-    sample is the first one that starts at or after [now]: the one [now]
-    falls inside would cover cycles before sound began, and is dropped.
-    Raises [Invalid_argument] unless [0 < rate <= clock_hz], [now >= 0],
-    [psg] has at least 14 entries and [opll] has 64. *)
+    are read), [click] whether PPI port C bit 7 is high, [music] the 64
+    registers of MSX-MUSIC's YM2413; without [music] there is no YM2413 to
+    mix. The PSG starts as {!Psg.create} has it at tick [now / 16]; the
+    YM2413 as {!Ym2413.resume} has it at sample [now / 72], with keys held
+    on silent. The first output sample is the first one that starts at or
+    after [now]: the one [now] falls inside would cover cycles before sound
+    began, and is dropped. Raises [Invalid_argument] unless
+    [0 < rate <= clock_hz], [now >= 0], [psg] has at least 14 entries and
+    [music], if given, has 64. *)
 
 val render : t -> until:int -> unit
 (** Mix the T-states from {!position} to [until]. Nothing happens when
@@ -52,10 +64,16 @@ val psg_write : t -> at:int -> int -> int -> unit
     Mixes up to [at] first. Raises [Invalid_argument] when [at] is before
     {!position}. *)
 
+val click_write : t -> at:int -> bool -> unit
+(** [click_write t ~at high]: PPI port C bit 7 is [high] from T-state [at]
+    on. Mixes up to [at] first. Raises [Invalid_argument] when [at] is
+    before {!position}. *)
+
 val opll_write : t -> at:int -> int -> int -> unit
-(** [opll_write t ~at r v]: the YM2413 register [r] takes [v] at T-state
-    [at]. Mixes up to [at] first; the chip uses the value from its next
-    sample on. Raises [Invalid_argument] when [at] is before {!position}. *)
+(** [opll_write t ~at r v]: MSX-MUSIC's YM2413 register [r] takes [v] at
+    T-state [at]. Mixes up to [at] first; the chip uses the value from its
+    next sample on. Raises [Invalid_argument] when [at] is before
+    {!position}, or when [t] was made without [music]. *)
 
 val take : t -> Bytes.t
 (** The output samples finished since the last [take], 16-bit signed little

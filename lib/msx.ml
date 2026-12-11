@@ -214,10 +214,18 @@ type t = {
   keys : bool array;  (** key_rows × 8, 눌림=true *)
   psg : int array;
   mutable psg_latch : int;
+  mutable msx_music : bool;
+      (** MSX-MUSIC is built in: its YM2413 takes ports 0x7C/0x7D and its
+          ROM ([music_rom]) sits in slot 3-1, page 1. Set by {!create};
+          {!restore} sets it to what the state says. *)
+  mutable music_rom : Bytes.t;
+      (** The MSX-MUSIC ROM, the fourth of [machine.roms]: empty when none
+          was given, and then slot 3-1 reads as an empty bus. *)
   opll : int array;
       (** MSX-MUSIC's YM2413 registers 0x00-0x3F as written through ports
           0x7C/0x7D, at their {!Ym2413.canonical} index. The ports are
-          write-only: nothing the CPU reads depends on these. *)
+          write-only: nothing the CPU reads depends on these. All 0 while
+          [msx_music] is false: nothing reaches them. *)
   mutable opll_latch : int;  (** the register number port 0x7C last took *)
   mutable audio : Msx_audio.t option;
       (** The sound observer {!start_audio} attaches. Not machine state:
@@ -719,10 +727,19 @@ let mem_read m addr =
          인터페이스(ROM 은 page1 에만 보이고 FDC 레지스터 창은 전 페이지).
          이전 배치(3-0=RAM, 3-1=sub, 3-2=cart)는 워밍업 재생을 위해 섞은
          것이라 실 BIOS 의 RAM 검색(0x7D5D: 0xEF00 쓰고 되읽기)이 서브3 의
-         page2·3 을 RAM 으로 오인, EXPTBL(fcc8) 오염으로 이어졌다(실측). *)
+         page2·3 을 RAM 으로 오인, EXPTBL(fcc8) 오염으로 이어졌다(실측).
+         MSX-MUSIC 이 있으면 그 ROM 이 3-1 의 page 1 에 보인다 — openMSX
+         C-BIOS_MSX2+.xml 이 MSX-MUSIC 을 둔 자리(secondary slot 1, mem base
+         0x4000 size 0x4000)다. 나머지 page 는 빈 버스다. *)
       match slot3_sub m page with
       | 0 -> Char.code (Bytes.get m.sub_rom (off land 0x3fff))
-      | 1 -> 0xff
+      | 1 ->
+        let size = Bytes.length m.music_rom in
+        if page = 1 && m.msx_music && size > 0 then
+          (* A ROM smaller than the page repeats over it (openMSX
+             MSXMusicBase reads rom[address & (size - 1)]). *)
+          Char.code (Bytes.get m.music_rom (off land (size - 1)))
+        else 0xff
       | 2 ->
         Char.code (Bytes.get m.ram (ram_offset m page off))
       | _ ->
@@ -859,11 +876,28 @@ let cassette_motor_bit = 0x1 (* of the port C high nibble *)
 let cassette_motor m = m.ppi_c_high land cassette_motor_bit = 0
 let cassette_input_bit = 0x80
 
+(* Port C bit 7 is the key click, a 1-bit sound source the MSX mixes with
+   the PSG (The MSX Red Book, ch. 1: "attenuated and mixed with the audio
+   output from the Programmable Sound Generator"; MSX2 Technical Handbook,
+   fig. 5.10). It follows the pins, as the motor does. Bit 5, the cassette
+   write signal, is not a sound source: it is "filtered and attenuated
+   before being taken to the cassette DIN socket as the MIC signal" (same
+   chapter), and openMSX MSXPPI::writeC1 hands it to the cassette port
+   alone.
+   At power-on the pins hold ones until the BIOS first drives port C
+   (C-BIOS: at 6.7 us), so the click starts high. openMSX starts its click
+   low and moves it only on an edge of the bit; the two agree from the
+   first time the bit is low. *)
+let key_click_bit = 0x8 (* of the port C high nibble *)
+let key_click m = m.ppi_c_high land key_click_bit <> 0
+
 (* The tape moves up to a port C write with the motor as it was. *)
+(* A match, not Option.iter: a closure here would allocate on every port C
+   write, and port C is the key click's sound source. *)
 let cassette_advance m =
-  Option.iter
-    (fun d -> Cassette.advance d ~cycle:(Z80.t_states m.cpu) ~motor:(cassette_motor m))
-    m.cassette
+  match m.cassette with
+  | None -> ()
+  | Some d -> Cassette.advance d ~cycle:(Z80.t_states m.cpu) ~motor:(cassette_motor m)
 
 (* With no tape the input reads 1: openMSX's comparator takes a sample >= 0
    as high, and an empty deck gives silence (0). *)
@@ -935,6 +969,12 @@ let port_read m port =
    progress. *)
 let access_cycle m ~at = Z80.t_states m.cpu + at
 
+(* The key click takes the port C bit 7 pin's level from a port write on. *)
+let key_click_follows m ~at =
+  match m.audio with
+  | None -> ()
+  | Some a -> Msx_audio.click_write a ~at:(access_cycle m ~at) (key_click m)
+
 let port_write m ~at port v =
   let ppi_trace = !ppi_trace in
   (if ppi_trace && (port land 0xff) = 0xA8 then
@@ -958,8 +998,15 @@ let port_write m ~at port v =
     else m.ppi_a <- v land 0xff
   | 0xA9 -> m.ppi_b <- v land 0xff
   (* Port C bit 4 runs the cassette motor; both ports can change it. *)
-  | 0xAA -> cassette_advance m; m.ppi_c <- v land 0xff; ppi_drive_c_high m
-  | 0xAB -> cassette_advance m; ppi_write_control m (v land 0xff)
+  | 0xAA ->
+    cassette_advance m;
+    m.ppi_c <- v land 0xff;
+    ppi_drive_c_high m;
+    key_click_follows m ~at
+  | 0xAB ->
+    cassette_advance m;
+    ppi_write_control m (v land 0xff);
+    key_click_follows m ~at
   | 0xA0 -> m.psg_latch <- v land 0xff
   | 0xA1 ->
     if m.psg_latch < 16 then begin
@@ -968,8 +1015,9 @@ let port_write m ~at port v =
        | Some a -> Msx_audio.psg_write a ~at:(access_cycle m ~at) m.psg_latch v);
       m.psg.(m.psg_latch) <- v land 0xff
     end
-  | 0x7C -> m.opll_latch <- v land 0xff
-  | 0x7D ->
+  (* MSX-MUSIC's ports: without it built in, nothing listens there. *)
+  | 0x7C when m.msx_music -> m.opll_latch <- v land 0xff
+  | 0x7D when m.msx_music ->
     if m.opll_latch < Ym2413.registers then begin
       let r = Ym2413.canonical m.opll_latch in
       (match m.audio with
@@ -1006,10 +1054,25 @@ let vdp_catch_up m ~at =
    (00 FF)*128 (FF 00)*128 we filled before, and differently with zeros. *)
 let ram_power_on_byte = '\xff'
 
-let create ~machine =
+(* The MSX-MUSIC ROM sits in one 16KB page; a smaller one repeats over it,
+   which needs a power of two (openMSX MSXMusicBase refuses other sizes). *)
+let music_rom_max = 0x4000
+
+let music_rom_of_string ~msx_music rom =
+  let size = String.length rom in
+  if size = 0 then Bytes.empty
+  else if not msx_music then
+    invalid_arg "Msx.create: a machine without MSX-MUSIC takes no MSX-MUSIC ROM"
+  else if size > music_rom_max || size land (size - 1) <> 0 then
+    invalid_arg "Msx.create: the MSX-MUSIC ROM must be a power of two up to 16KB"
+  else Bytes.of_string rom
+
+let create_with ~msx_music ~machine =
   let main = match machine.roms with x :: _ -> x | [] -> "" in
   let logo = match machine.roms with _ :: x :: _ -> x | _ -> "" in
   let sub = match machine.roms with _ :: _ :: x :: _ -> x | _ -> "" in
+  let music = match machine.roms with _ :: _ :: _ :: x :: _ -> x | _ -> "" in
+  let music_rom = music_rom_of_string ~msx_music music in
   let ram_kb = max 64 machine.ram_kb in
   let m_ref : t option ref = ref None in
   let read a = match !m_ref with Some m -> mem_read m a | None -> 0xff in
@@ -1070,6 +1133,8 @@ let create ~machine =
       keys = Array.make (key_rows * 8) false;
       psg = Array.make 16 0;
       psg_latch = 0;
+      msx_music;
+      music_rom;
       opll = Array.make Ym2413.registers 0;
       opll_latch = 0;
       audio = None;
@@ -1080,6 +1145,9 @@ let create ~machine =
   in
   m_ref := Some m;
   m
+
+let create ~machine = create_with ~msx_music:true ~machine
+let msx_music t = t.msx_music
 
 let palette_entries t = Array.init 16 (Vdp.palette_rgb t.vdp)
 
@@ -2289,8 +2357,11 @@ let step t ~frames =
 let frame_number t = t.frames
 
 let start_audio t ~rate =
+  let music = if t.msx_music then Some t.opll else None in
   t.audio <-
-    Some (Msx_audio.create ~rate ~now:(Z80.t_states t.cpu) ~psg:t.psg ~opll:t.opll)
+    Some
+      (Msx_audio.create ?music ~rate ~now:(Z80.t_states t.cpu) ~psg:t.psg
+         ~click:(key_click t) ())
 
 let take_audio t =
   match t.audio with
@@ -2494,6 +2565,9 @@ let serialize t =
   (* v9: MSX-MUSIC's YM2413 register file and address latch. *)
   State_codec.put_int w t.opll_latch;
   State_codec.put_int_array w t.opll;
+  (* v10: whether MSX-MUSIC is built in, and its ROM. *)
+  State_codec.put_bool w t.msx_music;
+  State_codec.put_bytes w t.music_rom;
   State_codec.finish w
 
 let restore_with_reader reader state =
@@ -2605,6 +2679,18 @@ let restore_with_reader reader state =
     if State_codec.version r >= 9 then begin
       t.opll_latch <- State_codec.get_int r ~min:0 ~max:255;
       State_codec.fill_int_array r ~min:0 ~max:255 t.opll
+    end;
+    (* Before v10 the ports 0x7C/0x7D always reached the YM2413 and no
+       MSX-MUSIC ROM was mounted: MSX-MUSIC built in, with no ROM. *)
+    if State_codec.version r >= 10 then begin
+      let msx_music = State_codec.get_bool r in
+      let rom = Bytes.to_string (State_codec.get_bytes r) in
+      if (not msx_music) && (t.opll_latch <> 0 || Array.exists (( <> ) 0) t.opll) then
+        State_codec.fail "invalid saved MSX-MUSIC: YM2413 writes without MSX-MUSIC";
+      t.msx_music <- msx_music;
+      t.music_rom <-
+        (try music_rom_of_string ~msx_music rom
+         with Invalid_argument e -> State_codec.fail ("invalid saved MSX-MUSIC: " ^ e))
     end;
     State_codec.end_of_input r;
     Ok t
