@@ -96,11 +96,15 @@ let payload s = String.sub s header (String.length s - header)
 let wrap v p = Printf.sprintf "OCAML-MSX\000%c" (Char.chr v) ^ Digest.string p ^ p
 
 (* Format 13 appends the interface tag (8 bytes) and, per pending inter-slot
-   return, a flag (1 byte, none pending here). A format 12 state is the
-   same machine without them, so an older build's bytes are these cut. *)
+   return, a flag (1 byte, none pending here); [after_v13] is what later
+   formats append after that (none yet). A format 12 state is the same
+   machine without them, so an older build's bytes are these cut. *)
+let after_v13 = 0
+let current = State_codec.format
+
 let as_format_12 s =
   let p = payload s in
-  wrap 12 (String.sub p 0 (String.length p - 8))
+  wrap 12 (String.sub p 0 (String.length p - 8 - after_v13))
 
 let restored state = match Msx.restore ~state with Ok t -> t | Error e -> failwith ("restore: " ^ e)
 let restore_error state = match Msx.restore ~state with Ok _ -> "restored" | Error e -> e
@@ -128,22 +132,23 @@ let real_rom () =
   check "real ROM restored: slot 2 is the cart" (Msx.mem_read r 0x4100 = 0xa5);
   view_slot33 r;
   check "real ROM restored: 3-3 is the interface ROM" (Msx.mem_read r (0x4000 + rom_marker_at) = rom_marker);
-  (* the ROM is the last 16KB, its length and tag before it *)
+  (* format 13's block ends with the ROM, its length and tag before it *)
   let p = Bytes.of_string (payload s) in
-  let len_at = Bytes.length p - rom_size - 8 in
+  let rom_end = Bytes.length p - after_v13 in
+  let len_at = rom_end - rom_size - 8 in
   let tag_at = len_at - 8 in
   let forged f =
     let b = Bytes.copy p in
     f b;
-    wrap 13 (Bytes.to_string b)
+    wrap current (Bytes.to_string b)
   in
   check "the forging gives a state the build takes" (Result.is_ok (Msx.restore ~state:(forged ignore)));
   check "an unknown interface tag is refused"
     (restore_error (forged (fun b -> Bytes.set_int64_be b tag_at 9L)) = "invalid disk interface");
-  let short = Bytes.sub p 0 (Bytes.length p - 1) in
+  let short = Bytes.cat (Bytes.sub p 0 (rom_end - 1)) (Bytes.sub p rom_end after_v13) in
   Bytes.set_int64_be short len_at (Int64.of_int (rom_size - 1));
   check "a saved ROM of another size is refused"
-    (restore_error (wrap 13 (Bytes.to_string short)) = "invalid disk interface ROM size");
+    (restore_error (wrap current (Bytes.to_string short)) = "invalid disk interface ROM size");
   (* a MegaROM keeps its mapper next to the interface ROM *)
   let k = machine () in
   Msx.load_cartridge ~mapper:Msx.Konami k konami_cart;
@@ -302,11 +307,11 @@ let legacy_real_rom () =
   (match Msx.boot_disk r with
    | Error e -> check ("boot_disk: " ^ e) false
    | Ok () -> check "format 12 real ROM: the traps stand back" (Msx.mem_read r 0xfb22 = before));
-  (* format 13 keeps 0 in the flag's place *)
-  let current = Bytes.of_string (payload (Msx.serialize old)) in
-  Bytes.set_int64_be current flag_at 1L;
+  (* format 13 and later keep 0 in the flag's place *)
+  let now = Bytes.of_string (payload (Msx.serialize old)) in
+  Bytes.set_int64_be now flag_at 1L;
   check "format 13 refuses the old flag"
-    (restore_error (wrap 13 (Bytes.to_string current)) = "invalid disk interface")
+    (restore_error (wrap current (Bytes.to_string now)) = "invalid disk interface")
 
 let () =
   real_rom ();
