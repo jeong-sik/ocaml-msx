@@ -4,10 +4,11 @@
     {!step} 호출로만 진행한다. P0 의 Z80 과 P1 의 V9938(TMS 호환)·PPI·
     RAM 매퍼를 배선한 MSX2 머신이다.
 
-    Sound output remains unimplemented. Versioned save states include CPU,
-    VDP, memory, mounted media, the WD2793 drive state (format v3,
-    ocaml-msx #46), the i8255 PPI control word and latches (format v4) and
-    device state; file IO belongs to callers. *)
+    Sound is the PSG and MSX-MUSIC's YM2413 (ports 0x7C/0x7D) as PCM, on
+    request: {!start_audio}. Versioned save states include CPU, VDP,
+    memory, mounted media, the WD2793 drive state (format v3, ocaml-msx
+    #46), the i8255 PPI control word and latches (format v4), the YM2413
+    registers (format v9) and device state; file IO belongs to callers. *)
 
 type key =
   | Up
@@ -188,6 +189,54 @@ val step : t -> frames:int -> unit
 
 val frame_number : t -> int
 (** Completed frames since creation; preserved by save states. *)
+
+(** {1 Sound}
+
+    The PSG and the YM2413 of MSX-MUSIC, whose ports 0x7C (register) and
+    0x7D (data) take writes as an MSX2+ with built-in MSX-MUSIC does. The
+    MSX-MUSIC BIOS ROM is not mounted, so software that looks for its
+    "APRLOPLL" signature does not find FM. {!Msx_audio} gives the timing,
+    the grids and how the two are mixed.
+
+    Sound only listens. Turning it on, taking samples or never asking
+    changes neither the machine's path nor the bytes {!serialize} returns.
+    With sound off nothing is synthesized. *)
+
+val start_audio : t -> rate:int -> unit
+(** From the current T-state on, make [rate] samples a second. A call while
+    sound is on starts over: samples not yet taken are dropped.
+
+    Every grid counts from T-state 0, so the samples do not depend on when
+    sound was turned on or how often they are taken. What a later start
+    cannot know is the generator state that writes before it left; it is
+    built as if the registers had held their present values since T-state
+    0. Compared with sound on from T-state 0:
+    - A PSG tone channel whose period changed before the start keeps the
+      same pitch at another phase. The noise register and the envelope
+      step are where the grid puts them: an envelope written before the
+      start is taken as started at T-state 0, which for the shapes that
+      hold (all but 8, 10, 12 and 14) is the same once its first ramp has
+      ended.
+    - A YM2413 note keyed before the start is silent until its key goes
+      off and on again; a key-on that finds the previous note on its
+      channel still sounding, and the rhythm mode's hi-hat and top cymbal,
+      differ as {!Ym2413.resume} says.
+    {!restore} returns a machine with sound off; turn it on again, and the
+    same applies from the restored T-state. Raises [Invalid_argument]
+    unless [0 < rate <= 3579545]. *)
+
+val take_audio : t -> Bytes.t option
+(** The samples finished since sound was turned on or last taken, 16-bit
+    signed little endian, mono, up to the current T-state. [None] while
+    sound is off. *)
+
+val audio_clipped : t -> int option
+(** How many samples so far were clipped to the 16-bit range. [None] while
+    sound is off. *)
+
+val wav_header : rate:int -> data_bytes:int -> Bytes.t
+(** The 44-byte WAV header for [data_bytes] of {!take_audio}'s samples at
+    [rate]. *)
 
 val set_rtc_time : t -> Rtc.time -> unit
 (** Set the RP5C01 date and time from the current CPU cycle on. A machine
