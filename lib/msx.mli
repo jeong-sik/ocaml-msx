@@ -4,12 +4,13 @@
     {!step} 호출로만 진행한다. P0 의 Z80 과 P1 의 V9938(TMS 호환)·PPI·
     RAM 매퍼를 배선한 MSX2 머신이다.
 
-    Sound is the PSG, the key click and MSX-MUSIC's YM2413 (ports
-    0x7C/0x7D) as PCM, on request: {!start_audio}. Versioned save states
-    include CPU, VDP, memory, mounted media, the WD2793 drive state (format
-    v3, ocaml-msx #46), the i8255 PPI control word and latches (format v4),
-    the YM2413 registers (format v9), whether MSX-MUSIC is built in and its
-    ROM (format v10) and device state; file IO belongs to callers. *)
+    Sound is the PSG, the key click, MSX-MUSIC's YM2413 (ports 0x7C/0x7D)
+    and a slot 2 cartridge's Konami SCC as PCM, on request:
+    {!start_audio}. Versioned save states include CPU, VDP, memory, mounted
+    media, the WD2793 drive state (format v3, ocaml-msx #46), the i8255 PPI
+    control word and latches (format v4), the YM2413 registers (format v9),
+    whether MSX-MUSIC is built in and its ROM (format v10), the SCC (format
+    v11) and device state; file IO belongs to callers. *)
 
 type key =
   | Up
@@ -43,11 +44,21 @@ type t
 
 (** MegaROM cartridge mapper. [Flat] is a plain 16/32KB cart; the others bank
     8KB/16KB windows the way the named hardware does (openMSX RomKonami /
-    RomKonamiSCC / RomAscii8 / RomAscii16 / RomNeo8 / RomNeo16). SCC sound is
-    not modelled.
-    [Ram64] is the RAM cartridge {!insert_ram_cartridge} plugs in. *)
+    RomKonamiSCC / RomAscii8 / RomAscii16 / RomNeo8 / RomNeo16).
+    [Konami_scc] carts also carry the SCC sound chip ({!Scc}), at
+    0x9800-0x9FFF while bank 3's register has its low six bits set.
+    [Ram64] is the RAM cartridge {!insert_ram_cartridge} plugs in.
+    [Scc_cart] is openMSX's empty Konami SCC cartridge (extension "scc"):
+    the SCC mapper and chip, no ROM; slot 2 reads 0xFF outside the SCC.
+    [Scc_plus] is Konami's SCC+ sound cartridge ({!Scc_plus}): an SCC-I and
+    64KB or 128KB of RAM, no ROM. Plug the two with
+    [load_cartridge ~mapper] and an empty string (for [Scc_plus], bytes to
+    put at the front of its RAM). They share slot 2's buffer with the disk
+    interface ROM: {!load_disk} with an interface ROM, and {!boot_disk},
+    replace them. *)
 type cart_mapper =
   | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Neo8 | Neo16 | Ram64
+  | Scc_cart | Scc_plus of Scc_plus.kind
 
 val create : machine:machine -> t
 (** [create_with ~msx_music:true]: the machine with MSX-MUSIC built in. *)
@@ -122,7 +133,9 @@ val palette_entries : t -> (int * int * int) array
 
 val mem_read : t -> int -> int
 (** Read the byte the Z80 sees at a 16-bit address (slots, mapper, and all).
-    For tests and debugging. *)
+    For tests and debugging. A read has the Z80's side effects: reading an
+    SCC's deformation register (0x98E0-0x98FF in Real mode) writes 0xFF
+    to it. *)
 
 val mem_write : t -> int -> int -> unit
 (** Write a byte at a 16-bit address as the Z80 would — into RAM, or as a bank
@@ -226,8 +239,10 @@ val frame_number : t -> int
 
 (** {1 Sound}
 
-    The PSG, the key click and the YM2413 of MSX-MUSIC ({!create_with}).
-    {!Msx_audio} gives the timing, the grids and how they are mixed.
+    The PSG, the key click, the YM2413 of MSX-MUSIC ({!create_with}) and
+    the Konami SCC of a cartridge in slot 2 ([Konami_scc], [Scc_cart],
+    [Scc_plus]). {!Msx_audio} gives the timing, the grids and how they are
+    mixed.
 
     The key click is PPI port C bit 7, a 1-bit source mixed with the PSG
     (The MSX Red Book, ch. 1; MSX2 Technical Handbook, fig. 5.10). It
@@ -243,7 +258,15 @@ val frame_number : t -> int
     (PSG 21000, PPI 16000, MSX-MUSIC 9000), except the ratio between the
     PSG and the YM2413, which stays 1:1 (a PSG channel at volume 15 is
     4096, the YM2413's outputs are summed as {!Ym2413} gives them): that is
-    this emulator's own choice, not openMSX's.
+    this emulator's own choice, not openMSX's. The SCC follows openMSX's
+    ratio to the PSG: amplification 1/128 against the PSG's 1.0 (SCC.cc,
+    AY8910.cc) at the cartridge's volume against the PSG's 21000: 9000 for
+    a ROM cartridge, 11500 for the empty SCC cartridge (extensions/scc.xml),
+    13000 for the SCC+ cartridges (Konami_Snatcher_Sound_Cartridge.xml).
+    The SCC's registers are written at the T-state the instruction that
+    writes them starts: the core gives memory writes no cycle within the
+    instruction, so they land up to its length early, where port writes
+    land on their cycle.
 
     Sound only listens. Turning it on, taking samples or never asking
     changes neither the machine's path nor the bytes {!serialize} returns.
@@ -274,6 +297,9 @@ val start_audio : t -> rate:int -> unit
       rhythm mode's hi-hat and top cymbal differ too, and a test register
       (0x0F) other than 0 before the start moves the LFO and the envelope
       counter.
+    - The SCC has no such state: its level is a function of its registers
+      and the sample index ({!Scc.output}), so a later start plays the same
+      samples.
     {!restore} returns a machine with sound off; turn it on again, and the
     same applies from the restored T-state. Raises [Invalid_argument]
     unless [0 < rate <= 3579545]. *)

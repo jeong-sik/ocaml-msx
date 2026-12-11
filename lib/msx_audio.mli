@@ -1,5 +1,5 @@
-(** The MSX's sound as PCM: the PSG, the key click and MSX-MUSIC's YM2413
-    mixed to one output rate.
+(** The MSX's sound as PCM: the PSG, the key click, MSX-MUSIC's YM2413 and
+    a cartridge's Konami SCC mixed to one output rate.
 
     Time is the Z80's T-state counter, 3579545 a second. Every grid counts
     from T-state 0, never from the moment sound was turned on:
@@ -9,6 +9,8 @@
     - The YM2413 makes sample [i] at T-state [72 i] and holds it until
       [72 (i + 1)]: one chip sample per 72 of its clocks ({!Ym2413}), and
       its clock is the Z80's.
+    - The SCC makes sample [k] at T-state [32 k] and holds it until
+      [32 (k + 1)] ({!Scc}).
     - Output sample [j] covers T-states [b j] to [b (j + 1)], where
       [b j = j * 3579545 / rate] (integer division).
 
@@ -40,11 +42,13 @@ val click_level : bool -> int
     is openMSX 21.0's, as msx_audio.ml derives it. *)
 
 val create :
-  ?music:int array -> rate:int -> now:int -> psg:int array -> click:bool -> unit -> t
+  ?music:int array -> ?scc:Scc.t * int -> rate:int -> now:int -> psg:int array -> click:bool ->
+  unit -> t
 (** Sound from T-state [now] on. [psg] holds the PSG registers (R#0-R#13
     are read), [click] whether PPI port C bit 7 is high, [music] the 64
     registers of MSX-MUSIC's YM2413; without [music] there is no YM2413 to
-    mix. The PSG starts as {!Psg.create} has it at tick [now / 16]; the
+    mix. [scc] is a cartridge's SCC and its weight, in 1/21 PSG level units
+    per SCC level unit (see {!set_scc}). The PSG starts as {!Psg.create} has it at tick [now / 16]; the
     YM2413 as {!Ym2413.resume} has it at sample [now / 72], with keys held
     on silent. The first output sample is the first one that starts at or
     after [now]: the one [now] falls inside would cover cycles before sound
@@ -68,6 +72,19 @@ val click_write : t -> at:int -> bool -> unit
 (** [click_write t ~at high]: PPI port C bit 7 is [high] from T-state [at]
     on. Mixes up to [at] first. Raises [Invalid_argument] when [at] is
     before {!position}. *)
+
+val scc_write : t -> at:int -> unit
+(** The SCC's registers change at T-state [at]: mix up to [at] first, then
+    let the caller write {!Scc}. The mix takes the SCC's level again from
+    its registers when it next renders. Raises [Invalid_argument] when [at]
+    is before {!position}. *)
+
+val set_scc : t -> at:int -> (Scc.t * int) option -> unit
+(** From T-state [at] on, mix this SCC (a cartridge was plugged) or none.
+    The weight is in 1/21 PSG level units per SCC level unit (-120..119 a
+    channel). The mix only reads the SCC, and its level is a function of
+    the SCC's registers and the sample index ({!Scc.output}), so a mix
+    started late plays the same samples. *)
 
 val opll_write : t -> at:int -> int -> int -> unit
 (** [opll_write t ~at r v]: MSX-MUSIC's YM2413 register [r] takes [v] at

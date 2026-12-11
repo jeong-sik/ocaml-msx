@@ -18,6 +18,9 @@ dune exec bin/msx_demo.exe -- --frames 3  # 3프레임만 찍고 종료 (CI/확�
 PSG, 키 클릭(PPI 포트 C bit 7), MSX-MUSIC 의 YM2413(포트 0x7C·0x7D)을 섞어 PCM 을 만든다.
 MSX-MUSIC ROM 은 `machine.roms` 의 네 번째(`cbios_music.rom`)로 주면 슬롯 3-1 에 보인다.
 MSX-MUSIC 이 없는 기계는 `Msx.create_with ~msx_music:false` 로 만든다.
+슬롯 2 카트리지의 Konami SCC 도 섞는다. Konami SCC MegaROM(`Konami_scc`)은 0x9000 에 0x3F 를 쓰면 0x9800 에 SCC 가 열린다.
+ROM 없는 사운드 카트는 `Msx.load_cartridge ~mapper:Scc_cart t ""`(빈 SCC 카트)와 `~mapper:(Scc_plus Snatcher)`(SCC+, `Sd_snatcher`·`Expanded` 도 있다)로 꽂는다.
+`boot.exe --sound-cart scc|snatcher|sd-snatcher|expanded` 가 같은 일을 한다. 디스크 인터페이스 ROM 이 슬롯 2 를 같이 써서 `--disk` 와는 함께 쓰지 못한다.
 `Msx.take_audio` 는 지난번 뒤로 끝난 샘플을 16비트 모노로 돌려준다.
 `Msx.wav_header` 는 그 샘플 앞에 붙일 WAV 헤더다.
 소리를 켜든 끄든 기계가 가는 길과 세이브 스테이트 바이트는 같다.

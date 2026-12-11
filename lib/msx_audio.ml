@@ -40,6 +40,11 @@ type t = {
   mutable music_next : int;
       (** T-state where its next sample starts; [max_int] without it *)
   mutable music_level : int;  (** the YM2413 sample being held, outputs summed *)
+  mutable scc : Scc.t option;  (** the cartridge's SCC, read and never written *)
+  mutable scc_weight : int;  (** 1/21 PSG units per SCC level unit *)
+  mutable scc_next : int;  (** T-state of its next sample; [max_int] without it *)
+  mutable scc_level : int;  (** the SCC sample being held, channels summed *)
+  mutable scc_stale : bool;  (** the SCC was written since [scc_level] *)
 }
 
 (* [j * clock_hz / rate] without forming the product, which passes 2^62
@@ -61,7 +66,24 @@ let fm_level o =
 
 let click_level high = if high then click_high else 0
 
-let create ?music ~rate ~now ~psg ~click () =
+(* The SCC's level holds from sample [k] to the next, and is taken again
+   from the registers after a write inside it ({!Scc.output}). *)
+let scc_from t scc ~weight ~at =
+  let k = at / Scc.sample_cycles in
+  t.scc <- Some scc;
+  t.scc_weight <- weight;
+  t.scc_level <- Scc.output scc k;
+  t.scc_stale <- false;
+  t.scc_next <- (k + 1) * Scc.sample_cycles
+
+let no_scc t =
+  t.scc <- None;
+  t.scc_weight <- 0;
+  t.scc_level <- 0;
+  t.scc_stale <- false;
+  t.scc_next <- max_int
+
+let create ?music ?scc ~rate ~now ~psg ~click () =
   if rate <= 0 || rate > clock_hz then invalid_arg "Msx_audio.create: need 0 < rate <= 3579545";
   if now < 0 then invalid_arg "Msx_audio.create: negative T-state";
   let index = index_at rate now in
@@ -75,6 +97,7 @@ let create ?music ~rate ~now ~psg ~click () =
         chip)
       music
   in
+  let t =
   { rate;
     first_index = (if first = now then index else index + 1);
     index;
@@ -89,7 +112,15 @@ let create ?music ~rate ~now ~psg ~click () =
     click = click_level click;
     music;
     music_next = (match music with Some _ -> (sample + 1) * opll_cycles | None -> max_int);
-    music_level = (match music with Some chip -> fm_level chip | None -> 0) }
+    music_level = (match music with Some chip -> fm_level chip | None -> 0);
+    scc = None;
+    scc_weight = 0;
+    scc_next = max_int;
+    scc_level = 0;
+    scc_stale = false }
+  in
+  (match scc with Some (chip, weight) -> scc_from t chip ~weight ~at:now | None -> ());
+  t
 
 let position t = t.at
 let clipped t = t.clipped
@@ -120,17 +151,31 @@ let finish t =
   t.stop <- boundary t.rate (t.index + 1);
   t.sum <- 0
 
-let level t = (psg_weight * Psg.level t.psg) + (music_weight * t.music_level) + t.click
+let level t =
+  (psg_weight * Psg.level t.psg) + (music_weight * t.music_level) + t.click
+  + (t.scc_weight * t.scc_level)
 
 let render t ~until =
+  (match t.scc with
+   | Some scc when t.scc_stale ->
+     t.scc_level <- Scc.output scc (t.at / Scc.sample_cycles);
+     t.scc_stale <- false
+   | Some _ | None -> ());
   while t.at < until do
-    let e = min (min t.psg_next t.music_next) (min t.stop until) in
+    let e = min (min (min t.psg_next t.music_next) t.scc_next) (min t.stop until) in
     t.sum <- t.sum + (level t * (e - t.at));
     t.at <- e;
     if e = t.stop then finish t;
     if e = t.psg_next then begin
       Psg.tick t.psg;
       t.psg_next <- e + Psg.tick_cycles
+    end;
+    if e = t.scc_next then begin
+      match t.scc with
+      | Some scc ->
+        t.scc_level <- Scc.output scc (e / Scc.sample_cycles);
+        t.scc_next <- e + Scc.sample_cycles
+      | None -> ()
     end;
     if e = t.music_next then
       match t.music with
@@ -152,6 +197,16 @@ let psg_write t ~at r v =
 let click_write t ~at high =
   catch_up t ~at "Msx_audio.click_write";
   t.click <- click_level high
+
+let scc_write t ~at =
+  catch_up t ~at "Msx_audio.scc_write";
+  t.scc_stale <- true
+
+let set_scc t ~at scc =
+  catch_up t ~at "Msx_audio.set_scc";
+  match scc with
+  | Some (chip, weight) -> scc_from t chip ~weight ~at
+  | None -> no_scc t
 
 let opll_write t ~at r v =
   match t.music with

@@ -181,13 +181,17 @@ let () =
   in
   (* v9 appends the YM2413 address latch and its 64 registers, v10 whether
      MSX-MUSIC is built in (1 byte) and its ROM (8 bytes of length, no ROM
-     here). *)
-  let v10_bytes = 1 + 8 in
+     here), v11 the SCC+ mode register and the SCC: 5 x 32 waveform bytes,
+     3 x 5 periods and volumes, enable, deformation and its timer, and 3 x 5
+     channel anchors and latched levels, 8 bytes each. *)
+  let v11_bytes = (8 + (8 * ((5 * 32) + (5 * 3) + 3 + (5 * 3)))) in
+  let v10_bytes = 1 + 8 + v11_bytes in
   let v9_bytes = (8 * (1 + 64)) + v10_bytes in
   check_legacy 6 (25 + v9_bytes) (fresh ());
   check_legacy 7 (9 + v9_bytes) t;
   check_legacy 8 v9_bytes t;
   check_legacy 9 v10_bytes t;
+  check_legacy 10 v11_bytes t;
   let t = fresh () in
   Msx.load_disk ~interface_rom:false t (String.init 737280 (fun i -> Char.chr (i land 255)));
   same "mounted disk bytes restored" t (restored t);

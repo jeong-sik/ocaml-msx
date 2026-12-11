@@ -281,3 +281,8 @@
  (name msx_music_test)
  (modules msx_music_test)
  (libraries msx))
+
+(test
+ (name scc_test)
+ (modules scc_test)
+ (libraries msx))

@@ -10,8 +10,9 @@ type reader = { input : string; mutable pos : int; version : int }
    Msx.serialize. v7: appends two more bank registers, the NEO regions
    at 0x8000 and 0xA000. v8 appends the VDP search result. v9 appends
    MSX-MUSIC's YM2413 address latch and 64 registers. v10 appends whether
-   MSX-MUSIC is built in and its ROM. *)
-let format = 10
+   MSX-MUSIC is built in and its ROM. v11 appends the SCC+ mode register and
+   the SCC, and allows the sound cartridges' mapper codes 9-12. *)
+let format = 11
 let magic_prefix = "OCAML-MSX\000"
 let magic_of version = magic_prefix ^ String.make 1 (Char.chr version)
 let magic = magic_of 2

@@ -15,9 +15,9 @@ val format : int
 val version : reader -> int
 (* Layout version of the decoded state: 1 (pre-#38), 2 (#38 envelope),
     3 (#47 WD2793 drive state), 4 (i8255 control word), 5 (cassette) or
-    6 (RTC clock), 7 (NEO banks), 8 (VDP search), 9 (YM2413 registers) or
-    10 (MSX-MUSIC built in or not, and its ROM). Bumped when the payload
-    layout changes. *)
+    6 (RTC clock), 7 (NEO banks), 8 (VDP search), 9 (YM2413 registers),
+    10 (MSX-MUSIC built in or not, and its ROM) or 11 (SCC and SCC+
+    cartridges). Bumped when the payload layout changes. *)
 val end_of_input : reader -> unit
 val remaining : reader -> int
 val fail : string -> 'a

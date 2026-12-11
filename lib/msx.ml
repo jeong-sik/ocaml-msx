@@ -83,13 +83,18 @@ type machine = { ram_kb : int; vram_kb : int; roms : string list }
    segments per window and swaps them when the running code writes a bank
    register. [Flat] is a plain ROM of up to 64KB with no banking. The four here are
    the common ones (openMSX RomKonami / RomKonamiSCC / RomAscii8 / RomAscii16);
-   the SCC sound chip is not modelled, only its banking. [Neo8] and [Neo16] are
+   a Konami SCC cart also carries the SCC sound chip ([scc]). [Scc_cart] is
+   openMSX's empty Konami SCC cartridge (extension "scc"): the SCC mapper with
+   no ROM. [Scc_plus] is Konami's SCC+ sound cartridge: RAM in [cart], its
+   mapper registers in [cart_banks] and its mode register in
+   [scc_plus_mode] (see Scc_plus). [Neo8] and [Neo16] are
    the NEO flash carts' mappers (openMSX RomNeo8 / RomNeo16): 16-bit bank
    registers over 8KB / 16KB windows, so a ROM can be megabytes long. [Ram64] is no ROM at
    all: 64KB of RAM over the whole slot (openMSX's ram64k extension), held in
    [cart] so a save keeps its contents. *)
 type cart_mapper =
   | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Neo8 | Neo16 | Ram64
+  | Scc_cart | Scc_plus of Scc_plus.kind
 
 (* The RAM cartridge covers all four 16KB pages of its slot. *)
 let ram_cart_bytes = 0x10000
@@ -137,6 +142,10 @@ type t = {
       (** 8KB page (0-7) where a [Flat] cart's first byte sits. Derived from
       [cart] by [plain_rom_first_page]; [set_cart] keeps the two together. *)
   mutable cart_mapper : cart_mapper;
+  scc : Scc.t;
+      (** The SCC of the cartridge in slot 2, when its mapper has one
+          ([Konami_scc], [Scc_cart], [Scc_plus]); at power-up otherwise. *)
+  mutable scc_plus_mode : int;  (** the SCC+ cartridge's mode register; 0 for others *)
   cart_banks : int array;
       (** bank registers. Konami/SCC/ASCII8 use [.(0)..(3)], one per 8KB window
           of 0x4000-0xBFFF; ASCII16 uses [.(0)]/[.(1)] as 16KB banks. NEO8 uses
@@ -246,7 +255,7 @@ let cart_seg8 m w =
   match m.cart_mapper with
   | Konami | Konami_scc | Ascii8 | Ascii8_sram | Neo8 -> m.cart_banks.(w)
   | Ascii16 | Neo16 -> (m.cart_banks.(w lsr 1) lsl 1) lor (w land 1)
-  | Flat | Ram64 -> w
+  | Flat | Ram64 | Scc_cart | Scc_plus _ -> w
 
 (* The window (0..3) a MegaROM shows at CPU address [a] of its slot, or [None]
    where the cart leaves the bus empty. 0x4000-0xBFFF is windows 0-3 for every
@@ -265,7 +274,7 @@ let cart_window m a =
     Some (if page8 < 2 then page8 + 2 else if inside then page8 - 2 else page8 - 6)
   | Ascii8 | Ascii16 | Ascii8_sram -> if inside then Some (page8 - 2) else None
   | Neo8 | Neo16 -> if page8 < 6 then Some page8 else None
-  | Flat | Ram64 -> None
+  | Flat | Ram64 | Scc_cart | Scc_plus _ -> None
 
 (* A NEO register is 14 bits wide: an even address writes its low byte, an odd
    one the high six bits. *)
@@ -281,7 +290,7 @@ let neo_bank_write m reg a v =
    RAM). Segment values are masked to the ROM size at read time. *)
 let cart_bank_write m a v =
   match m.cart_mapper with
-  | Flat | Ram64 -> ()
+  | Flat | Ram64 | Scc_plus _ -> ()
   | Konami ->
     (* 0x4000-0x5FFF fixed to segment 0; the upper three windows select. *)
     (match a land 0xe000 with
@@ -289,7 +298,7 @@ let cart_bank_write m a v =
      | 0x8000 -> m.cart_banks.(2) <- v
      | 0xa000 -> m.cart_banks.(3) <- v
      | _ -> ())
-  | Konami_scc ->
+  | Konami_scc | Scc_cart ->
     (* Register at 0x5000/0x7000/0x9000/0xB000: (a land 0x1800) = 0x1000. *)
     if a land 0x1800 = 0x1000 then m.cart_banks.((a lsr 13) - 2) <- v
   | Ascii8 | Ascii8_sram ->
@@ -582,6 +591,71 @@ let ram_offset m page off =
   let seg = m.mapper.(page) in
   (if seg < n then seg else seg land (n - 1)) * 0x4000 + off
 
+(* The SCC weights in 1/21 PSG level units per SCC level unit: openMSX gives
+   the SCC an amplification of 1/128 (SCC.cc) against the PSG's 1.0 at
+   volume 21000 (C-BIOS_MSX2+.xml), a PSG channel at volume 15 is 4096 here,
+   and the volume is the cartridge's: 9000 for a ROM cartridge
+   (HardwareConfig::createRomConfig), 11500 for the empty SCC cartridge
+   (extensions/scc.xml), 13000 for the SCC+ cartridges
+   (extensions/Konami_Snatcher_Sound_Cartridge.xml). 4096 x 21 x V / 128 /
+   21000 = 0.032 V. *)
+let scc_weight_rom = 288
+let scc_weight_empty_cart = 368
+let scc_weight_plus = 416
+
+let scc_weight = function
+  | Konami_scc -> Some scc_weight_rom
+  | Scc_cart -> Some scc_weight_empty_cart
+  | Scc_plus _ -> Some scc_weight_plus
+  | Flat | Konami | Ascii8 | Ascii16 | Ascii8_sram | Neo8 | Neo16 | Ram64 -> None
+
+(* The T-state of a memory access: the instruction's first. The Z80 core
+   gives memory callbacks no cycle within the instruction, so an SCC access
+   lands up to an instruction's length early. *)
+let mem_cycle m = Z80.t_states m.cpu
+
+(* A Konami SCC mapper opens its SCC at 0x9800-0x9FFF while bank 3's
+   register, written at 0x9000-0x97FF, has its low six bits set
+   (RomKonamiSCC::writeMem: the same write sets both). *)
+let konami_scc_window m a =
+  a >= 0x9800 && a < 0xa000 && m.cart_banks.(2) land 0x3f = 0x3f
+
+(* The sound observer mixes up to [at] before the SCC's registers change. *)
+let scc_changes m ~at =
+  match m.audio with None -> () | Some a -> Msx_audio.scc_write a ~at
+
+(* What slot 2 reads when its cart has an SCC, or -1 to leave the read to
+   the MegaROM path. *)
+let scc_cart_read m a =
+  match m.cart_mapper with
+  | Konami_scc -> if konami_scc_window m a then Scc.read m.scc ~at:(mem_cycle m) a else -1
+  | Scc_cart -> if konami_scc_window m a then Scc.read m.scc ~at:(mem_cycle m) a else 0xff
+  | Scc_plus kind ->
+    Scc_plus.read kind ~ram:m.cart ~banks:m.cart_banks ~mode:m.scc_plus_mode m.scc
+      ~at:(mem_cycle m) a
+  | Flat | Konami | Ascii8 | Ascii16 | Ascii8_sram | Neo8 | Neo16 | Ram64 -> -1
+
+(* A write slot 2's SCC cart takes; false leaves it to the bank registers.
+   RomKonamiSCC ignores writes below 0x5000 and from 0xC000; the SCC window
+   comes before the bank registers. *)
+let scc_cart_write m a v =
+  match m.cart_mapper with
+  | Konami_scc | Scc_cart ->
+    if konami_scc_window m a then begin
+      let at = mem_cycle m in
+      scc_changes m ~at;
+      Scc.write m.scc ~at a v;
+      true
+    end
+    else false
+  | Scc_plus kind ->
+    let at = mem_cycle m in
+    scc_changes m ~at;
+    m.scc_plus_mode <-
+      Scc_plus.write kind ~ram:m.cart ~banks:m.cart_banks ~mode:m.scc_plus_mode m.scc ~at a v;
+    true
+  | Flat | Konami | Ascii8 | Ascii16 | Ascii8_sram | Neo8 | Neo16 | Ram64 -> false
+
 let mem_read m addr =
   let a = addr land 0xffff in
   let page = a lsr 14 in
@@ -592,8 +666,10 @@ let mem_read m addr =
     | 2 -> (m.ppi_a lsr 4) land 3
     | _ -> (m.ppi_a lsr 6) land 3
   in
+  let scc = if slot = 2 then scc_cart_read m a else -1 in
   if a = 0xffff && slot = 3 then lnot m.slot3_sel land 0xff
   else if slot = 2 && m.cart_mapper = Ram64 then Char.code (Bytes.get m.cart a)
+  else if scc >= 0 then scc
   else if
     a land 0x3ff8 = 0x3ff8
     && ((slot = 2 && not m.cart_is_disk_rom && Bytes.length m.cart >= 0x4000)
@@ -760,6 +836,7 @@ let mem_write m addr v =
   in
   if a = 0xffff && slot = 3 then m.slot3_sel <- v land 0xff
   else if slot = 2 && m.cart_mapper = Ram64 then Bytes.set m.cart a (Char.chr (v land 0xff))
+  else if slot = 2 && scc_cart_write m a v then ()
   else if
     a land 0x3ff8 = 0x3ff8
     && ((slot = 2 && not m.cart_is_disk_rom && Bytes.length m.cart >= 0x4000)
@@ -1106,6 +1183,8 @@ let create_with ~msx_music ~machine =
       cart = Bytes.make 0 '\000';
       cart_first_page = 0;
       cart_mapper = Flat;
+      scc = Scc.create ~mode:Real;
+      scc_plus_mode = 0;
       cart_banks = [| 0; 1; 2; 3; 4; 5 |];
       cart_sram = Bytes.make 0 '\000';
       cart_sram_bit = 0;
@@ -1153,11 +1232,41 @@ let palette_entries t = Array.init 16 (Vdp.palette_rgb t.vdp)
 
 let name t = Printf.sprintf "MSX2/C-BIOS (%dKB RAM)" (Bytes.length t.ram / 1024)
 
+(* The sound observer follows the cartridge: a plugged cart's SCC is mixed
+   from the T-state it went in, a removed one no longer. *)
+let cart_changed t =
+  let at = Z80.t_states t.cpu in
+  let mode : Scc.mode =
+    match t.cart_mapper with
+    | Scc_plus _ -> Scc_plus.chip_mode t.scc_plus_mode
+    | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Neo8 | Neo16 | Ram64 | Scc_cart ->
+      Real
+  in
+  (match t.audio with None -> () | Some a -> Msx_audio.set_scc a ~at None);
+  Scc.set_mode t.scc mode;
+  Scc.power_up t.scc;
+  match t.audio, scc_weight t.cart_mapper with
+  | Some a, Some w -> Msx_audio.set_scc a ~at (Some (t.scc, w))
+  | Some _, None | None, _ -> ()
+
 let load_cartridge ?mapper t rom =
   if mapper = Some Ram64 then
     invalid_arg "Msx.load_cartridge: a RAM cartridge has no ROM; use insert_ram_cartridge";
-  set_cart t (Bytes.of_string rom);
+  (match mapper with
+   | Some Scc_cart -> if rom <> "" then invalid_arg "Msx.load_cartridge: the SCC cartridge has no ROM"
+   | Some (Scc_plus kind) ->
+     if String.length rom > Scc_plus.ram_size kind then
+       invalid_arg "Msx.load_cartridge: more bytes than the SCC+ cartridge's RAM"
+   | Some (Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Neo8 | Neo16 | Ram64) | None -> ());
+  (match mapper with
+   | Some (Scc_plus kind) ->
+     (* No ROM: RAM that powers up as 0xFF (openMSX), the given bytes in front. *)
+     let ram = Bytes.make (Scc_plus.ram_size kind) '\xff' in
+     Bytes.blit_string rom 0 ram 0 (String.length rom);
+     set_cart t ram
+   | Some _ | None -> set_cart t (Bytes.of_string rom));
   t.cart_mapper <- (match mapper with Some m -> m | None -> guess_mapper rom);
+  t.scc_plus_mode <- 0;
   (* Reset the banks linear so a MegaROM boots: segment 0 at 0x4000 holds the
      "AB" header and INIT vector, and the running code sets the selectable banks
      before it relies on them. A NEO cart resets every region to block 0
@@ -1176,7 +1285,8 @@ let load_cartridge ?mapper t rom =
      t.cart_sram <- Bytes.make 0x8000 '\000'
    | _ ->
      t.cart_sram_bit <- 0;
-     t.cart_sram <- Bytes.make 0 '\000')
+     t.cart_sram <- Bytes.make 0 '\000');
+  cart_changed t
 
 (* openMSX's ram64k extension (-extb ram64k): a plain MSXRam in primary slot 2,
    not expanded, covering 0x0000-0xFFFF. MSXRam::powerUp fills it with 0xFF.
@@ -1190,7 +1300,9 @@ let insert_ram_cartridge t =
   t.cart_banks.(2) <- 2;
   t.cart_banks.(3) <- 3;
   t.cart_sram_bit <- 0;
-  t.cart_sram <- Bytes.make 0 '\000'
+  t.cart_sram <- Bytes.make 0 '\000';
+  t.scc_plus_mode <- 0;
+  cart_changed t
 
 (* --- Disk interface (HLE) -------------------------------------------------
    A game disk boots through a disk interface ROM that rides in the cartridge
@@ -1451,6 +1563,8 @@ let load_disk ?(interface_rom = true) ?disk_rom t dsk =
      t.cart_banks.(1) <- 1;
      t.cart_banks.(2) <- 2;
      t.cart_banks.(3) <- 3;
+     t.scc_plus_mode <- 0;
+     cart_changed t;
      t.cart_is_disk_rom <- true;
      (* 트랩은 물러난다(hle_disk 필드 계약 그대로). 실ROM 의 MSX-DOS 부트는
          0xF37D 에 자기 엔트리를 RAM 에 심는데, 트랩이 그 주소를 대신 서빙하면
@@ -1495,13 +1609,22 @@ let boot_disk t =
     (* 워밍업 동안 슬롯 뷰에 없던 인터페이스 ROM 을 재생 시점에 장착한다.
        3-2 뷰의 문턱(>= 0x4000)과 같은 조건으로, 이미 올라온 ROM(interface_rom
        경로, 실ROM 하이브리드)은 그대로 둔다. *)
-    if Bytes.length t.cart < 0x4000 then begin
+    let holds_rom =
+      match t.cart_mapper with
+      | Scc_cart | Scc_plus _ -> false
+      | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Neo8 | Neo16 | Ram64 ->
+        Bytes.length t.cart >= 0x4000
+    in
+    (* A sound cart's buffer is RAM or empty, never a ROM to keep. *)
+    if not holds_rom then begin
       set_cart t (Bytes.of_string (disk_rom_bytes ()));
       t.cart_mapper <- Flat;
       t.cart_banks.(0) <- 0;
       t.cart_banks.(1) <- 1;
       t.cart_banks.(2) <- 2;
-      t.cart_banks.(3) <- 3
+      t.cart_banks.(3) <- 3;
+      t.scc_plus_mode <- 0;
+      cart_changed t
     end;
     (* 배선 시드를 부트섹터 심기보다 먼저: transfer 의 쓰기는 현재 ppi·서브
        슬롯 뷰를 따라가므로, 호출자가 남긴 배선(예: page3 가 sub ROM 을 보는
@@ -2358,9 +2481,10 @@ let frame_number t = t.frames
 
 let start_audio t ~rate =
   let music = if t.msx_music then Some t.opll else None in
+  let scc = Option.map (fun w -> (t.scc, w)) (scc_weight t.cart_mapper) in
   t.audio <-
     Some
-      (Msx_audio.create ?music ~rate ~now:(Z80.t_states t.cpu) ~psg:t.psg
+      (Msx_audio.create ?music ?scc ~rate ~now:(Z80.t_states t.cpu) ~psg:t.psg
          ~click:(key_click t) ())
 
 let take_audio t =
@@ -2478,11 +2602,16 @@ let frame_rgb t = Vdp.frame_rgb t.vdp
 
 let mapper_code = function
   | Flat -> 0 | Konami -> 1 | Konami_scc -> 2 | Ascii8 -> 3 | Ascii16 -> 4 | Ascii8_sram -> 5
-  | Ram64 -> 6 | Neo8 -> 7 | Neo16 -> 8
+  | Ram64 -> 6 | Neo8 -> 7 | Neo16 -> 8 | Scc_cart -> 9
+  | Scc_plus Snatcher -> 10 | Scc_plus Sd_snatcher -> 11 | Scc_plus Expanded -> 12
 let mapper_of_code = function
   | 0 -> Flat | 1 -> Konami | 2 -> Konami_scc | 3 -> Ascii8 | 4 -> Ascii16 | 5 -> Ascii8_sram
-  | 6 -> Ram64 | 7 -> Neo8 | 8 -> Neo16
+  | 6 -> Ram64 | 7 -> Neo8 | 8 -> Neo16 | 9 -> Scc_cart
+  | 10 -> Scc_plus Snatcher | 11 -> Scc_plus Sd_snatcher | 12 -> Scc_plus Expanded
   | _ -> State_codec.fail "invalid cartridge mapper"
+
+(* The sound cartridges' codes 9-12 came with format 11. *)
+let max_mapper_code r = if State_codec.version r >= 11 then 12 else 8
 
 let serialize t =
   let w = State_codec.writer () in
@@ -2568,6 +2697,9 @@ let serialize t =
   (* v10: whether MSX-MUSIC is built in, and its ROM. *)
   State_codec.put_bool w t.msx_music;
   State_codec.put_bytes w t.music_rom;
+  (* v11: the SCC+ mode register and the SCC. *)
+  State_codec.put_int w t.scc_plus_mode;
+  Scc.write_state w t.scc;
   State_codec.finish w
 
 let restore_with_reader reader state =
@@ -2590,7 +2722,17 @@ let restore_with_reader reader state =
     if sram_size <> 0 && (sram_size mod 8192 <> 0 || sram_size land (sram_size - 1) <> 0) then
       State_codec.fail "invalid cartridge SRAM size";
     t.disk <- State_codec.get_bytes r;
-    t.cart_mapper <- mapper_of_code (State_codec.get_int r ~min:0 ~max:8);
+    let code = State_codec.get_int r ~min:0 ~max:12 in
+    if code > max_mapper_code r then
+      State_codec.fail
+        (Printf.sprintf "cartridge mapper %d is not in format %d" code (State_codec.version r));
+    t.cart_mapper <- mapper_of_code code;
+    (match t.cart_mapper with
+     | Scc_plus kind ->
+       if Bytes.length t.cart <> Scc_plus.ram_size kind then
+         State_codec.fail "invalid SCC+ cartridge RAM size"
+     | Scc_cart -> if Bytes.length t.cart <> 0 then State_codec.fail "the SCC cartridge has no ROM"
+     | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Neo8 | Neo16 | Ram64 -> ());
     if t.cart_mapper = Ram64 && Bytes.length t.cart <> ram_cart_bytes then
       State_codec.fail "invalid RAM cartridge size";
     for i = 0 to 3 do t.cart_banks.(i) <- State_codec.get_int r ~min:0 ~max:neo_bank_max done;
@@ -2692,6 +2834,25 @@ let restore_with_reader reader state =
         (try music_rom_of_string ~msx_music rom
          with Invalid_argument e -> State_codec.fail ("invalid saved MSX-MUSIC: " ^ e))
     end;
+    (* Before v11 the SCC was not modelled: a Konami SCC cart's chip comes
+       back at power-up. *)
+    let mode : Scc.mode =
+      match t.cart_mapper with
+      | Scc_plus _ -> Compatible
+      | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Neo8 | Neo16 | Ram64
+      | Scc_cart -> Real
+    in
+    Scc.set_mode t.scc mode;
+    if State_codec.version r >= 11 then begin
+      t.scc_plus_mode <- State_codec.get_int r ~min:0 ~max:255;
+      (match t.cart_mapper with
+       | Scc_plus _ -> Scc.set_mode t.scc (Scc_plus.chip_mode t.scc_plus_mode)
+       | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Neo8 | Neo16 | Ram64
+       | Scc_cart ->
+         if t.scc_plus_mode <> 0 then State_codec.fail "SCC+ mode register without an SCC+ cartridge");
+      Scc.read_state r t.scc
+    end
+    else Scc.power_up t.scc;
     State_codec.end_of_input r;
     Ok t
   with State_codec.Invalid_state message -> Error message
