@@ -20,7 +20,9 @@ MSX-MUSIC ROM 은 `machine.roms` 의 네 번째(`cbios_music.rom`)로 주면 슬
 MSX-MUSIC 이 없는 기계는 `Msx.create_with ~msx_music:false` 로 만든다.
 슬롯 2 카트리지의 Konami SCC 도 섞는다. Konami SCC MegaROM(`Konami_scc`)은 0x9000 에 0x3F 를 쓰면 0x9800 에 SCC 가 열린다.
 ROM 없는 사운드 카트는 `Msx.load_cartridge ~mapper:Scc_cart t ""`(빈 SCC 카트)와 `~mapper:(Scc_plus Snatcher)`(SCC+, `Sd_snatcher`·`Expanded` 도 있다)로 꽂는다.
-`boot.exe --sound-cart scc|snatcher|sd-snatcher|expanded` 가 같은 일을 한다. 디스크 인터페이스 ROM 이 슬롯 2 를 같이 써서 `--disk` 와는 함께 쓰지 못한다.
+`boot.exe --sound-cart scc|snatcher|sd-snatcher|expanded` 가 같은 일을 한다.
+디스크 인터페이스는 NMS 8250 처럼 슬롯 3-3 에 따로 있다. 그래서 디스크 게임(`--disk`)과 슬롯 2 의 사운드 카트를 같이 꽂는다.
+슬롯 배치: 0 = main ROM, 1 = PAC·FM-PAC, 2 = 게임 카트나 사운드 카트, 3-0 = sub ROM, 3-1 = MSX-MUSIC, 3-2 = RAM, 3-3 = 디스크 인터페이스.
 슬롯 1 에는 PAC SRAM 카트(`Msx.insert_pac`, `boot.exe --pac PATH`)나 FM-PAC(`Msx.insert_fmpac`, `boot.exe --fmpac ROM --fmpac-sram PATH`)을 꽂는다.
 FM-PAC BIOS 는 저작권이 있어 저장소에 없다. 호출자가 ROM 파일을 준다.
 SRAM 파일은 openMSX 의 `pac.pac` 형식(`PAC2 BACKUP DATA` + 8190바이트)이고, 실행이 끝나면 쓴다.
