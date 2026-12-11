@@ -261,6 +261,11 @@
  (libraries vdpcore))
 
 (test
+ (name psg_test)
+ (modules psg_test)
+ (libraries msx))
+
+(test
  (name lfsr_test)
  (modules lfsr_test)
  (libraries lfsr))
