@@ -145,6 +145,13 @@ let in_slot1 () =
   let t, f = with_fmpac () in
   ported t;
   check "ports 0x7C/0x7D do not, while 0x7FF6 bit 0 is clear" ((Fmpac.registers f).(0x30) = 0);
+  (* each port on its own: a latch written while closed is not taken *)
+  let t, f = with_fmpac () in
+  Msx.port_out t 0x7c 0x30;
+  Msx.mem_write t 0x7ff6 0x01;
+  Msx.port_out t 0x7d 0x10;
+  check "0x7C is closed too while bit 0 is clear"
+    ((Fmpac.registers f).(0x30) = 0 && (Fmpac.registers f).(0x00) = 0x10);
   Msx.mem_write t 0x7ff6 0x01;
   ported t;
   check "they do once it is set" ((Fmpac.registers f).(0x30) = 0x10);
@@ -188,6 +195,72 @@ let in_slot1 () =
   Msx.step t ~frames:5;
   let s = take t in
   check "ejected, silence" (silent (Array.sub s 1 (Array.length s - 1)))
+
+(* A note, a second channel and a key-off and on, over 45 frames. *)
+let script t =
+  let w r v = Msx.mem_write t 0x7ff4 r; Msx.mem_write t 0x7ff5 v in
+  w 0x30 0x10; w 0x10 0x5a; w 0x20 0x19;
+  Msx.step t ~frames:20;
+  w 0x31 0x30; w 0x11 0x80; w 0x21 0x1b;
+  w 0x20 0x09;
+  Msx.step t ~frames:5;
+  w 0x20 0x19;
+  Msx.step t ~frames:20
+
+let take_bytes t = match Msx.take_audio t with Some b -> b | None -> Bytes.empty
+
+(* [late] is the tail of [early], and it sounds *)
+let tail_of name ~early ~late =
+  let n = Bytes.length late and m = Bytes.length early in
+  check name (n > 0 && n < m && loud (int16s late) && Bytes.equal late (Bytes.sub early (m - n) n))
+
+(* Ten frames end off the YM2413's 72 T-state grid, so a chip started or
+   plugged there must find its grid from T-state 0. *)
+let grid () =
+  let later msx_music =
+    let a, _ = with_fmpac ~msx_music () and b, _ = with_fmpac ~msx_music () in
+    Msx.start_audio a ~rate;
+    Msx.step a ~frames:10;
+    Msx.step b ~frames:10;
+    Msx.start_audio b ~rate;
+    let before = take_bytes a in
+    script a;
+    script b;
+    tail_of
+      (Printf.sprintf "sound started late gives the same samples (MSX-MUSIC %b)" msx_music)
+      ~early:(Bytes.cat before (take_bytes a)) ~late:(take_bytes b)
+  in
+  later false;
+  later true;
+  let c = machine () and d = machine () in
+  Msx.start_audio c ~rate;
+  Msx.step c ~frames:10;
+  Msx.step d ~frames:10;
+  Msx.insert_fmpac c (fmpac ());
+  Msx.insert_fmpac d (fmpac ());
+  Msx.start_audio d ~rate;
+  let before = take_bytes c in
+  script c;
+  script d;
+  tail_of "plugged with sound on gives what sound started after plugging gives"
+    ~early:(Bytes.cat before (take_bytes c)) ~late:(take_bytes d);
+  let run every =
+    let t, _ = with_fmpac () in
+    Msx.start_audio t ~rate;
+    let w r v = Msx.mem_write t 0x7ff4 r; Msx.mem_write t 0x7ff5 v in
+    w 0x30 0x10; w 0x10 0x5a; w 0x20 0x19;
+    let out = Buffer.create 4096 in
+    for f = 1 to 30 do
+      Msx.step t ~frames:1;
+      if f = 7 then w 0x20 0x09;
+      if f = 9 then w 0x20 0x19;
+      if f mod every = 0 || f = 30 then Buffer.add_bytes out (take_bytes t)
+    done;
+    Buffer.to_bytes out
+  in
+  let once = run 30 in
+  check "taking every frame or every 7 gives the same samples"
+    (Bytes.equal (run 1) once && Bytes.equal (run 7) once)
 
 let rules () =
   let run sound =
@@ -254,12 +327,44 @@ let saves () =
   in
   check "the forging gives a state the build takes" (Result.is_ok (forge enable_at 0x01));
   check "SRAM registers set while locked are refused" (Result.is_error (forge enable_at 0x11));
-  check "an enable value with other bits is refused" (Result.is_error (forge enable_at 0x02))
+  check "an enable value with other bits is refused" (Result.is_error (forge enable_at 0x02));
+  (* an empty slot 1 ends the state with its tag *)
+  let empty = Bytes.of_string (payload (Msx.serialize (machine ()))) in
+  let retag v =
+    Bytes.set_int64_be empty (Bytes.length empty - 8) v;
+    Msx.restore ~state:(wrap 12 (Bytes.to_string empty))
+  in
+  check "tag 0 at the end is an empty slot 1" (Result.is_ok (retag 0L));
+  check "an unknown slot 1 tag is refused" (Result.is_error (retag 3L));
+  (* the ROM comes first in the FM-PAC's block: an 8-byte length, then the
+     bytes; a ROM of another size is refused *)
+  let rom_at = String.length p - (8 * 64) - (5 * 8) - (8 + 8190) - (8 + 0x10000) in
+  let reromed n =
+    let b = Bytes.of_string p in
+    let rest = rom_at + 8 + 0x10000 in
+    let head = Bytes.sub_string b 0 rom_at and tail = Bytes.sub_string b rest (Bytes.length b - rest) in
+    let len = Bytes.create 8 in
+    Bytes.set_int64_be len 0 (Int64.of_int n);
+    Msx.restore ~state:(wrap 12 (head ^ Bytes.to_string len ^ String.make n '\x10' ^ tail))
+  in
+  check "a forged ROM of a taken size restores" (Result.is_ok (reromed 0x8000));
+  check "a forged ROM of another size is refused"
+    (Result.is_error (reromed 0) && Result.is_error (reromed 0x6000));
+  (* the latch is saved: a 0x7FF5 write after the restore lands on 0x20 *)
+  match Msx.restore ~state:s with
+  | Error e -> check ("restore: " ^ e) false
+  | Ok r ->
+    Msx.port_out r 0xa8 0xf7;
+    Msx.mem_write r 0x7ff5 0x07;
+    (match Msx.slot1 r with
+     | Fmpac_slot1 g -> check "the restored latch takes the next data write" ((Fmpac.registers g).(0x20) = 0x07)
+     | Empty_slot1 | Pac_slot1 _ -> check "restored: FM-PAC present" false)
 
 let () =
   device ();
   in_slot1 ();
   rules ();
+  grid ();
   saves ();
   if !failures > 0 then exit 1;
   print_endline "fmpac_test: all pass"

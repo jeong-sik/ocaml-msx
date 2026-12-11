@@ -2945,10 +2945,11 @@ let restore_with_reader reader state =
     (* Before v12 nothing could sit in slot 1. *)
     if State_codec.version r >= 12 then
       t.slot1 <-
-        (let tag = State_codec.get_int r ~min:slot1_empty ~max:slot1_fmpac in
-         if tag = slot1_pac then Pac_slot1 (Pac.read_state r)
+        (let tag = State_codec.get_int r ~min:0 ~max:max_int in
+         if tag = slot1_empty then Empty_slot1
+         else if tag = slot1_pac then Pac_slot1 (Pac.read_state r)
          else if tag = slot1_fmpac then Fmpac_slot1 (Fmpac.read_state r)
-         else Empty_slot1);
+         else State_codec.fail "invalid slot 1 cartridge");
     State_codec.end_of_input r;
     Ok t
   with State_codec.Invalid_state message -> Error message

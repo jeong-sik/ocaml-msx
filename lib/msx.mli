@@ -291,10 +291,11 @@ val frame_number : t -> int
     AY8910.cc) at the cartridge's volume against the PSG's 21000: 9000 for
     a ROM cartridge, 11500 for the empty SCC cartridge (extensions/scc.xml),
     13000 for the SCC+ cartridges (Konami_Snatcher_Sound_Cartridge.xml).
-    The SCC's registers are written at the T-state the instruction that
-    writes them starts: the core gives memory writes no cycle within the
-    instruction, so they land up to its length early, where port writes
-    land on their cycle.
+    The SCC's registers, and the FM-PAC's YM2413 through 0x7FF5, are
+    written at the T-state the instruction that writes them starts: the
+    core gives memory writes no cycle within the instruction, so they land
+    up to its length early, where port writes (0x7D) land on their
+    cycle.
 
     Sound only listens. Turning it on, taking samples or never asking
     changes neither the machine's path nor the bytes {!serialize} returns.
