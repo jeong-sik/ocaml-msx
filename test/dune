@@ -259,3 +259,8 @@
  (name text2_test)
  (modules text2_test)
  (libraries vdpcore))
+
+(test
+ (name lfsr_test)
+ (modules lfsr_test)
+ (libraries lfsr))

@@ -82,10 +82,21 @@ let r_fnum_low = 0x10
 let r_fnum_high = 0x20
 let r_instrument = 0x30
 
+(* Key bits: R#0x20-0x28 bit 4 for a melody channel, R#0x0E bits 0-4 for
+   the five drums. *)
+let key_bit = 0x10
+let rhythm_keys = 0x1f
+
 (* Noise LFSR taps, and how many steps it moves around each rhythm output. *)
 let noise_taps = 0x800200
 let noise_steps_bd = 14
 let noise_steps_other = 2
+let noise_steps_per_sample = noise_steps_bd + (2 * noise_steps_other)
+
+(* The register starts at 1 and stays within 23 bits: a shift drops bit 0
+   and the taps reach bit 23 before it. *)
+let noise_seed = 1
+let noise_bits = 23
 
 (* LFO: vibrato reads bits 10-12 of its phase; one tremolo entry lasts 64
    samples. Both phases are kept modulo their period. *)
@@ -302,11 +313,12 @@ let slot_off s =
     request s update_eg
   end
 
-let update_key_status t =
-  let r14 = t.reg.(r_rhythm) in
+(* The slots the registers key on, one bit per slot. *)
+let key_status_of reg =
+  let r14 = reg.(r_rhythm) in
   let status = ref 0 in
   for ch = 0 to channels - 1 do
-    if t.reg.(r_fnum_high + ch) land 0x10 <> 0 then status := !status lor (3 lsl (ch * 2))
+    if reg.(r_fnum_high + ch) land key_bit <> 0 then status := !status lor (3 lsl (ch * 2))
   done;
   if bit r14 5 = 1 then begin
     if r14 land 0x10 <> 0 then status := !status lor (3 lsl (6 * 2));
@@ -315,12 +327,16 @@ let update_key_status t =
     if r14 land 0x04 <> 0 then status := !status lor (1 lsl slot_tom);
     if r14 land 0x02 <> 0 then status := !status lor (1 lsl slot_cym)
   end;
-  let changed = t.key_status lxor !status in
+  !status
+
+let update_key_status t =
+  let status = key_status_of t.reg in
+  let changed = t.key_status lxor status in
   for i = 0 to slots - 1 do
     if bit changed i = 1 then
-      if bit !status i = 1 then slot_on t.slot.(i) else slot_off t.slot.(i)
+      if bit status i = 1 then slot_on t.slot.(i) else slot_off t.slot.(i)
   done;
-  t.key_status <- !status
+  t.key_status <- status
 
 let set_instrument t ch num =
   t.instrument.(ch) <- num;
@@ -404,10 +420,11 @@ let update_ampm t =
   end;
   t.lfo_am <- am_table.(t.am_phase / am_entry)
 
+let noise_step n = if n land 1 <> 0 then (n lxor noise_taps) lsr 1 else n lsr 1
+
 let update_noise t steps =
   for _ = 1 to steps do
-    if t.noise land 1 <> 0 then t.noise <- t.noise lxor noise_taps;
-    t.noise <- t.noise lsr 1
+    t.noise <- noise_step t.noise
   done
 
 let update_short_noise t =
@@ -624,13 +641,17 @@ let update_user t slot_of flag =
     if t.instrument.(ch) = user_instrument then request (slot_of t ch) flag
   done
 
+let mirror_distance = 9
+
+let canonical reg =
+  if reg < 0 || reg >= registers then invalid_arg "Ym2413.canonical: register outside 0x00-0x3F";
+  if (0x19 <= reg && reg <= 0x1f) || (0x29 <= reg && reg <= 0x2f) || (0x39 <= reg && reg <= 0x3f)
+  then reg - mirror_distance
+  else reg
+
 let write_register t reg data =
   if reg >= 0 && reg < registers then begin
-    let reg =
-      if (0x19 <= reg && reg <= 0x1f) || (0x29 <= reg && reg <= 0x2f) || (0x39 <= reg && reg <= 0x3f)
-      then reg - 9
-      else reg
-    in
+    let reg = canonical reg in
     let data = data land 0xff in
     t.reg.(reg) <- data;
     let um = t.patches.(0) and uc = t.patches.(1) in
@@ -698,7 +719,7 @@ let reset t =
   Array.fill t.reg 0 registers 0;
   t.pm_phase <- 0;
   t.am_phase <- 0;
-  t.noise <- 1;
+  t.noise <- noise_seed;
   t.short_noise <- false;
   t.test <- 0;
   t.lfo_am <- 0;
@@ -723,7 +744,7 @@ let create () =
   let null = blank_patch () in
   let t =
     { address = 0; reg = Array.make registers 0; test = 0; key_status = 0; rhythm = false;
-      eg_counter = 0; pm_phase = 0; am_phase = 0; lfo_am = 0; noise = 1; short_noise = false;
+      eg_counter = 0; pm_phase = 0; am_phase = 0; lfo_am = 0; noise = noise_seed; short_noise = false;
       instrument = Array.make channels 0; slot = Array.init slots (fun i -> fresh_slot i null);
       patches; out = Array.make outputs 0 }
   in
@@ -731,3 +752,32 @@ let create () =
   t
 
 let register t r = t.reg.(r)
+
+(* The registers go in with their keys off, so no slot starts its damp and
+   attack; the register file and the key status then take the real keys.
+   A key held on stays silent until a write turns it off and on again. *)
+let resume ~sample ~registers:values =
+  if sample < 0 then invalid_arg "Ym2413.resume: negative sample";
+  if Array.length values <> registers then invalid_arg "Ym2413.resume: need 64 registers";
+  let t = create () in
+  let keys_off r v =
+    if r = r_rhythm then v land lnot rhythm_keys
+    else if r >= r_fnum_high && r < r_fnum_high + channels then v land lnot key_bit
+    else v
+  in
+  for r = 0 to registers - 1 do
+    if canonical r = r then write_register t r (keys_off r values.(r))
+  done;
+  t.reg.(r_rhythm) <- values.(r_rhythm) land 0xff;
+  for ch = 0 to channels - 1 do
+    t.reg.(r_fnum_high + ch) <- values.(r_fnum_high + ch) land 0xff
+  done;
+  t.key_status <- key_status_of t.reg;
+  (* Where [sample] steps from reset leave the clocks: update_ampm moves
+     each phase by one, update_slots the envelope counter by one, and the
+     noise register shifts [noise_steps_per_sample] times. *)
+  t.eg_counter <- sample land eg_counter_mask;
+  t.pm_phase <- sample mod pm_period;
+  t.am_phase <- sample mod am_period;
+  t.noise <- Lfsr.advance ~bits:noise_bits ~step:noise_step noise_seed (sample * noise_steps_per_sample);
+  t

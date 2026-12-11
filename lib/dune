@@ -19,10 +19,17 @@
  (libraries state_codec))
 
 (library
+ (name lfsr)
+ (public_name ocaml-msx.lfsr)
+ (wrapped false)
+ (modules lfsr))
+
+(library
  (name ym2413core)
  (public_name ocaml-msx.ym2413core)
  (wrapped false)
- (modules ym2413 ym2413_tables))
+ (modules ym2413 ym2413_tables)
+ (libraries lfsr))
 
 (library
  (name msx)
