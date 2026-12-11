@@ -4,13 +4,14 @@
     {!step} 호출로만 진행한다. P0 의 Z80 과 P1 의 V9938(TMS 호환)·PPI·
     RAM 매퍼를 배선한 MSX2 머신이다.
 
-    Sound is the PSG, the key click, MSX-MUSIC's YM2413 (ports 0x7C/0x7D)
-    and a slot 2 cartridge's Konami SCC as PCM, on request:
-    {!start_audio}. Versioned save states include CPU, VDP, memory, mounted
-    media, the WD2793 drive state (format v3, ocaml-msx #46), the i8255 PPI
-    control word and latches (format v4), the YM2413 registers (format v9),
-    whether MSX-MUSIC is built in and its ROM (format v10), the SCC (format
-    v11) and device state; file IO belongs to callers. *)
+    Sound is the PSG, the key click, MSX-MUSIC's YM2413 (ports 0x7C/0x7D),
+    a slot 1 FM-PAC's YM2413 and a slot 2 cartridge's Konami SCC as PCM, on
+    request: {!start_audio}. Versioned save states include CPU, VDP,
+    memory, mounted media, the WD2793 drive state (format v3, ocaml-msx
+    #46), the i8255 PPI control word and latches (format v4), the YM2413
+    registers (format v9), whether MSX-MUSIC is built in and its ROM
+    (format v10), the SCC (format v11), the PAC or FM-PAC in slot 1 (format
+    v12) and device state; file IO belongs to callers. *)
 
 type key =
   | Up
@@ -115,6 +116,31 @@ val insert_ram_cartridge : t -> unit
     Some MSX1 tape loaders look for RAM by switching primary slots only; the
     NMS8250's RAM sits in expanded slot 3-2, and this cart gives them RAM in
     a primary slot. *)
+
+(** Cartridge slot 1, empty on the NMS 8250. A PAC or an FM-PAC answers in
+    its page 1 (0x4000-0x7FFF) only; openMSX puts its "pac" and "fmpac"
+    extensions in slot 1 when slot 2 holds a cart. *)
+type slot1 = Empty_slot1 | Pac_slot1 of Pac.t | Fmpac_slot1 of Fmpac.t
+
+val insert_pac : t -> Pac.t -> unit
+(** Plug a PAC SRAM cart into slot 1, in place of what was there. The
+    machine shares [Pac.t] with the caller, who can keep the SRAM in a file
+    with {!Pac.to_file} when the run ends. *)
+
+val insert_fmpac : t -> Fmpac.t -> unit
+(** Plug an FM-PAC into slot 1. Its YM2413 joins the sound from this
+    T-state on, starting from its registers ({!Msx_audio.set_fmpac}).
+
+    MSX-MUSIC ({!create_with}) and an FM-PAC are two chips, as in openMSX:
+    0x7FF4/0x7FF5 reach the FM-PAC's alone; ports 0x7C/0x7D reach
+    MSX-MUSIC's, and the FM-PAC's too while 0x7FF6 bit 0 is set. Each
+    keeps its own latch and registers. The FM-PAC weighs 13/9 of
+    MSX-MUSIC in the mix (openMSX's volumes 13000 and 9000). *)
+
+val eject_slot1 : t -> unit
+(** Slot 1 empty again. *)
+
+val slot1 : t -> slot1
 
 val cart_mapper : t -> cart_mapper
 (** The mapper the plugged-in cart is using ([Flat] when none/plain, [Ram64]
@@ -239,9 +265,9 @@ val frame_number : t -> int
 
 (** {1 Sound}
 
-    The PSG, the key click, the YM2413 of MSX-MUSIC ({!create_with}) and
-    the Konami SCC of a cartridge in slot 2 ([Konami_scc], [Scc_cart],
-    [Scc_plus]). {!Msx_audio} gives the timing, the grids and how they are
+    The PSG, the key click, the YM2413 of MSX-MUSIC ({!create_with}), the
+    YM2413 of an FM-PAC in slot 1 ({!insert_fmpac}) and the Konami SCC of a
+    cartridge in slot 2 ([Konami_scc], [Scc_cart], [Scc_plus]). {!Msx_audio} gives the timing, the grids and how they are
     mixed.
 
     The key click is PPI port C bit 7, a 1-bit source mixed with the PSG
@@ -258,7 +284,9 @@ val frame_number : t -> int
     (PSG 21000, PPI 16000, MSX-MUSIC 9000), except the ratio between the
     PSG and the YM2413, which stays 1:1 (a PSG channel at volume 15 is
     4096, the YM2413's outputs are summed as {!Ym2413} gives them): that is
-    this emulator's own choice, not openMSX's. The SCC follows openMSX's
+    this emulator's own choice, not openMSX's. The FM-PAC's YM2413 weighs
+    13/9 of MSX-MUSIC's, openMSX's volumes 13000 (extensions/fmpac.xml) and
+    9000. The SCC follows openMSX's
     ratio to the PSG: amplification 1/128 against the PSG's 1.0 (SCC.cc,
     AY8910.cc) at the cartridge's volume against the PSG's 21000: 9000 for
     a ROM cartridge, 11500 for the empty SCC cartridge (extensions/scc.xml),

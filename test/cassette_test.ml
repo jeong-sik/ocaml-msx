@@ -212,7 +212,7 @@ let () =
        latch and 64 registers, the MSX-MUSIC flag and (empty) ROM and the
        SCC (see state_test); a restore takes it only up to the end of the
        tape. *)
-    let following_bytes = (5 * 8) + 9 + (8 * (1 + 64)) + 1 + 8 + (8 + (8 * ((5 * 32) + (5 * 3) + 3 + (5 * 3)))) in
+    let following_bytes = (5 * 8) + 9 + (8 * (1 + 64)) + 1 + 8 + (8 + (8 * ((5 * 32) + (5 * 3) + 3 + (5 * 3)))) + 8 in
     let forge position =
       let head = String.length "OCAML-MSX\000" + 1 in
       let payload =

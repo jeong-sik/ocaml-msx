@@ -9,19 +9,26 @@ let sample_max = 32767
 let sample_min = -32768
 
 (* The mix is summed in 1/[scale] of a PSG level unit so that every weight
-   is a whole number: the key click's 65024/21 asks for 21. The PSG and the
+   is a whole number: the key click's 65024/21 asks for 21, the FM-PAC's
+   13/9 of MSX-MUSIC for 9; 63 holds both. Scaling every weight by one
+   factor leaves every rounded sample as it was. The PSG and MSX-MUSIC's
    YM2413 weigh 1, as they did before the click came. *)
-let scale = 21
+let scale = 63
 let psg_weight = scale
 let music_weight = scale
+
+(* The FM-PAC's YM2413 at 13/9 of MSX-MUSIC's: openMSX 21.0 gives the
+   FM-PAC volume 13000 (share/extensions/fmpac.xml) and MSX-MUSIC 9000
+   (share/machines/C-BIOS_MSX2+.xml), both the same YM2413 core. *)
+let fmpac_weight = 91
 
 (* The key click while PPI port C bit 7 is high: 65024/21 PSG units, about
    0.756 of one PSG channel at volume 15. openMSX 21.0 gives the click a
    1-bit DAC stepping from 0x80 to 0xFF, 127/128 of the DAC's range
    (KeyClick.cc, DACSound8U.cc), at volume 16000 against the PSG's 21000
    (share/machines/C-BIOS_MSX2+.xml), and a PSG channel at volume 15 one
-   unit (AY8910.cc): 127/128 x 16000/21000 x 4096 = 65024/21. *)
-let click_high = 65024
+   unit (AY8910.cc): 127/128 x 16000/21000 x 4096 = 65024/21 = 195072/63. *)
+let click_high = 195072
 
 type t = {
   rate : int;
@@ -37,11 +44,14 @@ type t = {
   mutable psg_next : int;  (** T-state of the next PSG tick *)
   mutable click : int;  (** the key click's level now, in 1/scale units *)
   music : Ym2413.t option;  (** MSX-MUSIC's YM2413, when the machine has one *)
+  mutable fmpac : Ym2413.t option;  (** an FM-PAC cartridge's YM2413 *)
   mutable music_next : int;
-      (** T-state where its next sample starts; [max_int] without it *)
-  mutable music_level : int;  (** the YM2413 sample being held, outputs summed *)
+      (** T-state where the YM2413s' next sample starts; [max_int] without
+          either *)
+  mutable music_level : int;  (** MSX-MUSIC's sample being held, outputs summed *)
+  mutable fmpac_level : int;  (** the FM-PAC's *)
   mutable scc : Scc.t option;  (** the cartridge's SCC, read and never written *)
-  mutable scc_weight : int;  (** 1/21 PSG units per SCC level unit *)
+  mutable scc_weight : int;  (** 1/63 PSG units per SCC level unit *)
   mutable scc_next : int;  (** T-state of its next sample; [max_int] without it *)
   mutable scc_level : int;  (** the SCC sample being held, channels summed *)
   mutable scc_stale : bool;  (** the SCC was written since [scc_level] *)
@@ -83,20 +93,23 @@ let no_scc t =
   t.scc_stale <- false;
   t.scc_next <- max_int
 
-let create ?music ?scc ~rate ~now ~psg ~click () =
+(* A YM2413 about to make the sample holding T-state [at], from its
+   registers, as Ym2413.resume has it; stepped once, it holds that sample. *)
+let resume_at ~at registers =
+  let chip = Ym2413.resume ~sample:(at / opll_cycles) ~registers in
+  Ym2413.step chip;
+  chip
+
+let opll_after at = ((at / opll_cycles) + 1) * opll_cycles
+
+let create ?music ?fmpac ?scc ~rate ~now ~psg ~click () =
   if rate <= 0 || rate > clock_hz then invalid_arg "Msx_audio.create: need 0 < rate <= 3579545";
   if now < 0 then invalid_arg "Msx_audio.create: negative T-state";
   let index = index_at rate now in
   let first = boundary rate index in
-  let tick = now / Psg.tick_cycles and sample = now / opll_cycles in
-  let music =
-    Option.map
-      (fun registers ->
-        let chip = Ym2413.resume ~sample ~registers in
-        Ym2413.step chip;
-        chip)
-      music
-  in
+  let tick = now / Psg.tick_cycles in
+  let music = Option.map (resume_at ~at:now) music in
+  let fmpac = Option.map (resume_at ~at:now) fmpac in
   let t =
   { rate;
     first_index = (if first = now then index else index + 1);
@@ -111,8 +124,11 @@ let create ?music ?scc ~rate ~now ~psg ~click () =
     psg_next = (tick + 1) * Psg.tick_cycles;
     click = click_level click;
     music;
-    music_next = (match music with Some _ -> (sample + 1) * opll_cycles | None -> max_int);
+    fmpac;
+    music_next =
+      (match music, fmpac with None, None -> max_int | Some _, _ | None, Some _ -> opll_after now);
     music_level = (match music with Some chip -> fm_level chip | None -> 0);
+    fmpac_level = (match fmpac with Some chip -> fm_level chip | None -> 0);
     scc = None;
     scc_weight = 0;
     scc_next = max_int;
@@ -152,7 +168,8 @@ let finish t =
   t.sum <- 0
 
 let level t =
-  (psg_weight * Psg.level t.psg) + (music_weight * t.music_level) + t.click
+  (psg_weight * Psg.level t.psg) + (music_weight * t.music_level)
+  + (fmpac_weight * t.fmpac_level) + t.click
   + (t.scc_weight * t.scc_level)
 
 let render t ~until =
@@ -177,13 +194,19 @@ let render t ~until =
         t.scc_next <- e + Scc.sample_cycles
       | None -> ()
     end;
-    if e = t.music_next then
-      match t.music with
-      | Some chip ->
-        Ym2413.step chip;
-        t.music_level <- fm_level chip;
-        t.music_next <- e + opll_cycles
-      | None -> ()
+    if e = t.music_next then begin
+      (match t.music with
+       | Some chip ->
+         Ym2413.step chip;
+         t.music_level <- fm_level chip
+       | None -> ());
+      (match t.fmpac with
+       | Some chip ->
+         Ym2413.step chip;
+         t.fmpac_level <- fm_level chip
+       | None -> ());
+      t.music_next <- e + opll_cycles
+    end
   done
 
 let catch_up t ~at name =
@@ -214,6 +237,26 @@ let opll_write t ~at r v =
   | Some chip ->
     catch_up t ~at "Msx_audio.opll_write";
     Ym2413.write_register chip r v
+
+let fmpac_write t ~at r v =
+  match t.fmpac with
+  | None -> invalid_arg "Msx_audio.fmpac_write: no FM-PAC"
+  | Some chip ->
+    catch_up t ~at "Msx_audio.fmpac_write";
+    Ym2413.write_register chip r v
+
+let set_fmpac t ~at registers =
+  catch_up t ~at "Msx_audio.set_fmpac";
+  match registers with
+  | Some registers ->
+    let chip = resume_at ~at registers in
+    t.fmpac <- Some chip;
+    t.fmpac_level <- fm_level chip;
+    if t.music = None then t.music_next <- opll_after at
+  | None ->
+    t.fmpac <- None;
+    t.fmpac_level <- 0;
+    if t.music = None then t.music_next <- max_int
 
 (* The canonical RIFF WAVE layout: a "fmt " chunk of 16 bytes for PCM
    (format 1), then the "data" chunk. *)

@@ -183,8 +183,10 @@ let () =
      MSX-MUSIC is built in (1 byte) and its ROM (8 bytes of length, no ROM
      here), v11 the SCC+ mode register and the SCC: 5 x 32 waveform bytes,
      3 x 5 periods and volumes, enable, deformation and its timer, and 3 x 5
-     channel anchors and latched levels, 8 bytes each. *)
-  let v11_bytes = (8 + (8 * ((5 * 32) + (5 * 3) + 3 + (5 * 3)))) in
+     channel anchors and latched levels, 8 bytes each; v12 the slot 1
+     cartridge's tag (8 bytes, none here). *)
+  let v12_bytes = 8 in
+  let v11_bytes = (8 + (8 * ((5 * 32) + (5 * 3) + 3 + (5 * 3)))) + v12_bytes in
   let v10_bytes = 1 + 8 + v11_bytes in
   let v9_bytes = (8 * (1 + 64)) + v10_bytes in
   check_legacy 6 (25 + v9_bytes) (fresh ());
@@ -192,6 +194,7 @@ let () =
   check_legacy 8 v9_bytes t;
   check_legacy 9 v10_bytes t;
   check_legacy 10 v11_bytes t;
+  check_legacy 11 v12_bytes t;
   let t = fresh () in
   Msx.load_disk ~interface_rom:false t (String.init 737280 (fun i -> Char.chr (i land 255)));
   same "mounted disk bytes restored" t (restored t);
