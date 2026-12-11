@@ -4,12 +4,13 @@
     {!step} 호출로만 진행한다. P0 의 Z80 과 P1 의 V9938(TMS 호환)·PPI·
     RAM 매퍼를 배선한 MSX2 머신이다.
 
-    Sound is the PSG, the key click and MSX-MUSIC's YM2413 (ports
-    0x7C/0x7D) as PCM, on request: {!start_audio}. Versioned save states
-    include CPU, VDP, memory, mounted media, the WD2793 drive state (format
-    v3, ocaml-msx #46), the i8255 PPI control word and latches (format v4),
-    the YM2413 registers (format v9), whether MSX-MUSIC is built in and its
-    ROM (format v10) and device state; file IO belongs to callers. *)
+    Sound is the PSG, the key click, MSX-MUSIC's YM2413 (ports 0x7C/0x7D)
+    and a slot 2 cartridge's Konami SCC as PCM, on request:
+    {!start_audio}. Versioned save states include CPU, VDP, memory, mounted
+    media, the WD2793 drive state (format v3, ocaml-msx #46), the i8255 PPI
+    control word and latches (format v4), the YM2413 registers (format v9),
+    whether MSX-MUSIC is built in and its ROM (format v10), the SCC (format
+    v11) and device state; file IO belongs to callers. *)
 
 type key =
   | Up
