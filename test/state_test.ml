@@ -182,9 +182,9 @@ let () =
   (* v9 appends the YM2413 address latch and its 64 registers, v10 whether
      MSX-MUSIC is built in (1 byte) and its ROM (8 bytes of length, no ROM
      here), v11 the SCC+ mode register and the SCC: 5 x 32 waveform bytes,
-     3 x 5 periods and volumes, enable, deformation and its timer, and 2 x 5
-     channel anchors, 8 bytes each. *)
-  let v11_bytes = (8 + (8 * ((5 * 32) + (5 * 3) + 3 + (5 * 2)))) in
+     3 x 5 periods and volumes, enable, deformation and its timer, and 3 x 5
+     channel anchors and latched levels, 8 bytes each. *)
+  let v11_bytes = (8 + (8 * ((5 * 32) + (5 * 3) + 3 + (5 * 3)))) in
   let v10_bytes = 1 + 8 + v11_bytes in
   let v9_bytes = (8 * (1 + 64)) + v10_bytes in
   check_legacy 6 (25 + v9_bytes) (fresh ());

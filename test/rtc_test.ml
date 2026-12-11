@@ -208,7 +208,7 @@ let () =
   (* v7-v9 appended 25 bytes, then the YM2413 latch and 64 registers; v10
      the MSX-MUSIC flag (1 byte) and its ROM (8 bytes of length, no ROM);
      v11 the SCC+ mode register and the SCC (see state_test). *)
-  let after_v6 = 25 + (8 * (1 + 64)) + 1 + 8 + (8 + (8 * ((5 * 32) + (5 * 3) + 3 + (5 * 2)))) in
+  let after_v6 = 25 + (8 * (1 + 64)) + 1 + 8 + (8 + (8 * ((5 * 32) + (5 * 3) + 3 + (5 * 3)))) in
   let payload = String.sub state header_size (String.length state - header_size - after_v6) in
   let v6 = "OCAML-MSX\000\006" ^ Digest.string payload ^ payload in
   List.iter

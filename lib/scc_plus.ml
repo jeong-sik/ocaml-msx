@@ -14,9 +14,12 @@
      windows RAM; otherwise bit 0 does window 0, bit 1 window 1, and bits 2
      and 5 together window 2. Window 3 holds the mode register and is never
      RAM by itself.
-   - The SCC registers show at 0x9800-0x9FFF in Compatible mode while mapper
-     register 2 has its low six bits set, and at 0xB800-0xBFFF in Plus mode
-     while mapper register 3 has bit 7 set. *)
+   - Windows count from 0 at 0x4000; window w's mapper register sits at
+     0x5000 + 0x2000 w. The SCC registers show at 0x9800-0x9FFF in
+     Compatible mode while window 2's register (0x9000, the third bank's,
+     as msx.mli counts Konami banks from 1) has its low six bits set, and
+     at 0xB800-0xBFFF in Plus mode while window 3's (0xB000) has bit 7
+     set. *)
 
 type kind = Snatcher | Sd_snatcher | Expanded
 

@@ -1253,10 +1253,11 @@ let load_cartridge ?mapper t rom =
   if mapper = Some Ram64 then
     invalid_arg "Msx.load_cartridge: a RAM cartridge has no ROM; use insert_ram_cartridge";
   (match mapper with
-   | Some Scc_cart when rom <> "" -> invalid_arg "Msx.load_cartridge: the SCC cartridge has no ROM"
-   | Some (Scc_plus kind) when String.length rom > Scc_plus.ram_size kind ->
-     invalid_arg "Msx.load_cartridge: more bytes than the SCC+ cartridge's RAM"
-   | _ -> ());
+   | Some Scc_cart -> if rom <> "" then invalid_arg "Msx.load_cartridge: the SCC cartridge has no ROM"
+   | Some (Scc_plus kind) ->
+     if String.length rom > Scc_plus.ram_size kind then
+       invalid_arg "Msx.load_cartridge: more bytes than the SCC+ cartridge's RAM"
+   | Some (Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Neo8 | Neo16 | Ram64) | None -> ());
   (match mapper with
    | Some (Scc_plus kind) ->
      (* No ROM: RAM that powers up as 0xFF (openMSX), the given bytes in front. *)
@@ -1608,7 +1609,14 @@ let boot_disk t =
     (* 워밍업 동안 슬롯 뷰에 없던 인터페이스 ROM 을 재생 시점에 장착한다.
        3-2 뷰의 문턱(>= 0x4000)과 같은 조건으로, 이미 올라온 ROM(interface_rom
        경로, 실ROM 하이브리드)은 그대로 둔다. *)
-    if Bytes.length t.cart < 0x4000 then begin
+    let holds_rom =
+      match t.cart_mapper with
+      | Scc_cart | Scc_plus _ -> false
+      | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Neo8 | Neo16 | Ram64 ->
+        Bytes.length t.cart >= 0x4000
+    in
+    (* A sound cart's buffer is RAM or empty, never a ROM to keep. *)
+    if not holds_rom then begin
       set_cart t (Bytes.of_string (disk_rom_bytes ()));
       t.cart_mapper <- Flat;
       t.cart_banks.(0) <- 0;
@@ -2720,10 +2728,11 @@ let restore_with_reader reader state =
         (Printf.sprintf "cartridge mapper %d is not in format %d" code (State_codec.version r));
     t.cart_mapper <- mapper_of_code code;
     (match t.cart_mapper with
-     | Scc_plus kind when Bytes.length t.cart <> Scc_plus.ram_size kind ->
-       State_codec.fail "invalid SCC+ cartridge RAM size"
-     | Scc_cart when Bytes.length t.cart <> 0 -> State_codec.fail "the SCC cartridge has no ROM"
-     | _ -> ());
+     | Scc_plus kind ->
+       if Bytes.length t.cart <> Scc_plus.ram_size kind then
+         State_codec.fail "invalid SCC+ cartridge RAM size"
+     | Scc_cart -> if Bytes.length t.cart <> 0 then State_codec.fail "the SCC cartridge has no ROM"
+     | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Neo8 | Neo16 | Ram64 -> ());
     if t.cart_mapper = Ram64 && Bytes.length t.cart <> ram_cart_bytes then
       State_codec.fail "invalid RAM cartridge size";
     for i = 0 to 3 do t.cart_banks.(i) <- State_codec.get_int r ~min:0 ~max:neo_bank_max done;

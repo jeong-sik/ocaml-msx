@@ -247,6 +247,70 @@ let chip_modes () =
   wr t 0x65 0x5a;
   check "power-up puts an SCC-I back in Compatible mode" (Scc.read t ~at:0 0xa5 = 0x5a)
 
+(* A stopped channel (period 8 or less) holds the level latched at its
+   period write, as openMSX's out[] does; SCC sample players rely on it. *)
+let chip_latch () =
+  let t = chip () in
+  fill t 0 0x7f;
+  volume t 0 15;
+  enable t 0x01;
+  period t ~at:100 0 8;
+  check "a stopped channel holds the level of its period write"
+    (Scc.output t 100 = 119 && Scc.output t 100_000 = 119);
+  fill t 0 0x80;
+  check "a waveform write does not reach a stopped channel" (Scc.output t 1000 = 119);
+  volume t 0 8;
+  check "nor a volume write" (Scc.output t 1000 = 119);
+  period t ~at:2000 0 8;
+  check "the next period write latches the new level: (-128 * 8) asr 4" (Scc.output t 1000 = -64);
+  enable t 0x00;
+  enable t 0x01;
+  check "disabled, a stopped channel drops to 0" (Scc.output t 1000 = 0);
+  period t ~at:3000 0 8;
+  check "until its next period write" (Scc.output t 1000 = -64);
+  enable t 0x00;
+  period t ~at:4000 0 8;
+  enable t 0x01;
+  check "a period write while disabled latches 0" (Scc.output t 1000 = 0);
+  (* deformation bit 5 restarts at byte 0 and latches it *)
+  let t = chip () in
+  ramp t 0;
+  volume t 0 15;
+  enable t 0x01;
+  period t 0 31;
+  wr t 0xe0 0x20;
+  (* one write: at sample 101 the channel was on byte 4, 16 * 15 asr 4 = 15 *)
+  wr t ~at:3200 0x80 8;
+  check "a stopped channel with deformation bit 5 latches byte 0" (Scc.output t 5000 = 0);
+  (* the deformation timer *)
+  let t = chip () in
+  ramp t 0;
+  period t 0 99;
+  wr t ~at:0 0xe0 0x60;
+  period t ~at:5000 0 99;
+  check "a period write with deformation bit 5 restarts the rotation timer"
+    (Scc.read t ~at:5300 0x00 = 3 * 4);
+  (* Real deformation 0x80 turns waveforms 4 and 5 at their own periods;
+     0x40 turns waveform 4 at channel 5's *)
+  let turned deform =
+    let t = chip () in
+    ramp t 3;
+    period t 3 99;
+    period t 4 49;
+    wr t ~at:0 0xe0 deform;
+    Scc.read t ~at:300 0x60
+  in
+  check "Real: deformation 0x80 turns waveform 4 at its own period" (turned 0x80 = 3 * 4);
+  check "Real: 0x40 turns it at channel 5's" (turned 0x40 = 6 * 4);
+  let t = chip () in
+  ignore (Scc.read t ~at:0 0xff);
+  wr t 0x00 0x12;
+  check "Real: a read at 0xFF writes the deformation register too" (Scc.read t ~at:0 0x00 = 0xff);
+  let t = chip ~mode:Compatible () in
+  ignore (Scc.read t ~at:0 0xdf);
+  wr t 0x00 0x12;
+  check "Compatible: so does a read at 0xDF" (Scc.read t ~at:0 0x00 = 0xff)
+
 let chip_state () =
   let t = playing (fun t -> ramp t 0; period t 0 77) in
   wave t 1 (List.init 32 (fun i -> 0x70 - (i * 3)));
@@ -396,6 +460,10 @@ let cart_scc_plus () =
   mw t 0x9000 0x3f;
   mw t 0x9860 0x5a;
   check "a Konami SCC cart after it has the Real chip: 0xA0 reads 0xFF" (rd t 0x98a0 = 0xff);
+  mw t 0x9800 0x12;
+  Msx.load_cartridge ~mapper:Msx.Konami_scc t (String.make 0x20000 '\xff');
+  mw t 0x9000 0x3f;
+  check "a new SCC cart starts at power-up" (rd t 0x9800 = 0xff);
   let t = plus_cart Snatcher in
   check "RAM powers up 0xFF" (rd t 0x4000 = 0xff && rd t 0xbffd = 0xff);
   mw t 0x4000 0x12;
@@ -447,6 +515,33 @@ let cart_scc_plus () =
   check "Plus mode: register 3 bit 7 opens the SCC at 0xB800" (rd t 0xb800 = 0x31);
   mw t 0xb000 0x00;
   check "and without it 0xB800 is RAM-side" (rd t 0xb800 = 0xff);
+  let t = plus_cart Snatcher in
+  mw t 0x9000 0xbf;
+  mw t 0x9800 0x21;
+  check "Compatible: register 2's bits 6-7 do not close the SCC" (rd t 0x9800 = 0x21);
+  (* RAM comes before the SCC: in RAM mode a write in the open SCC window
+     lands in RAM while reads still see the SCC (openMSX writeMem) *)
+  let t = plus_cart Expanded in
+  mw t 0x9000 0x3f;
+  mw t 0x9800 0x11;
+  mw t mode_reg 0x10;
+  mw t 0x9800 0x22;
+  check "RAM mode: a write in the SCC window leaves the SCC" (rd t 0x9800 = 0x11);
+  mw t mode_reg 0x00;
+  mw t 0x9000 0x0f;
+  check "and lands in RAM" (rd t 0x9800 = 0x22);
+  (* a sound cart's buffer holds no ROM: boot_disk mounts the disk
+     interface ROM over it, as its doc says *)
+  let booted mapper =
+    let t = machine () in
+    Msx.load_cartridge ~mapper t "";
+    Msx.load_disk ~interface_rom:false t (String.make 737280 '\000');
+    match Msx.boot_disk t with
+    | Error e -> failwith e
+    | Ok () -> Msx.cart_mapper t
+  in
+  check "boot_disk replaces an SCC+ cart" (booted (Msx.Scc_plus Snatcher) = Msx.Flat);
+  check "and an empty SCC cart" (booted Msx.Scc_cart = Msx.Flat);
   check "too many bytes for the RAM are refused"
     (match Msx.load_cartridge ~mapper:(Msx.Scc_plus Snatcher) t (String.make 0x10001 'x') with
      | exception Invalid_argument _ -> true
@@ -527,10 +622,12 @@ let machine_sound () =
   let s = int16s (take t) in
   check "unplugged, silence" (Array.for_all (( = ) 0) (Array.sub s 1 (Array.length s - 1)))
 
-let machine_rules () =
+let machine_rules ?(mapper = Msx.Konami_scc) () =
+  let name = Rom_db.mapper_name mapper in
+  let check what = check (name ^ ": " ^ what) in
   let frames = 30 in
   let run every =
-    let t = program_machine busy in
+    let t = program_machine ~mapper busy in
     Msx.start_audio t ~rate;
     let out = Buffer.create 4096 in
     for f = 1 to frames do
@@ -542,11 +639,11 @@ let machine_rules () =
   let once, a = run frames in
   check "the busy program sounds" (Array.exists (fun v -> abs v > 500) (int16s once));
   check "taking every frame gives the same samples" (Bytes.equal once (fst (run 1)));
-  let off = program_machine busy in
+  let off = program_machine ~mapper busy in
   Msx.step off ~frames;
   check "sound on: the snapshot bytes are those with sound off" (Msx.serialize a = Msx.serialize off);
   (* sound started 10 frames late gives the early machine's last samples *)
-  let b = program_machine busy in
+  let b = program_machine ~mapper busy in
   Msx.step b ~frames:10;
   Msx.start_audio b ~rate;
   Msx.step b ~frames:(frames - 10);
@@ -555,7 +652,7 @@ let machine_rules () =
   check "a machine started late gives the early one's last samples"
     (n > 0 && n < m && Bytes.equal late (Bytes.sub once (m - n) n));
   (* a restored machine with sound started plays what the original plays *)
-  let t = program_machine busy in
+  let t = program_machine ~mapper busy in
   Msx.step t ~frames:10;
   (match Msx.restore ~state:(Msx.serialize t) with
    | Error e -> check ("restore: " ^ e) false
@@ -565,13 +662,17 @@ let machine_rules () =
      Msx.step t ~frames:10;
      Msx.step r ~frames:10;
      check "a restored SCC plays the same samples" (Bytes.equal (take t) (take r)));
-  let t = program_machine jr_self in
+  let t = program_machine ~mapper jr_self in
+  (* the deformation register: 0xE0 in Real mode, 0xC0 in Compatible *)
+  let deform = match mapper with Msx.Scc_plus _ -> 0x98c0 | _ -> 0x98e0 in
   let words n =
     let before = Gc.minor_words () in
     for i = 1 to n do
       mw t 0x9880 i;
       mw t 0x988a i;
-      mw t (0x9800 + (i land 31)) i
+      mw t (0x9800 + (i land 31)) i;
+      mw t deform (i land 0xc0);
+      mw t mode_reg 0
     done;
     Gc.minor_words () -. before
   in
@@ -585,7 +686,7 @@ let reenvelope version payload =
   "OCAML-MSX\000" ^ String.make 1 (Char.chr version) ^ Digest.string payload ^ payload
 
 (* What format 11 appends: the SCC+ mode register and the SCC. *)
-let v11_bytes = 8 + (8 * ((5 * 32) + (5 * 3) + 3 + (5 * 2)))
+let v11_bytes = 8 + (8 * ((5 * 32) + (5 * 3) + 3 + (5 * 3)))
 
 let as_format_10 state =
   reenvelope 10 (String.sub state header (String.length state - header - v11_bytes))
@@ -622,8 +723,44 @@ let saves () =
   let mode_at = String.length plain - header - v11_bytes in
   check "an SCC+ mode register without an SCC+ cart is refused"
     (Result.is_error (forge plain (fun p -> Bytes.set_int64_be p mode_at 0x20L)));
+  (* the SCC block ends with 5 anchor bytes and 5 latched levels; channel
+     1 is enabled, the others are not *)
+  let level_at p ch = Bytes.length p - (8 * (5 - ch)) in
+  check "the forging gives a state the build takes"
+    (Result.is_ok (forge plain (fun p -> Bytes.set_int64_be p (level_at p 0) 100L)));
   check "an SCC anchor byte out of range is refused"
-    (Result.is_error (forge plain (fun p -> Bytes.set_int64_be p (Bytes.length p - 8) 32L)))
+    (Result.is_error (forge plain (fun p -> Bytes.set_int64_be p (level_at p 0 - 8) 32L)));
+  check "a latched level out of range is refused"
+    (Result.is_error (forge plain (fun p -> Bytes.set_int64_be p (level_at p 0) 120L)));
+  check "a disabled channel's latched level must be 0"
+    (Result.is_error (forge plain (fun p -> Bytes.set_int64_be p (level_at p 1) 1L)));
+  (* the cartridge mapper code: Snatcher's and SD Snatcher's states differ
+     only there *)
+  let snatcher = Msx.serialize (plus_cart Snatcher) in
+  let code_at =
+    let a = Msx.serialize (plus_cart Sd_snatcher) in
+    let i = ref header in
+    while a.[!i] = snatcher.[!i] do incr i done;
+    !i - 7 - header
+  in
+  let recode code = forge snatcher (fun p -> Bytes.set_int64_be p code_at code) in
+  check "the mapper code is where the forging writes" (Result.is_ok (recode 11L));
+  check "an SCC+ RAM of another kind's size is refused" (Result.is_error (recode 12L));
+  check "an empty SCC cart with bytes is refused" (Result.is_error (recode 9L));
+  (* a stopped channel's latched level survives a restore *)
+  let t = program_machine jr_self in
+  for i = 0 to 31 do mw t (0x9800 + i) 0x7f done;
+  mw t 0x9880 8;
+  mw t 0x988a 15;
+  for i = 0 to 31 do mw t (0x9800 + i) 0x80 done;
+  let r = restored (Msx.serialize t) in
+  Msx.start_audio t ~rate;
+  Msx.start_audio r ~rate;
+  Msx.step t ~frames:1;
+  Msx.step r ~frames:1;
+  let a = take t and b = take r in
+  check "a restored stopped channel holds its latched level"
+    ((int16s a).(100) = 1632 && Bytes.equal a b)
 
 let () =
   chip_real ();
@@ -637,6 +774,8 @@ let () =
   cart_scc_plus ();
   machine_sound ();
   machine_rules ();
+  machine_rules ~mapper:(Msx.Scc_plus Snatcher) ();
+  chip_latch ();
   saves ();
   if !failures > 0 then exit 1;
   print_endline "scc_test: all pass"

@@ -16,6 +16,11 @@
      A period of 8 or less stops it. A write shows from its T-state on; a
      period write restarts the count at the first sample after it.
    - Level: a byte plays as (sample * volume) asr 4.
+   - A stopped channel (period 8 or less) holds the level it latched at
+     its last period write, as openMSX's out[] does: later waveform and
+     volume writes do not reach it, which is how SCC sample players hold a
+     level while they rewrite the waveform. Disabling it drops the level
+     to 0 until the next period write.
    - Deformation: bit 0 keeps period bits 8-11 only, bit 1 bits 0-7 only,
      taken when a period is written; bit 5 restarts the waveform on a period
      write; bits 6-7 make waveforms read-only and rotate what the CPU reads
@@ -51,6 +56,7 @@ type t = {
   mutable deform_at : int;  (** T-state the deformation timer last restarted *)
   anchor : int array;  (** the sample at which the channel's count was last 0 *)
   anchor_pos : int array;  (** the channel's waveform byte at [anchor] *)
+  latched : int array;  (** the level a stopped channel holds *)
 }
 
 let signed_byte v = if v land 0x80 <> 0 then (v land 0xff) - 0x100 else v land 0xff
@@ -74,7 +80,8 @@ let mode t = t.mode
 let output t k =
   let sum = ref 0 in
   for ch = 0 to channels - 1 do
-    if enabled t ch then sum := !sum + level t ch (position t ch k)
+    if enabled t ch then
+      sum := !sum + (if increment t ch = 0 then t.latched.(ch) else level t ch (position t ch k))
   done;
   !sum
 
@@ -95,7 +102,11 @@ let set_period t ~at ch per =
     t.anchor_pos.(ch) <- 0;
     t.deform_at <- at
   end
-  else t.anchor_pos.(ch) <- pos
+  else t.anchor_pos.(ch) <- pos;
+  (* openMSX latches the byte it restarts at; a disabled channel's latch is
+     cleared by the next sample it spends disabled, which this model takes
+     as at once. *)
+  t.latched.(ch) <- (if enabled t ch then level t ch t.anchor_pos.(ch) else 0)
 
 (* The 16-byte block at 0x80 (and 0x90). *)
 let set_freq_vol t ~at a v =
@@ -106,27 +117,34 @@ let set_freq_vol t ~at a v =
     set_period t ~at ch per
   end
   else if a < 0x0f then t.volume.(a - 0x0a) <- v land 0x0f
-  else t.enable <- v
+  else begin
+    for ch = 0 to channels - 1 do
+      if v land (1 lsl ch) = 0 then t.latched.(ch) <- 0
+    done;
+    t.enable <- v
+  end
+
+(* A top-level function, not a closure over [t]: deformation writes come
+   with sound off too, and must not allocate. *)
+let set_channels t lo hi ~rotate ~read_only =
+  for ch = lo to hi do
+    t.rotate.(ch) <- rotate;
+    t.read_only.(ch) <- read_only
+  done
 
 (* SCC::setDeformRegHelper: the SCC-I ignores bit 7. *)
 let set_deform_mode t v =
   t.deform <- v;
   let v = match t.mode with Real -> v | Compatible | Plus -> v land 0x7f in
-  let set lo hi ~rotate ~read_only =
-    for ch = lo to hi do
-      t.rotate.(ch) <- rotate;
-      t.read_only.(ch) <- read_only
-    done
-  in
   match v land 0xc0 with
-  | 0x00 -> set 0 4 ~rotate:false ~read_only:false
-  | 0x40 -> set 0 4 ~rotate:true ~read_only:true
+  | 0x00 -> set_channels t 0 4 ~rotate:false ~read_only:false
+  | 0x40 -> set_channels t 0 4 ~rotate:true ~read_only:true
   | 0x80 ->
-    set 0 2 ~rotate:false ~read_only:false;
-    set 3 4 ~rotate:true ~read_only:true
+    set_channels t 0 2 ~rotate:false ~read_only:false;
+    set_channels t 3 4 ~rotate:true ~read_only:true
   | _ ->
-    set 0 2 ~rotate:true ~read_only:true;
-    set 3 4 ~rotate:false ~read_only:true
+    set_channels t 0 2 ~rotate:true ~read_only:true;
+    set_channels t 3 4 ~rotate:false ~read_only:true
 
 let set_deform t ~at v =
   if v <> t.deform then begin
@@ -199,6 +217,7 @@ let power_up t =
   Array.fill t.period 0 channels 0;
   Array.fill t.anchor 0 channels 0;
   Array.fill t.anchor_pos 0 channels 0;
+  Array.fill t.latched 0 channels 0;
   t.deform_at <- 0
 
 let create ~mode =
@@ -214,7 +233,8 @@ let create ~mode =
       read_only = Array.make channels false;
       deform_at = 0;
       anchor = Array.make channels 0;
-      anchor_pos = Array.make channels 0 }
+      anchor_pos = Array.make channels 0;
+      latched = Array.make channels 0 }
   in
   power_up t;
   t
@@ -228,7 +248,8 @@ let write_state w t =
   State_codec.put_int w t.deform;
   State_codec.put_int w t.deform_at;
   State_codec.put_int_array w t.anchor;
-  State_codec.put_int_array w t.anchor_pos
+  State_codec.put_int_array w t.anchor_pos;
+  State_codec.put_int_array w t.latched
 
 (* The period in use is saved as well as the written one: a later change of
    deformation bits 0-1 does not recompute it (SCC::setDeformReg). The mode
@@ -242,4 +263,8 @@ let read_state r t =
   set_deform_mode t (State_codec.get_int r ~min:0 ~max:0xff);
   t.deform_at <- State_codec.get_int r ~min:0 ~max:max_int;
   State_codec.fill_int_array r ~min:0 ~max:max_int t.anchor;
-  State_codec.fill_int_array r ~min:0 ~max:(wave_len - 1) t.anchor_pos
+  State_codec.fill_int_array r ~min:0 ~max:(wave_len - 1) t.anchor_pos;
+  State_codec.fill_int_array r ~min:(adjust (-128) 15) ~max:(adjust 127 15) t.latched;
+  for ch = 0 to channels - 1 do
+    if t.latched.(ch) <> 0 && not (enabled t ch) then State_codec.fail "invalid SCC level for a disabled channel"
+  done

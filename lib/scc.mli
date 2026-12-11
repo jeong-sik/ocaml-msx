@@ -58,17 +58,25 @@ val output : t -> int -> int
     channels' bytes at {!position} summed, each [(byte * volume) asr 4]
     (-120..119 a channel).
 
-    openMSX latches a channel's output when it steps to a byte: a volume
-    or waveform change, or an enable, shows from its next step there. Here
-    it shows from the write. The difference lasts at most one byte, period
-    + 1 T-states. In exchange the output is a function of the registers and
-    [k], which a sound observer started late can compute. *)
+    A stopped channel (period 8 or less) plays the level it latched at its
+    last period write, as openMSX's does; waveform and volume writes do not
+    reach it, and disabling it drops it to 0 until the next period write.
+
+    openMSX latches a running channel's output when it steps to a byte: a
+    volume or waveform change, or an enable, shows from its next step
+    there. Here it shows from the write. The difference lasts at most one
+    byte, period + 1 T-states. openMSX clears a disabled channel's latch
+    at the next sample it renders; here a period write while disabled
+    latches 0 at once, which differs only when the enable follows within
+    the same 32 T-state sample. In exchange the output is a function of
+    the registers and [k], which a sound observer started late can
+    compute. *)
 
 (** {1 Save state} *)
 
 val write_state : State_codec.writer -> t -> unit
 (** Waveforms, written and cut periods, volumes, enable mask, deformation,
-    the deformation timer and each channel's anchor. Not the mode: the
-    cartridge sets it. *)
+    the deformation timer, each channel's anchor and latched level. Not
+    the mode: the cartridge sets it. *)
 
 val read_state : State_codec.reader -> t -> unit
