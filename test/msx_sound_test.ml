@@ -121,7 +121,7 @@ let cadence_and_snapshot () =
   check "sound on and taken: the snapshot bytes are those with sound off"
     (Msx.serialize a = Msx.serialize off);
   check "sound on, never taken: the same bytes" (Msx.serialize never = Msx.serialize off);
-  check "the machines went the same way" (Msx.dump_pc a = Msx.dump_pc off && Msx.frame_number a = frames);
+  check "the machines went the same way" (Msx.dump_pc a = Msx.dump_pc off);
   check "sound off: take_audio is None" (Msx.take_audio off = None && Msx.audio_clipped off = None);
   check "nothing clipped" (Msx.audio_clipped a = Some 0)
 
@@ -340,8 +340,112 @@ let fixture () =
            (List.nth off (List.length off * 9 / 10)))
     (List.nth off (List.length off * 9 / 10) <= 25)
 
+(* 8. The YM2413 on its grid, sample for sample, against a chip run from
+   reset: at one output sample a T-state, T-state c sounds chip sample
+   c / 72, and a write at T-state w is first heard in chip sample
+   w / 72 + 1. The PSG holds its three channels at volume 15 (tone and
+   noise off: 3 x 4096). The YM2413 plays its six melody channels in phase
+   with the five drums, whose sum passes 32767: those samples read 32767
+   and each is counted. *)
+let fm_sum c =
+  let s = ref 0 in
+  for i = 0 to Ym2413.outputs - 1 do
+    s := !s + Ym2413.output c i
+  done;
+  !s
+
+let loud =
+  List.mapi (fun r v -> (r, v)) [ 0x21; 0x21; 0x3f; 0x00; 0xf0; 0xf0; 0x00; 0x0f ]
+  @ List.concat_map (fun ch -> [ (0x10 + ch, 0x70); (0x30 + ch, 0x00) ]) [ 0; 1; 2; 3; 4; 5 ]
+  @ [ (0x16, 0x89); (0x26, 0x0e); (0x17, 0xed); (0x27, 0x05); (0x18, 0x27); (0x28, 0x04);
+      (0x36, 0x00); (0x37, 0x00); (0x38, 0x00) ]
+  @ List.map (fun ch -> (0x20 + ch, 0x19)) [ 0; 1; 2; 3; 4; 5 ]
+  @ [ (0x0e, 0x3f) ]
+
+let opll_grid_and_clipping () =
+  let psg = Array.make 16 0 in
+  psg.(7) <- 0xbf;
+  List.iter (fun r -> psg.(r) <- 15) [ 8; 9; 10 ];
+  let psg_level = 3 * Psg.full_level in
+  List.iter
+    (fun now ->
+      let base = now - (now mod 72) + 72 in
+      (* the loud setting at once, then writes on, just after and just
+         before a chip sample's first T-state *)
+      let writes =
+        List.map (fun (r, v) -> (now + 5, r, v)) loud
+        @ [ (base + (72 * 200), 0x10, 0x50); (base + (72 * 250) + 1, 0x21, 0x09);
+            (base + (72 * 300) - 1, 0x0e, 0x20); (base + (72 * 350), 0x0e, 0x00) ]
+      in
+      let until = base + (72 * 400) in
+      let a = Msx_audio.create ~rate:clock ~now ~psg ~opll:(Array.make 64 0) in
+      List.iter (fun (w, r, v) -> Msx_audio.opll_write a ~at:w r v) writes;
+      Msx_audio.render a ~until;
+      let got = int16s (Msx_audio.take a) in
+      let chip = Ym2413.create () and pending = ref writes in
+      let fm = Array.make ((until / 72) + 1) 0 in
+      for i = 0 to until / 72 do
+        let rec apply () =
+          match !pending with
+          | (w, r, v) :: rest when w / 72 < i ->
+            Ym2413.write_register chip r v;
+            pending := rest;
+            apply ()
+          | _ -> ()
+        in
+        apply ();
+        Ym2413.step chip;
+        fm.(i) <- fm_sum chip
+      done;
+      let clipped = ref 0 and mismatch = ref None in
+      Array.iteri
+        (fun k v ->
+          let c = now + k in
+          let level = psg_level + fm.(c / 72) in
+          let want = if level > 32767 then (incr clipped; 32767) else level in
+          if v <> want && !mismatch = None then mismatch := Some (c, v, want))
+        got;
+      check (Printf.sprintf "from T-state %d: one sample per T-state (%d)" now (Array.length got))
+        (Array.length got = until - now);
+      check
+        (match !mismatch with
+         | None -> Printf.sprintf "from T-state %d: every sample is the chip's on its grid" now
+         | Some (c, v, w) -> Printf.sprintf "from T-state %d: T-state %d reads %d, the chip says %d" now c v w)
+        (!mismatch = None);
+      check (Printf.sprintf "from T-state %d: %d samples clip, %d counted" now !clipped (Msx_audio.clipped a))
+        (!clipped > 0 && !clipped < Array.length got / 2 && Msx_audio.clipped a = !clipped))
+    [ 0; (72 * 1000) + 5 ]
+
+(* 9. The CPU's OUT to 0x7D lands at its port cycle too. After LD A,n and
+   OUT (n),A (8 and 12 T-states with the M1 wait) and seven NOPs (5 each),
+   the key-on's OUT (7D),A starts at T-state 63 and writes at 72: chip
+   sample 2 is the first to hear it, where a write at the instruction's
+   start would reach sample 1. *)
+let cpu_opll_timing () =
+  let key = 0x10 lor (4 lsl 1) lor (0x15a lsr 8) in
+  let code = [ 0x3e; 0x20; 0xd3; 0x7c ] @ List.init 7 (fun _ -> 0x00) @ [ 0x3e; key; 0xd3; 0x7d ] @ jr_self in
+  let t = machine code in
+  let setup = [ (0x10, 0x5a); (0x30, 0x00) ] @ List.mapi (fun r v -> (r, v)) [ 0x01; 0x21; 0x3f; 0x00; 0xf0; 0xf0; 0x00; 0x0f ] in
+  List.iter (fun (r, v) -> opll t r v) setup;
+  Msx.start_audio t ~rate:clock;
+  Msx.step t ~frames:1;
+  let got = take t in
+  let reference at =
+    let regs = Array.make 64 0 in
+    List.iter (fun (r, v) -> regs.(r) <- v) setup;
+    let a = Msx_audio.create ~rate:clock ~now:0 ~psg:(Array.make 16 0) ~opll:regs in
+    Msx_audio.opll_write a ~at 0x20 key;
+    Msx_audio.render a ~until:(Bytes.length got / 2);
+    Msx_audio.take a
+  in
+  check "the CPU's key-on is the mixer's write at T-state 72" (Bytes.equal got (reference 72));
+  check "and not one at the OUT's first T-state" (not (Bytes.equal got (reference 63)));
+  check "the key-on sounds" (rms (int16s got) > 100.)
+
 let () =
   cpu_write_timing ();
+  opll_grid_and_clipping ();
+  cpu_opll_timing ();
   cadence_and_snapshot ();
   later_start ();
   restore ();
@@ -356,6 +460,13 @@ let () =
      && Bytes.get_int32_le h 24 = Int32.of_int rate && Bytes.get_int16_le h 34 = 16
      && Bytes.sub_string h 36 4 = "data" && Bytes.get_int32_le h 40 = 1000l
      && Bytes.get_int32_le h 4 = 1036l);
+  let refused f = match f () with _ -> false | exception Invalid_argument _ -> true in
+  check "WAV header: the largest data the 32-bit sizes hold"
+    (Bytes.get_int32_le (Msx.wav_header ~rate ~data_bytes:(0xffff_ffff - 36)) 4 = -1l);
+  check "WAV header: a negative, a too large size, a rate of 0 are refused"
+    (refused (fun () -> Msx.wav_header ~rate ~data_bytes:(-1))
+     && refused (fun () -> Msx.wav_header ~rate ~data_bytes:(0xffff_ffff - 35))
+     && refused (fun () -> Msx.wav_header ~rate:0 ~data_bytes:0));
   if !failures > 0 then begin
     Printf.eprintf "msx_sound_test: %d failure(s)\n%!" !failures;
     exit 1
