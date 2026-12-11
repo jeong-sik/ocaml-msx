@@ -35,5 +35,5 @@
  (name msx)
  (public_name ocaml-msx.msx)
  (wrapped false)
- (modules msx cassette rtc disk_fat12 sha1 rom_db psg msx_audio)
+ (modules msx cassette rtc disk_fat12 sha1 rom_db psg msx_audio scc scc_plus)
  (libraries z80core vdpcore state_codec ym2413core lfsr))

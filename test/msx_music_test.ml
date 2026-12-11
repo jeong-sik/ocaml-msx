@@ -128,6 +128,14 @@ let header = String.length "OCAML-MSX\000" + 1 + 16
 let reenvelope version payload =
   "OCAML-MSX\000" ^ String.make 1 (Char.chr version) ^ Digest.string payload ^ payload
 
+(* What later formats append after the v10 fields: format 11's SCC+ mode
+   register and SCC (see state_test). A format 10 state ends before them. *)
+let after_v10 = 8 + (8 * ((5 * 32) + (5 * 3) + 3 + (5 * 2)))
+
+let as_format_10 state =
+  let p = String.sub state header (String.length state - header - after_v10) in
+  reenvelope 10 p
+
 let saves () =
   let restored state = match Msx.restore ~state with Ok t -> t | Error e -> failwith e in
   let rom = music_rom () in
@@ -135,8 +143,8 @@ let saves () =
   String.iteri (fun i c -> Msx.mem_write t (0x100 + i) (Char.code c)) signature;
   let state = Msx.serialize t in
   let r = restored state in
-  check "a format 10 state keeps MSX-MUSIC and its ROM"
-    (Msx.msx_music r && Msx.serialize r = state);
+  check "a state keeps MSX-MUSIC and its ROM" (Msx.msx_music r && Msx.serialize r = state);
+  check "a format 10 state too" (Msx.serialize (restored (as_format_10 state)) = state);
   Msx.step r ~frames:1;
   check "and the restored machine finds it" (Msx.mem_read r 0x8000 = slot_3_1);
   let off = ram_machine ~msx_music:false [] in
@@ -145,24 +153,25 @@ let saves () =
     (not (Msx.msx_music (restored state)) && Msx.serialize (restored state) = state);
   (* v9 is the v10 payload without its last 1 + 8 bytes (no ROM) *)
   let plain = ram_machine [] in
-  let v10 = Msx.serialize plain in
-  let payload = String.sub v10 header (String.length v10 - header) in
+  let current = Msx.serialize plain in
+  let payload = String.sub current header (String.length current - header - after_v10) in
   let v9 = reenvelope 9 (String.sub payload 0 (String.length payload - 9)) in
   let r9 = restored v9 in
   check "a format 9 state restores with MSX-MUSIC and no ROM"
-    (Msx.msx_music r9 && Msx.serialize r9 = v10);
+    (Msx.msx_music r9 && Msx.serialize r9 = current);
+  let v10_payload = String.sub state header (String.length state - header - after_v10) in
   let forge f =
-    let p = Bytes.of_string (String.sub state header (String.length state - header)) in
+    let p = Bytes.of_string v10_payload in
     f p;
     Msx.restore ~state:(reenvelope 10 (Bytes.to_string p))
   in
-  let ym_at = String.length state - header - 9 - (8 * 64) in
+  let ym_at = String.length v10_payload - 9 - (8 * 64) in
   check "a state that wrote the YM2413 without MSX-MUSIC is refused"
     (Result.is_error (forge (fun p -> Bytes.set_int64_be p ym_at 1L)));
   check "so is one that set its address latch"
     (Result.is_error (forge (fun p -> Bytes.set_int64_be p (ym_at - 8) 1L)));
   let with_rom ~msx_music size =
-    let p = String.sub state header (String.length state - header - 9) in
+    let p = String.sub v10_payload 0 (String.length v10_payload - 9) in
     let flag = if msx_music then "\001" else "\000" in
     let len = Bytes.create 8 in
     Bytes.set_int64_be len 0 (Int64.of_int size);
