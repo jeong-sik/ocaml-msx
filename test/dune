@@ -66,7 +66,7 @@
 (test
  (name rtc_test)
  (modules rtc_test)
- (libraries msx))
+ (libraries msx save_formats))
 
 (test
  (name replay_test)
@@ -106,7 +106,7 @@
 (test
  (name state_test)
  (modules state_test)
- (libraries msx))
+ (libraries msx save_formats))
 
 (test
  (name fat12_write_test)
@@ -248,7 +248,7 @@
 (test
  (name cassette_test)
  (modules cassette_test)
- (libraries msx))
+ (libraries msx save_formats))
 
 (test
  (name rtc_port_test)
@@ -280,27 +280,27 @@
 (test
  (name msx_music_test)
  (modules msx_music_test)
- (libraries msx))
+ (libraries msx save_formats))
 
 (test
  (name scc_test)
  (modules scc_test)
- (libraries msx))
+ (libraries msx save_formats))
 
 (test
  (name pac_test)
  (modules pac_test)
- (libraries msx))
+ (libraries msx save_formats))
 
 (test
  (name fmpac_test)
  (modules fmpac_test)
- (libraries msx))
+ (libraries msx save_formats))
 
 (test
  (name disk_rom_slot_test)
  (modules disk_rom_slot_test)
- (libraries msx))
+ (libraries msx save_formats))
 
 (test
  (name opl_test)
@@ -311,7 +311,7 @@
 (test
  (name y8950_test)
  (modules y8950_test)
- (libraries msx))
+ (libraries msx save_formats))
 
 (test
  (name y8950_adpcm_test)
@@ -322,9 +322,24 @@
 (test
  (name y8950_adpcm_machine_test)
  (modules y8950_adpcm_machine_test)
- (libraries msx))
+ (libraries msx save_formats))
 
 (test
  (name msx_audio_bios_test)
  (modules msx_audio_bios_test)
+ (libraries msx save_formats))
+
+(test
+ (name opl3_test)
+ (modules opl3_test opl3_ymfm_reference)
+ (libraries oplcore))
+
+(test
+ (name moonsound_test)
+ (modules moonsound_test)
  (libraries msx))
+
+(library
+ (name save_formats)
+ (modules save_formats)
+ (libraries state_codec))

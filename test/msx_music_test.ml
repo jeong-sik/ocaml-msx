@@ -128,11 +128,9 @@ let header = String.length "OCAML-MSX\000" + 1 + 16
 let reenvelope version payload =
   "OCAML-MSX\000" ^ String.make 1 (Char.chr version) ^ Digest.string payload ^ payload
 
-(* What later formats append after the v10 fields: format 11's SCC+ mode
-   register and SCC, format 12's slot 1 tag, format 13's disk interface
-   tag, format 14's MSX-AUDIO flag (see state_test). A format 10
-   state ends before them. *)
-let after_v10 = 8 + (8 * ((5 * 32) + (5 * 3) + 3 + (5 * 3))) + 8 + 8 + 1
+(* What later formats append after the v10 fields (Save_formats). A
+   format 10 state ends before them. *)
+let after_v10 = Save_formats.after 10
 
 let as_format_10 state =
   let p = String.sub state header (String.length state - header - after_v10) in

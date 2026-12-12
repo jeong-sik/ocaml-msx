@@ -98,6 +98,7 @@ let fmpac_rom = ref ""
 let fmpac_sram = ref ""
 let msx_audio = ref false
 let msx_audio_bios = ref ""
+let moonsound = ref false
 
 let contains_sub hay needle =
   let n = String.length needle and m = String.length hay in
@@ -203,6 +204,9 @@ let () =
       ( "--msx-audio-bios",
         Arg.Set_string msx_audio_bios,
         "ROM  MSX-AUDIO BIOS(Panasonic FS-CA1, 128KB)를 슬롯 1 에, Y8950 과 함께. 포트는 BIOS 가 켠다" );
+      ( "--moonsound",
+        Arg.Set moonsound,
+        "  Moonsound(YMF278B)의 FM 부분(OPL3)을 포트 0xC4-0xC7 에. 슬롯을 차지하지 않는다" );
       ( "--no-msx-music",
         Arg.Clear msx_music,
         "  MSX-MUSIC 없이 (기본은 --roms 의 cbios_music.rom 을 슬롯 3-1 에)" );
@@ -235,6 +239,10 @@ let () =
   else if !msx_audio then begin
     Msx.insert_msx_audio t;
     print_endline "msx-audio=ports 0xC0-0xC1"
+  end;
+  if !moonsound then begin
+    Msx.insert_moonsound t;
+    print_endline "moonsound=FM on ports 0xC4-0xC7"
   end;
   (* [begin..end] bounds the then-branch: without it the [let mapper = .. in]
      swallows every following statement (run loop, prints), so a no-cart boot

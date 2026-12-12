@@ -195,6 +195,9 @@ let in_machine () =
    with its length. *)
 let adpcm_block = (18 * 8) + 1 + 8 + Y8950_adpcm.ram_size
 
+(* After it, what later formats append (Save_formats): no Moonsound. *)
+let after_adpcm = Save_formats.after 15
+
 let restore_refusals () =
   let t = machine () in
   Msx.insert_msx_audio t;
@@ -203,7 +206,7 @@ let restore_refusals () =
   let s = Msx.serialize t in
   let header = String.length "OCAML-MSX\000" + 1 + 16 in
   let p = String.sub s header (String.length s - header) in
-  let block_end = String.length p - adpcm_block in
+  let block_end = String.length p - after_adpcm - adpcm_block in
   let status_at = block_end - 32 and mask_at = block_end - 24 in
   let forged at v =
     let b = Bytes.of_string p in

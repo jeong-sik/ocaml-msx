@@ -15,6 +15,9 @@ let check name cond =
    memory with its length. *)
 let adpcm_block = (18 * 8) + 1 + 8 + Y8950_adpcm.ram_size
 
+(* After it, what later formats append (Save_formats): no Moonsound. *)
+let after_adpcm = Save_formats.after 15
+
 let header = String.length "OCAML-MSX\000" + 1 + 16
 let payload s = String.sub s header (String.length s - header)
 let wrap ~version p = Printf.sprintf "OCAML-MSX\000%c" (Char.chr version) ^ Digest.string p ^ p
@@ -102,7 +105,7 @@ let in_machine () =
        (output r = o && o <> 0 && Msx.serialize r = Msx.serialize t));
   (* a forged ADPCM block: its address mask, its memory's size *)
   let p = payload s in
-  let block = String.length p - adpcm_block in
+  let block = String.length p - after_adpcm - adpcm_block in
   let wrap = wrap ~version:State_codec.format in
   let error state = match Msx.restore ~state with Ok _ -> "restored" | Error e -> e in
   let mask = Bytes.of_string p in
@@ -110,7 +113,9 @@ let in_machine () =
   check "an address mask other than 16 or 18 bits is refused"
     (error (wrap (Bytes.to_string mask)) = "invalid ADPCM address mask");
   let len_at = block + (18 * 8) + 1 in
-  let short = Bytes.sub (Bytes.of_string p) 0 (String.length p - 1) in
+  let short =
+    Bytes.cat (Bytes.sub (Bytes.of_string p) 0 (String.length p - after_adpcm - 1)) (Bytes.make after_adpcm '\000')
+  in
   Bytes.set_int64_be short len_at (Int64.of_int (Y8950_adpcm.ram_size - 1));
   check "memory of another size is refused" (error (wrap (Bytes.to_string short)) = "invalid ADPCM memory size")
 
@@ -186,7 +191,7 @@ let format_14 () =
   List.iter (fun (r, v) -> reg t r v) [ (0x20, 0x21); (0xA0, 0x44); (0xB0, 0x32); (0x04, 0x68) ];
   Msx.step t ~frames:1;
   let p = payload (Msx.serialize t) in
-  let y8950_end = String.length p - adpcm_block in
+  let y8950_end = String.length p - after_adpcm - adpcm_block in
   let v14 = wrap ~version:14 (String.sub p 0 y8950_end) in
   match Msx.restore ~state:v14 with
   | Error e -> check ("format 14 with an MSX-AUDIO: " ^ e) false
@@ -197,7 +202,7 @@ let format_14 () =
     let fresh = payload (State_codec.finish w) in
     check "format 14 with an MSX-AUDIO: the Y8950 as saved"
       (String.sub q 0 y8950_end = String.sub p 0 y8950_end);
-    check "and its ADPCM unit at reset" (String.sub q y8950_end (String.length q - y8950_end) = fresh)
+    check "and its ADPCM unit at reset" (String.sub q y8950_end (String.length q - y8950_end - after_adpcm) = fresh)
 
 (* --- the sound *)
 

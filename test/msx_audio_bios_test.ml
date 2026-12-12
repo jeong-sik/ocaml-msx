@@ -170,6 +170,9 @@ let error state = match Msx.restore ~state with Ok _ -> "restored" | Error e -> 
 let y8950_block = 8 + 256 + (5 * 8)
 let adpcm_block = (18 * 8) + 1 + 8 + Y8950_adpcm.ram_size
 
+(* After it, what later formats append (Save_formats): no Moonsound. *)
+let after_adpcm = Save_formats.after 15
+
 let save () =
   let t = machine () in
   Msx.insert_msx_audio ~bios:(bios ()) t;
@@ -187,7 +190,10 @@ let save () =
        && Msx.port_in r 0xc2 = 0xff));
   let p = payload s in
   check "format 15 had no BIOS to restore" (error (wrap ~version:15 p) = "invalid slot 1 cartridge");
-  let no_chip = String.sub p 0 (String.length p - adpcm_block - y8950_block - 1) ^ "\000" in
+  let no_chip =
+    String.sub p 0 (String.length p - after_adpcm - adpcm_block - y8950_block - 1)
+    ^ "\000" ^ String.sub p (String.length p - after_adpcm) after_adpcm
+  in
   check "a BIOS without its chip is refused"
     (error (wrap ~version:State_codec.format no_chip) = "MSX-AUDIO BIOS without its Y8950")
 

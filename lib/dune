@@ -35,12 +35,12 @@
  (name oplcore)
  (public_name ocaml-msx.oplcore)
  (wrapped false)
- (modules opl opl_tables)
+ (modules opl opl3 opl_tables)
  (libraries lfsr))
 
 (library
  (name msx)
  (public_name ocaml-msx.msx)
  (wrapped false)
- (modules msx cassette rtc disk_fat12 sha1 rom_db psg msx_audio msx_audio_bios scc scc_plus pac fmpac y8950 y8950_adpcm)
+ (modules msx cassette rtc disk_fat12 sha1 rom_db psg msx_audio msx_audio_bios scc scc_plus pac fmpac y8950 y8950_adpcm moonsound)
  (libraries z80core vdpcore state_codec ym2413core oplcore lfsr))
