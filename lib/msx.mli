@@ -11,7 +11,8 @@
     #46), the i8255 PPI control word and latches (format v4), the YM2413
     registers (format v9), whether MSX-MUSIC is built in and its ROM
     (format v10), the SCC (format v11), the PAC or FM-PAC in slot 1 (format
-    v12) and device state; file IO belongs to callers. *)
+    v12), the disk interface in slot 3-3 (format v13) and device state; file
+    IO belongs to callers. *)
 
 type key =
   | Up
@@ -54,9 +55,8 @@ type t
     [Scc_plus] is Konami's SCC+ sound cartridge ({!Scc_plus}): an SCC-I and
     64KB or 128KB of RAM, no ROM. Plug the two with
     [load_cartridge ~mapper] and an empty string (for [Scc_plus], bytes to
-    put at the front of its RAM). They share slot 2's buffer with the disk
-    interface ROM: {!load_disk} with an interface ROM, and {!boot_disk},
-    replace them. *)
+    put at the front of its RAM). The disk interface has slot 3-3 of its
+    own, so they stay next to a disk ({!load_disk}, {!boot_disk}). *)
 type cart_mapper =
   | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Neo8 | Neo16 | Ram64
   | Scc_cart | Scc_plus of Scc_plus.kind
@@ -111,8 +111,9 @@ val load_cartridge : ?mapper:cart_mapper -> t -> string -> unit
 val insert_ram_cartridge : t -> unit
 (** Plug a 64KB RAM cartridge into slot 2, as openMSX's [-extb ram64k] does:
     RAM over all four pages, every byte 0xFF, slot 2 not expanded. It replaces
-    a ROM cartridge. The disk interface ROM shares the cartridge's storage, so
-    a RAM cart and a disk do not mix: {!load_disk} replaces the RAM cart.
+    a ROM cartridge. It does not mix with the disk warm-up: C-BIOS puts the
+    system area (pages 2 and 3) in this cart, and {!boot_disk} moves those
+    pages to slot 3-2, away from it.
     Some MSX1 tape loaders look for RAM by switching primary slots only; the
     NMS8250's RAM sits in expanded slot 3-2, and this cart gives them RAM in
     a primary slot. *)
@@ -182,12 +183,20 @@ val insert_cassette : t -> string -> (unit, string) result
     block header; the machine is unchanged then. *)
 
 val load_disk : ?interface_rom:bool -> ?disk_rom:disk_rom -> t -> string -> unit
-(** Plug a floppy image (raw .dsk, 512 bytes a sector) into drive A. By
-    default a disk interface ROM rides in the cartridge slot: C-BIOS finds its
-    "AB" header and calls INIT, whose BIOS entries are HLE traps the step loop
-    services against the image. [~interface_rom:false] leaves the slot empty
-    for the warm-up replay ({!boot_disk}). [~disk_rom] mounts that real ROM in
-    slot 3-3 page 1 instead and lets its code drive the WD2793 model. *)
+(** Plug a floppy image (raw .dsk, 512 bytes a sector) into drive A. The
+    disk interface sits in slot 3-3, as in an NMS 8250: its ROM in page 1,
+    the WD2793 register window (0x3FF8-0x3FFF) in every page. Slot 2 keeps
+    its cartridge, so a game or sound cartridge stays plugged next to a
+    disk game. By default the ROM is a stub: C-BIOS finds its "AB" header
+    and calls INIT, whose BIOS entries are HLE traps the step loop services
+    against the image. [~interface_rom:false] shows no ROM for the warm-up
+    replay ({!boot_disk}). [~disk_rom] mounts that real ROM instead and lets
+    its code drive the WD2793 model; the traps stand back.
+
+    A machine restored from format 12 or older with a disk and a slot 2
+    buffer keeps the wiring those formats had: the stub in the slot 2
+    buffer, seen there and in 3-3. Its program read slot 2 as the
+    interface's slot. *)
 
 val disk_image : t -> string option
 (** Copy of the current floppy bytes, including guest writes, for multi-disk
@@ -204,8 +213,11 @@ val boot_disk : t -> (unit, string) result
     has already run: boot sector to 0xC000, RAM in page 0, CALL 0xC01E with
     carry set. Needs {!load_disk} with [interface_rom:false] first and ~720
     frames of C-BIOS stepped before it, so the inter-slot primitives sit in
-    RAM. This is the path a game's loader runs to its title on; the
-    cart-INIT path reboots mid-boot (see the implementation note). *)
+    RAM. It mounts the stub interface ROM unless one shows, puts page 1 on
+    the interface and pages 0, 2 and 3 on slot 3-2 (RAM), and names slot
+    3-3 (0x8F) in DRVTBL and in the H.PHYD hook. This is the path a game's
+    loader runs to its title on; the cart-INIT path reboots mid-boot (see
+    the implementation note). *)
 
 val set_fdc_trace : bool -> unit
 (** FDC sector reads, data pump bytes and status-poll changes to stderr. Off

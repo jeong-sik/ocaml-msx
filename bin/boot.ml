@@ -166,7 +166,7 @@ let () =
         "  720프레임 워밍업 뒤 Disk ROM 2차 호출 재생 (게임 화면 경로)" );
       ( "--disk-real",
         Arg.Set disk_real,
-        "  실 디스크 ROM 코드를 cart 에 (DISK_ROM env 로 경로, 기본 --roms 의 cbios_disk.rom)" );
+        "  실 디스크 ROM 을 슬롯 3-3 에 (DISK_ROM env 로 경로, 기본 --roms 의 cbios_disk.rom)" );
       ( "--cart-mapper",
         Arg.String (fun s -> cart_mapper := s),
         "NAME  mapper override: plain|ascii8|ascii16|konami|konami-scc|koei|neo8|neo16" );
@@ -218,6 +218,9 @@ let () =
      swallows every following statement (run loop, prints), so a no-cart boot
      (BIOS only or disk) ran nothing and exited silently. *)
   if !ram_cart then begin
+    (* With a RAM cart, C-BIOS puts the system area (pages 2 and 3) in it;
+       the disk warm-up replay moves those pages to slot 3-2 and strands
+       it. *)
     if !cart <> "" || !disk <> "" then
       failwith "--ram-cart takes slot 2: it cannot be used with --cart or --disk";
     Msx.insert_ram_cartridge t
@@ -257,10 +260,10 @@ let () =
     else None
   in
   if !sound_cart <> "" then begin
-    (* The disk interface ROM shares slot 2's buffer and would replace the
-       sound cart, so a disk game cannot have one yet. *)
-    if !cart <> "" || !ram_cart || !disk <> "" then
-      failwith "--sound-cart takes slot 2: it cannot be used with --cart, --ram-cart or --disk";
+    (* The disk interface has slot 3-3 of its own, so a disk game can have
+       a sound cart. *)
+    if !cart <> "" || !ram_cart then
+      failwith "--sound-cart takes slot 2: it cannot be used with --cart or --ram-cart";
     let mapper : Msx.cart_mapper =
       match !sound_cart with
       | "scc" -> Scc_cart

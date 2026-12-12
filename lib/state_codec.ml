@@ -12,8 +12,11 @@ type reader = { input : string; mutable pos : int; version : int }
    MSX-MUSIC's YM2413 address latch and 64 registers. v10 appends whether
    MSX-MUSIC is built in and its ROM. v11 appends the SCC+ mode register and
    the SCC, and allows the sound cartridges' mapper codes 9-12. v12 appends
-   the cartridge in slot 1: none, a PAC or an FM-PAC. *)
-let format = 12
+   the cartridge in slot 1: none, a PAC or an FM-PAC. v13 moves the disk
+   interface to slot 3-3 and appends it (none, the stub, a real ROM, or the
+   stub still in the slot 2 buffer of a restored older state) and the
+   secondary slot each pending inter-slot return puts back. *)
+let format = 13
 let magic_prefix = "OCAML-MSX\000"
 let magic_of version = magic_prefix ^ String.make 1 (Char.chr version)
 let magic = magic_of 2

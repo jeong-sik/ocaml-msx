@@ -101,6 +101,33 @@ type cart_mapper =
    slot 2 holds a cart). *)
 type slot1 = Empty_slot1 | Pac_slot1 of Pac.t | Fmpac_slot1 of Fmpac.t
 
+(* Where the disk interface sits. An NMS 8250 has it inside, in slot 3-3:
+   its ROM in page 1, the WD2793 register window in every page. Slot 2 is
+   then free for a game or a sound cartridge next to a disk game. *)
+type disk_interface =
+  | No_interface
+      (* No interface ROM shows: no disk, or the warm-up replay before
+         [boot_disk] mounts one. *)
+  | Hle_interface
+      (* The stub ROM ([hle_interface_rom]) in 3-3, whose entries the disk
+         traps serve. *)
+  | Real_interface of Bytes.t
+      (* The caller's 16KB ROM in 3-3; its own code drives the WD2793
+         model, and the traps stand back. *)
+  | Cart_interface
+      (* How formats 1-12 wired the stub: in the slot 2 cartridge buffer,
+         showing in slot 2 and in 3-3 page 1, the window in both, the
+         traps serving page 1 entries in slots 1 and 2. Only a restored
+         state of those formats with a disk and a slot 2 buffer is wired
+         so: its program found the interface there and keeps the slot ids
+         it read. *)
+
+(* A return address the RST 30h, CALSLT and BIOS-vector traps wait for,
+   and the slot selection they put back there: the primary slot register,
+   and the secondary one when the call changed it (an expanded slot 3
+   target), as the BIOS CALSLT does. *)
+type pending_return = { return_pc : int; saved_ppi_a : int; saved_slot3 : int option }
+
 (* The RAM cartridge covers all four 16KB pages of its slot. *)
 let ram_cart_bytes = 0x10000
 
@@ -182,24 +209,15 @@ type t = {
   mutable con_esc : int;
       (** VT52 escape-sequence state for the BDOS console: 0=plain, 1=after
           ESC, 2=after "ESC Y" (row byte next), 3=column byte next. *)
-  mutable rst30_pending : (int * int) list;
-      (** RST 30h 인터슬롯의 복귀 대기: (복귀 PC, 저장한 ppi_a) 최근 것 먼저.
-          워밍업 재생 경로(page0 = RAM)에서 디스크 로더가 쓰는 벡터를
-          트램페린이 대신 서기 위한 상태. *)
-  mutable hle_disk : bool;
-      (** 인터페이스 ROM 이 HLE(RET 채움)이면 true — disk_trap 이 BIOS 엔트리를
-          OCaml 로 서빙한다. 실ROM(cbios_disk.rom)을 심으면 false: ROM 코드가
-          직접 돌고 트랩은 물러난다. *)
-  mutable cart_is_disk_rom : bool;
-      (** [cart] 가 게임 카트리지가 아니라 슬롯3-3 의 디스크 인터페이스 ROM 이다
-          — 실ROM 부트(--disk-real)의 배선. 실기 NMS8250 은 이때 카트리지 슬롯
-          (2) 이 비어 있고(전 페이지 빈 버스), FDC 레지스터 창도 오직 3-3 뷰에만
-          존재한다. 이 플래그가 없으면(레거시 rm2 HLE 경로) 인터페이스 ROM 이
-          카트로 slot 2 에 올라가고 창도 slot 2 뷰에 보인다 — 실ROM 커널이
-          SP=0x7FFF(MSX-DOS TPA 관례)로 돌 때 스택 푸시가 slot 2 뷰의 창에
-          떨어져(푸시 → 모터 레지스터, 팝 → DSKCHG) 인터슬롯 프리미티브가 자기
-          컨텍스트를 부수고 무한 루프한다(실측: 0x02C0-0x02E3 프리미티브가
-          0x7FFD/0x7FFF 를 8만 번 긁음). *)
+  mutable rst30_pending : pending_return list;
+      (** RST 30h 인터슬롯의 복귀 대기, 최근 것 먼저. 워밍업 재생 경로(page0 =
+          RAM)에서 디스크 로더가 쓰는 벡터를 트램페린이 대신 서기 위한 상태. *)
+  mutable disk_interface : disk_interface;
+      (** The disk interface's slot and ROM ({!type-disk_interface}). Its
+          own slot keeps the WD2793 window out of slot 2: a real ROM kernel
+          running with SP=0x7FFF (the MSX-DOS TPA habit) once pushed into a
+          window seen through slot 2 (push -> motor register, pop ->
+          DSKCHG) and looped 80,000 times in 0x02C0-0x02E3. *)
   mutable fdc : fdc_state;
       (** WD279x 컨트롤러 근사: 명령/상태, 트랙·섹터 레지스터, 섹터 버퍼.
           포트 0xD0-0xD4 로 로더가 직접 말을 건다. *)
@@ -689,6 +707,46 @@ let slot1_write m page a v =
     | Pac_slot1 p -> Pac.write p a v
     | Fmpac_slot1 f -> if Fmpac.is_data a then fmpac_data m f ~at:(mem_cycle m) v else Fmpac.write f a v
 
+let disk_rom_size = 0x4000
+let disk_init_entry = 0x4100 (* the "AB" INIT vector; C-BIOS CALLSLTs here *)
+
+(* The stub interface ROM: "AB" and the INIT vector, every other byte a
+   RET. The traps serve its entries before their RETs run. *)
+let hle_interface_rom =
+  let rom = Bytes.make disk_rom_size '\xc9' in
+  Bytes.set rom 0 'A';
+  Bytes.set rom 1 'B';
+  Bytes.set rom 2 (Char.chr (disk_init_entry land 0xff));
+  Bytes.set rom 3 (Char.chr ((disk_init_entry lsr 8) land 0xff));
+  rom
+
+(* The interface ROM page 1 of slot 3-3 shows while a disk is loaded. *)
+let interface_rom m =
+  if Bytes.length m.disk = 0 then None
+  else
+    match m.disk_interface with
+    | No_interface -> None
+    | Hle_interface -> Some hle_interface_rom
+    | Real_interface rom -> Some rom
+    | Cart_interface -> if Bytes.length m.cart >= disk_rom_size then Some m.cart else None
+
+let real_interface m =
+  match m.disk_interface with
+  | Real_interface _ -> true
+  | No_interface | Hle_interface | Cart_interface -> false
+
+(* Whether the WD2793 window 0x3FF8-0x3FFF of [page] shows through [slot]:
+   in 3-3, the interface's own slot, while its ROM shows; for a restored
+   format 12 or older state also in slot 2, the buffer its ROM rides in. *)
+let fdc_window m ~slot ~page =
+  match interface_rom m with
+  | None -> false
+  | Some _ -> (
+    let in_33 = slot = 3 && slot3_sub m page = 3 in
+    match m.disk_interface with
+    | Cart_interface -> in_33 || slot = 2
+    | No_interface | Hle_interface | Real_interface _ -> in_33)
+
 let mem_read m addr =
   let a = addr land 0xffff in
   let page = a lsr 14 in
@@ -704,19 +762,13 @@ let mem_read m addr =
   else if slot = 1 then slot1_read m page a
   else if slot = 2 && m.cart_mapper = Ram64 then Char.code (Bytes.get m.cart a)
   else if scc >= 0 then scc
-  else if
-    a land 0x3ff8 = 0x3ff8
-    && ((slot = 2 && not m.cart_is_disk_rom && Bytes.length m.cart >= 0x4000)
-        || (slot = 3 && slot3_sub m page = 3 && Bytes.length m.cart >= 0x4000))
-    && Bytes.length m.disk > 0
-  then
+  else if a land 0x3ff8 = 0x3ff8 && fdc_window m ~slot ~page then
     (* NMS8250 의 WD2793 은 I/O 포트가 아니라 메모리 매핑: 인터페이스 슬롯의
        페이지마다 0x3FF8-0x3FFF 창(=0x7FF8-0x7FFF 미러)에 상태/트랙/섹터/데이터
        레지스터가 보인다(openMSX 설정 문서: "FDC registers are visible in all
        4 pages"). 실 디스크 ROM(0x782B 폴링 루프)은 이 창으로만 칩을 다룬다.
        +0..3 = WD279x 포트 0xD0..0xD3, 0x7FFC = 사이드/모터 시스템 레지스터.
-       인터페이스 슬롯은 서브2(레거시 rm2 배선)와 서브3(정본 NMS8250 배치,
-       hardwareconfig rom_visibility 참조) 양쪽에서 보인다. *)
+       어느 슬롯에서 보이는지는 [fdc_window] 가 정한다. *)
     (match a land 7 with
      | 0 | 1 | 2 | 3 -> fdc_read m ((a land 7) + 0xd0)
      | 4 ->
@@ -799,9 +851,10 @@ let mem_read m addr =
              오인한다. 슬롯2 의 page0 폴백(main ROM) 과는 다르다 — 그쪽은 카트
              없는 C-BIOS 부트가 쓰는 경로다. *)
           (Bytes.make 0 '\000', 0)
-        | 2, _ when m.cart_is_disk_rom ->
-          (* 실ROM 부트의 디스크 인터페이스는 3-3 에만 있다. 카트리지 슬롯은
-             실기처럼 비어 있다 — 전 페이지 빈 버스. *)
+        | 2, _ when Bytes.length m.cart = 0 && real_interface m ->
+          (* 실ROM 부트(실기 BIOS)에서 빈 카트리지 슬롯은 실기처럼 전 페이지 빈
+             버스다. 아래 main ROM 폴백은 C-BIOS 부트의 것이라, 실 BIOS 의 슬롯
+             스캔이 슬롯 2 를 "뭔가 있는 슬롯"으로 오인하게 만든다. *)
           (Bytes.make 0 '\000', 0)
         | 2, _ when Bytes.length m.cart > 0 && m.cart_mapper = Flat ->
           (m.cart, plain_rom_offset m a)
@@ -852,10 +905,10 @@ let mem_read m addr =
         else 0xff
       | 2 ->
         Char.code (Bytes.get m.ram (ram_offset m page off))
-      | _ ->
-        if page = 1 && Bytes.length m.disk > 0 && Bytes.length m.cart >= 0x4000
-        then Char.code (Bytes.get m.cart (min off (Bytes.length m.cart - 1)))
-        else 0xff
+      | _ -> (
+        match interface_rom m with
+        | Some rom when page = 1 -> Char.code (Bytes.get rom (min off (Bytes.length rom - 1)))
+        | Some _ | None -> 0xff)
   end
 
 let mem_write m addr v =
@@ -872,12 +925,7 @@ let mem_write m addr v =
   else if slot = 1 then slot1_write m page a v
   else if slot = 2 && m.cart_mapper = Ram64 then Bytes.set m.cart a (Char.chr (v land 0xff))
   else if slot = 2 && scc_cart_write m a v then ()
-  else if
-    a land 0x3ff8 = 0x3ff8
-    && ((slot = 2 && not m.cart_is_disk_rom && Bytes.length m.cart >= 0x4000)
-        || (slot = 3 && slot3_sub m page = 3 && Bytes.length m.cart >= 0x4000))
-    && Bytes.length m.disk > 0
-  then
+  else if a land 0x3ff8 = 0x3ff8 && fdc_window m ~slot ~page then
     (* 메모리 매핑 FDC 창의 쓰기 면(읽기 면의 주석 참조): +0..3 = WD279x
        포트 0xD0-0xD3(명령/트랙/섹터/데이터), +4 = 사이드(bit0), +5 =
        드라이브(bits0-1)·모터(bit7) — 0xD4 포트 계열과는 비트 배치가 다르다
@@ -1241,8 +1289,7 @@ let create_with ~msx_music ~machine =
       rtc = Rtc.create ();
       con_esc = 0;
       rst30_pending = [];
-      hle_disk = true;
-      cart_is_disk_rom = false;
+      disk_interface = No_interface;
       fdc = fdc_create ();
       ram = Bytes.make (ram_kb * 1024) ram_power_on_byte;
       mapper = Array.make 4 3;
@@ -1383,7 +1430,6 @@ let insert_ram_cartridge t =
    transfer is the whole model. *)
 
 let disk_sector_bytes = 512
-let disk_init_entry = 0x4100 (* the "AB" INIT vector; C-BIOS CALLSLTs here *)
 let disk_dskio_entry = 0x4010 (* DSKIO; the standard disk BIOS jumptable offset *)
 let disk_inienv_entry = 0x4030 (* INIENV; the MSX-DOS kernel init calls this first *)
 let disk_bdos_entry = 0xf37d (* MSX DISK-BASIC system-call entry; C = function *)
@@ -1457,8 +1503,6 @@ let bdos_call_counts : int array = Array.make 256 0
    절차)을 실행하게 한다. 파일은 호출자가 읽는다. *)
 type disk_rom = Bytes.t
 
-let disk_rom_size = 0x4000
-
 let disk_rom_of_string rom =
   if String.length rom < disk_rom_size then
     Error (Printf.sprintf "disk ROM is %d bytes; it needs at least %d"
@@ -1473,14 +1517,6 @@ let disk_rom_of_string rom =
     end;
     Ok b
   end
-
-let disk_rom_bytes () =
-  let rom = Bytes.make 0x4000 '\xc9' (* every unentered byte is a RET *) in
-  Bytes.set rom 0 'A';
-  Bytes.set rom 1 'B';
-  Bytes.set rom 2 (Char.chr (disk_init_entry land 0xff));
-  Bytes.set rom 3 (Char.chr ((disk_init_entry lsr 8) land 0xff));
-  Bytes.to_string rom
 
 (* Move [count] 512-byte sectors between the disk image and RAM. [write] false
    reads disk -> RAM. Sectors past the image read as zero and drop on write, the
@@ -1605,45 +1641,37 @@ let load_disk ?(interface_rom = true) ?disk_rom t dsk =
   t.disk <- Bytes.of_string dsk;
   Hashtbl.reset t.bdos_files;
   t.disk_dma <- 0x0080;
-  (* The interface ROM occupies the cartridge slot; loading it the cart way puts
-     it in slot 2 page 1 with page 1 selected, so C-BIOS finds the "AB" header
-     and calls INIT -- the proven path a game cart takes. [~interface_rom:false]
-     is the warm-up replay path ({!boot_disk}): the ROM is NOT mounted at all
-     during the warm-up. A C-BIOS boot that finds the interface ROM -- through
-     slot 2 page 1 or the slot 3-2 sub view -- re-enters the sector boot every
-     boot cycle (observed), so a long warm-up then leaked game code: Sangokushi
-     II's loader was already polling at f~240 of a 720-frame warm-up, and the
+  (* The interface sits in slot 3-3, its own slot, so a cartridge in slot
+     2 stays plugged (an NMS 8250 with a Konami SCC cart and a game disk).
+     C-BIOS finds the stub's "AB" header there and calls INIT, as it finds
+     MSX-MUSIC's in 3-1. [~interface_rom:false] is the warm-up replay path
+     ({!boot_disk}): no ROM shows during the warm-up. A C-BIOS boot that
+     finds the interface ROM re-enters the sector boot every boot cycle
+     (observed), so a long warm-up then leaked game code: Sangokushi II's
+     loader was already polling at f~240 of a 720-frame warm-up, and the
      replay landed on that polluted state (pc=e1dc stall, 9/9 in the lane).
-     {!boot_disk} mounts the ROM at replay time, when a 2nd-stage loader that
-     walks EXPTBL looking for a disk interface (Rune Master's kernel) needs its
-     "AB" header findable. *)
-  (match disk_rom with
-   | Some real ->
-     (* 실ROM 은 슬롯3-3 의 원래 자리에만 둔다 — 실기 NMS8250 배선. [cart] 에
-         바이트를 얹되(3-3 page1 뷰가 여기를 읽는다) load_cartridge 를 부르지
-         않는다: 그 호출은 page1 을 카트 슬롯(2) 로 강제 배선해, BIOS 카트
-         스캔(C=0,1,2,3 순서)이 slot 2 의 그림자 복제본을 먼저 발견하게 만든
-         다. 그림자로 등록된 인터페이스를 통해 커널이 일하면 page1=slot2 뷰의
-         FDC 레지스터 창(레거시 배선)에 스택(0x7FF8-0x7FFF)이 겹쳐 무한 루프
-         한다(실측: 09-11, 0x02C0 프리미티브가 8만 회). HLE 트랩은 유지 — 부트
-         섹터 로드와 BIOS 엔트리는 트랩이, 나머지는 실ROM 코드가 맡는다. *)
-     set_cart t (Bytes.copy real);
-     t.cart_mapper <- Flat;
-     t.cart_banks.(0) <- 0;
-     t.cart_banks.(1) <- 1;
-     t.cart_banks.(2) <- 2;
-     t.cart_banks.(3) <- 3;
-     t.scc_plus_mode <- 0;
-     cart_changed t;
-     t.cart_is_disk_rom <- true;
-     (* 트랩은 물러난다(hle_disk 필드 계약 그대로). 실ROM 의 MSX-DOS 부트는
-         0xF37D 에 자기 엔트리를 RAM 에 심는데, 트랩이 그 주소를 대신 서빙하면
-         미구현 함수(C=0x91)에게 0xFF 를 돌려준 채 커널이 101 회 재시도하고
-         멈춘다(실측: 09-11). 부트 섹터 로드부터 DSKIO 까지 전부 실ROM 코드 가
-         맡는다 — FDC 모델이 그 프로토콜을 받는다. *)
-     t.hle_disk <- false
-   | None ->
-     if interface_rom then load_cartridge ~mapper:Flat t (disk_rom_bytes ()))
+     {!boot_disk} mounts the ROM at replay time, when a 2nd-stage loader
+     that walks EXPTBL looking for a disk interface (Rune Master's kernel)
+     needs its "AB" header findable.
+
+     A real ROM's own code drives the WD2793 model and the traps stand
+     back: its MSX-DOS boot plants its own entry at 0xF37D, and a trap
+     serving that address answered the unmade function C=0x91 with 0xFF;
+     the kernel retried 101 times and stopped (observed 09-11).
+
+     A machine restored from format 12 or older keeps the wiring its
+     program saw (see [Cart_interface]): the stub goes in the cart buffer.
+     A real ROM replaced that buffer then, so it empties it now. *)
+  match t.disk_interface, disk_rom with
+  | Cart_interface, None ->
+    if interface_rom then load_cartridge ~mapper:Flat t (Bytes.to_string hle_interface_rom)
+  | Cart_interface, Some real ->
+    load_cartridge ~mapper:Flat t "";
+    t.disk_interface <- Real_interface (Bytes.copy real)
+  | (No_interface | Hle_interface | Real_interface _), Some real ->
+    t.disk_interface <- Real_interface (Bytes.copy real)
+  | (No_interface | Hle_interface | Real_interface _), None ->
+    t.disk_interface <- (if interface_rom then Hle_interface else No_interface)
 
 let disk_image t =
   if Bytes.length t.disk = 0 then None else Some (Bytes.to_string t.disk)
@@ -1672,66 +1700,96 @@ let change_disk t image =
    sector, but a game's first stage then calls back into C-BIOS BIOS entries
    that reboot the machine (observed: Sangokushi II restarts at f~330); this
    replay is the path that reaches the title screen. *)
+(* The interface's slot id (0x80 | sub << 2 | primary): 3-3, or slot 2 for a
+   machine restored from format 12 or older. *)
+let interface_slot_id = 0x8f
+let interface_slot2_id = 0x02
+
+(* The replay's slot selection: pages 0, 2 and 3 on slot 3-2 (the RAM
+   mapper), page 1 on the interface. *)
+let replay_ppi = 0xff
+let replay_slot3 = 0xae
+let replay_ppi_slot2 = 0xfb
+let replay_slot3_slot2 = 0xaa
+let slttbl_slot3 = 0xfcc8
+
 let boot_disk t =
   if Bytes.length t.disk = 0 then Error "no disk loaded"
   else if Bytes.length t.disk < 512 then Error "boot sector unreadable"
   else begin
     (* 워밍업 동안 슬롯 뷰에 없던 인터페이스 ROM 을 재생 시점에 장착한다.
-       3-2 뷰의 문턱(>= 0x4000)과 같은 조건으로, 이미 올라온 ROM(interface_rom
-       경로, 실ROM 하이브리드)은 그대로 둔다. *)
-    let holds_rom =
-      match t.cart_mapper with
-      | Scc_cart | Scc_plus _ -> false
-      | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Neo8 | Neo16 | Ram64 ->
-        Bytes.length t.cart >= 0x4000
+       이미 올라온 ROM(interface_rom 경로, 실ROM)은 그대로 둔다. *)
+    let cart_buffer =
+      match t.disk_interface with
+      | No_interface ->
+        t.disk_interface <- Hle_interface;
+        false
+      | Hle_interface | Real_interface _ -> false
+      | Cart_interface ->
+        (* format 12 and older: the stub rides in the cart buffer unless a
+           ROM cart holds it; a sound cart's buffer is RAM or empty, never
+           a ROM to keep *)
+        let holds_rom =
+          match t.cart_mapper with
+          | Scc_cart | Scc_plus _ -> false
+          | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Neo8 | Neo16 | Ram64 ->
+            Bytes.length t.cart >= disk_rom_size
+        in
+        if not holds_rom then begin
+          set_cart t (Bytes.copy hle_interface_rom);
+          t.cart_mapper <- Flat;
+          t.cart_banks.(0) <- 0;
+          t.cart_banks.(1) <- 1;
+          t.cart_banks.(2) <- 2;
+          t.cart_banks.(3) <- 3;
+          t.scc_plus_mode <- 0;
+          cart_changed t
+        end;
+        true
     in
-    (* A sound cart's buffer is RAM or empty, never a ROM to keep. *)
-    if not holds_rom then begin
-      set_cart t (Bytes.of_string (disk_rom_bytes ()));
-      t.cart_mapper <- Flat;
-      t.cart_banks.(0) <- 0;
-      t.cart_banks.(1) <- 1;
-      t.cart_banks.(2) <- 2;
-      t.cart_banks.(3) <- 3;
-      t.scc_plus_mode <- 0;
-      cart_changed t
-    end;
     (* 배선 시드를 부트섹터 심기보다 먼저: transfer 의 쓰기는 현재 ppi·서브
        슬롯 뷰를 따라가므로, 호출자가 남긴 배선(예: page3 가 sub ROM 을 보는
        조합)에서 심으면 부트섹터가 사라진다(fat12_write_test 실측 — 서브0 이
        RAM 이던 예전 배선에선 우연히 성공). page0·2·3 = 슬롯3-서브2(RAM 매퍼),
-       page1 = 슬롯2(인터페이스 ROM) 의 재생 배선을 먼저 둔다. *)
-    t.ppi_a <- 0xfb;
-    (* page0-3 전부 슬롯3 인 ppi 에서 서브2 = RAM 매퍼(정본 NMS8250 배치 —
-       슬롯3 은 3-0=sub ROM, 3-2=RAM, 3-3=FDC). 실기의 디스크 ROM 부트는
-       EXPTBL(슬롯 확장)과 RAMAD0-3(RAM 이 사는 슬롯)을 채워 두는데 C-BIOS
-       워밍업은 그 기록을 남기지 않는다 — EXPTBL 을 훑는 2nd stage 커널(룬
-       마스터 II)이 드라이브를 못 찾아 슬롯 순회가 끝나지 않았다(실측).
-       RAMAD0-3 = RAM 슬롯의 식별자 0x80|(2<<2)|3 = 0x8B. *)
-    t.slot3_sel <- 0xaa;
+       page1 = 인터페이스(3-3, format 12 이하에서 복원한 기계는 슬롯 2) 의 재생
+       배선을 먼저 둔다 — 실기의 디스크 ROM 이 부트 섹터를 부를 때 page 1 은
+       그 ROM 이다. *)
+    t.ppi_a <- (if cart_buffer then replay_ppi_slot2 else replay_ppi);
+    (* 정본 NMS8250 배치 — 슬롯3 은 3-0=sub ROM, 3-2=RAM, 3-3=FDC. 실기의
+       디스크 ROM 부트는 EXPTBL(슬롯 확장)과 RAMAD0-3(RAM 이 사는 슬롯)을
+       채워 두는데 C-BIOS 워밍업은 그 기록을 남기지 않는다 — EXPTBL 을 훑는
+       2nd stage 커널(룬마스터 II)이 드라이브를 못 찾아 슬롯 순회가 끝나지
+       않았다(실측). RAMAD0-3 = RAM 슬롯의 식별자 0x80|(2<<2)|3 = 0x8B. *)
+    t.slot3_sel <- (if cart_buffer then replay_slot3_slot2 else replay_slot3);
     disk_transfer t ~write:false ~sector:0 ~count:1 ~addr:0xc000;
     mem_write t 0xfcc4 0x80;
     for i = 0 to 3 do
       mem_write t (0xfcc5 + i) 0x00;
       mem_write t (0xf340 + i) 0x8b
     done;
+    (* SLTTBL holds each expanded slot's secondary slot register as the BIOS
+       last wrote it; slot 3's is the one set above, page 1 on the
+       interface. *)
+    mem_write t slttbl_slot3 t.slot3_sel;
     (* What a real disk ROM's INIT leaves for the BIOS, which the warm-up
        replay skips (#147). Europa Sensen's boot sector needs both:
        - DRVTBL (0xFB21): drive count, then the interface's slot id. It halts
          on "Reset and hold CTRL!" unless the count is 1. This machine has one
-         floppy drive, mounted here in slot 2 (not expanded).
+         floppy drive, behind the interface in slot 3-3.
        - H.PHYD (0xFFA7), the BIOS's physical-disk-I/O hook: RST 30h, the slot
          byte, the address of DSKIO in the interface ROM, RET. The boot sector
          loads its program with CALL 0xFFA7 and the standard DSKIO registers.
-       A real ROM (cart_is_disk_rom) writes both itself. *)
-    if not t.cart_is_disk_rom then begin
-      let drvtbl = 0xfb21 and h_phyd = 0xffa7 in
-      mem_write t drvtbl 1;
-      mem_write t (drvtbl + 1) 0x02;
-      List.iteri
-        (fun i b -> mem_write t (h_phyd + i) b)
-        [ 0xf7; 0x02; disk_dskio_entry land 0xff; disk_dskio_entry lsr 8; 0xc9 ]
-    end;
+       A real ROM writes both itself. *)
+    (match t.disk_interface with
+     | Real_interface _ -> ()
+     | No_interface | Hle_interface | Cart_interface ->
+       let slot_id = if cart_buffer then interface_slot2_id else interface_slot_id in
+       let drvtbl = 0xfb21 and h_phyd = 0xffa7 in
+       mem_write t drvtbl 1;
+       mem_write t (drvtbl + 1) slot_id;
+       List.iteri
+         (fun i b -> mem_write t (h_phyd + i) b)
+         [ 0xf7; slot_id; disk_dskio_entry land 0xff; disk_dskio_entry lsr 8; 0xc9 ]);
     t.rst30_pending <- [];
     (* KEYBUF 에 스페이스 하나를 미리 넣어둔다 — 룬마스터 1 의 커널은
        워밍업 재생 구간(720 프레임) 안에서 CONIN 을 부르고(실측 ≈409) 빈
@@ -1848,6 +1906,22 @@ let page0_byte_untouched t addr =
    돌아오면 disk_trap 이 배선을 되돌린다. page0 이 RAM(워밍업 재생 경로)
    일 때만 건다 — C-BIOS 부팅 중(page0 = main ROM)의 자기 RST 30h 사용은
    ROM 코드가 직접 처리한다 (실측: 카트 INIT 호출). *)
+(* Puts [page] on the slot [slot] names for an inter-slot call returning to
+   [return_pc], and says what to put back there: the primary slot register,
+   and for an expanded slot 3 target also the secondary one, which the
+   call changes for that page (not for page 3, whose secondary register
+   sits in the page itself). *)
+let switch_page_slot t ~slot ~page ~return_pc =
+  let shift = page * 2 in
+  let pending = { return_pc; saved_ppi_a = t.ppi_a; saved_slot3 = None } in
+  t.ppi_a <- (t.ppi_a land (lnot (3 lsl shift) land 0xff)) lor ((slot land 3) lsl shift);
+  if slot land 0x80 <> 0 && slot land 3 = 3 && page <> 3 then begin
+    let saved = t.slot3_sel in
+    t.slot3_sel <- (t.slot3_sel land lnot (3 lsl shift)) lor (((slot lsr 2) land 3) lsl shift);
+    { pending with saved_slot3 = Some saved }
+  end
+  else pending
+
 let serve_rst30 t =
   let cpu = t.cpu in
   let sp = Z80.dump_sp cpu in
@@ -1860,11 +1934,8 @@ let serve_rst30 t =
   let slot = mem_read t desc in
   let addr = rd16 ((desc + 1) land 0xffff) in
   wr16 sp ((desc + 3) land 0xffff);
-  let page = addr lsr 14 in
-  let shift = page * 2 in
-  t.rst30_pending <- ((desc + 3) land 0xffff, t.ppi_a) :: t.rst30_pending;
-  t.ppi_a <-
-    (t.ppi_a land (lnot (3 lsl shift) land 0xff)) lor ((slot land 3) lsl shift);
+  t.rst30_pending <- switch_page_slot t ~slot ~page:(addr lsr 14) ~return_pc:((desc + 3) land 0xffff)
+                     :: t.rst30_pending;
   addr
 
 (* A slot id as RDSLT, WRSLT, CALSLT and ENASLT take it: bits 1..0 the primary
@@ -1902,23 +1973,13 @@ let serve_calslt t =
   let cpu = t.cpu in
   let slot = (Z80.dump_iy cpu lsr 8) land 0xff in
   let target = Z80.dump_ix cpu in
-  let page = target lsr 14 in
-  let shift = page * 2 in
   let sp = Z80.dump_sp cpu in
   let ret = mem_read t sp lor (mem_read t ((sp + 1) land 0xffff) lsl 8) in
   Z80.set_sp cpu ((sp + 2) land 0xffff);
-  t.rst30_pending <- (ret, t.ppi_a) :: t.rst30_pending;
-  t.ppi_a <-
-    (t.ppi_a land (lnot (3 lsl shift) land 0xff)) lor ((slot land 3) lsl shift);
   (* An expanded slot 3 target also selects its sub-slot for the target's
-     page — the page's own 2-bit field of the 0xFFFF register (see
-     {!slot3_sub}). The replay's CALSLT callers so far only target slot 0
-     (RSLREG), which leaves [slot3_sel] alone. *)
-  if slot land 0x80 <> 0 && (slot land 3) = 3 && page <> 3 then begin
-    let shift = page * 2 in
-    t.slot3_sel <-
-      (t.slot3_sel land lnot (3 lsl shift)) lor (((slot lsr 2) land 3) lsl shift)
-  end;
+     page, the page's own 2-bit field of the 0xFFFF register (see
+     {!slot3_sub}), and the return puts it back. *)
+  t.rst30_pending <- switch_page_slot t ~slot ~page:(target lsr 14) ~return_pc:ret :: t.rst30_pending;
   target
 
 (* ENASLT (BIOS 0x0024) served in OCaml for a caller of the warm-up replay
@@ -1942,16 +2003,33 @@ let serve_enaslt t =
       (t.slot3_sel land lnot (3 lsl shift)) lor (((slot lsr 2) land 3) lsl shift);
   ret
 
+(* The traps serve the disk BIOS unless a real interface ROM's own code
+   does. *)
+let traps_serve t =
+  match t.disk_interface with
+  | Real_interface _ -> false
+  | No_interface | Hle_interface | Cart_interface -> true
+
+(* Whether page 1 shows the stub, whose entries the page 1 traps serve: slot
+   3-3, or for a format 12 or older machine slots 1 and 2 as then. *)
+let stub_in_page1 t =
+  let slot = (t.ppi_a lsr 2) land 3 in
+  match t.disk_interface with
+  | Hle_interface -> slot = 3 && slot3_sub t 1 = 3
+  | Cart_interface -> slot = 1 || slot = 2
+  | No_interface | Real_interface _ -> false
+
 (* Serviced in the step loop before the opcode at [pc] runs. Returns true when
    [pc] is a disk BIOS entry the trap handled (moving the CPU state on). *)
 let disk_trap t pc =
   (match t.rst30_pending with
-   | (cont, saved) :: rest when pc = cont ->
+   | { return_pc; saved_ppi_a; saved_slot3 } :: rest when pc = return_pc ->
      (* 인터슬롯 대상이 복귀했다 — 슬롯 배선을 되돌리고 실행 계속. *)
      t.rst30_pending <- rest;
-     t.ppi_a <- saved
+     t.ppi_a <- saved_ppi_a;
+     Option.iter (fun s -> t.slot3_sel <- s) saved_slot3
    | _ -> ());
-  if Bytes.length t.disk = 0 || not t.hle_disk then false
+  if Bytes.length t.disk = 0 || not (traps_serve t) then false
   else if pc = disk_rst30_entry && t.ppi_a land 3 = 3 then begin
     Z80.set_pc t.cpu (serve_rst30 t);
     true
@@ -2095,12 +2173,11 @@ let disk_trap t pc =
     let ret = mem_read t sp lor (mem_read t ((sp + 1) land 0xffff) lsl 8) in
     if !bios_vector_log then
       bios_vector_calls := (pc, ret, bios_vector_origin t ret) :: !bios_vector_calls;
-    t.rst30_pending <- (ret, t.ppi_a) :: t.rst30_pending;
+    t.rst30_pending <- { return_pc = ret; saved_ppi_a = t.ppi_a; saved_slot3 = None } :: t.rst30_pending;
     t.ppi_a <- t.ppi_a land 0xfc;
     false
   end
-  else if pc >= 0x4000 && pc < 0x8000
-          && (let slot = (t.ppi_a lsr 2) land 3 in slot = 0 || slot = 3) then false
+  else if pc >= 0x4000 && pc < 0x8000 && not (stub_in_page1 t) then false
   else if pc = disk_init_entry then begin
     if !disk_call_log then
       disk_calls := (pc, Z80.dump_a t.cpu, Z80.dump_bc t.cpu, Z80.dump_de t.cpu,
@@ -2693,6 +2770,12 @@ let slot1_empty = 0
 let slot1_pac = 1
 let slot1_fmpac = 2
 
+(* Format 13's disk interface tags. *)
+let interface_none = 0
+let interface_hle = 1
+let interface_real = 2
+let interface_cart = 3
+
 let serialize t =
   let w = State_codec.writer () in
   (* RAM/media first so restore can create correctly bound CPU callbacks. *)
@@ -2712,12 +2795,18 @@ let serialize t =
   State_codec.put_int w t.ppi_a;
   State_codec.put_int w t.ppi_c;
   State_codec.put_int w t.slot3_sel;
-  State_codec.put_int w (if t.cart_is_disk_rom then 1 else 0);
+  (* Formats 2-12 set this when a real interface ROM rode in the cart
+     buffer; format 13 saves the interface at its end and keeps 0 here. *)
+  State_codec.put_int w 0;
   State_codec.put_int w (if t.fdc.disk_changed then 1 else 0);
   State_codec.put_int w t.psg_latch;
   State_codec.put_int w t.joy1;
   State_codec.put_int w (List.length t.rst30_pending);
-  List.iter (fun (pc, slots) -> State_codec.put_int w pc; State_codec.put_int w slots) t.rst30_pending;
+  List.iter
+    (fun { return_pc; saved_ppi_a; saved_slot3 = _ } ->
+      State_codec.put_int w return_pc;
+      State_codec.put_int w saved_ppi_a)
+    t.rst30_pending;
   let files = Hashtbl.to_seq t.bdos_files |> List.of_seq |> List.sort (fun (a,_) (b,_) -> compare a b) in
   State_codec.put_int w (List.length files);
   List.iter (fun (fcb, (data, pos)) ->
@@ -2789,6 +2878,23 @@ let serialize t =
    | Fmpac_slot1 f ->
      State_codec.put_int w slot1_fmpac;
      Fmpac.write_state w f);
+  (* v13: the disk interface, and the secondary slot register each pending
+     return puts back. *)
+  (match t.disk_interface with
+   | No_interface -> State_codec.put_int w interface_none
+   | Hle_interface -> State_codec.put_int w interface_hle
+   | Real_interface rom ->
+     State_codec.put_int w interface_real;
+     State_codec.put_bytes w rom
+   | Cart_interface -> State_codec.put_int w interface_cart);
+  List.iter
+    (fun p ->
+      match p.saved_slot3 with
+      | None -> State_codec.put_bool w false
+      | Some s ->
+        State_codec.put_bool w true;
+        State_codec.put_int w s)
+    t.rst30_pending;
   State_codec.finish w
 
 let restore_with_reader reader state =
@@ -2837,16 +2943,22 @@ let restore_with_reader reader state =
     t.ppi_a <- State_codec.get_int r ~min:0 ~max:255;
     t.ppi_c <- State_codec.get_int r ~min:0 ~max:255;
     t.slot3_sel <- State_codec.get_int r ~min:0 ~max:255;
-    if State_codec.version r >= 2 then begin
-      t.cart_is_disk_rom <- State_codec.get_int r ~min:0 ~max:1 <> 0;
-      t.fdc.disk_changed <- State_codec.get_int r ~min:0 ~max:1 <> 0
-    end;
+    let rom_in_cart =
+      State_codec.version r >= 2
+      && begin
+        let flag = State_codec.get_int r ~min:0 ~max:1 <> 0 in
+        if flag && State_codec.version r >= 13 then State_codec.fail "invalid disk interface";
+        t.fdc.disk_changed <- State_codec.get_int r ~min:0 ~max:1 <> 0;
+        flag
+      end
+    in
     t.psg_latch <- State_codec.get_int r ~min:0 ~max:255;
     t.joy1 <- State_codec.get_int r ~min:0 ~max:255;
     let pending = State_codec.get_int r ~min:0 ~max:(State_codec.remaining r / 16) in
     t.rst30_pending <- List.init pending (fun _ ->
-      let pc = State_codec.get_int r ~min:0 ~max:65535 in
-      let slots = State_codec.get_int r ~min:0 ~max:255 in pc, slots);
+      let return_pc = State_codec.get_int r ~min:0 ~max:65535 in
+      let saved_ppi_a = State_codec.get_int r ~min:0 ~max:255 in
+      { return_pc; saved_ppi_a; saved_slot3 = None });
     let files = State_codec.get_int r ~min:0 ~max:65536 in
     for _ = 1 to files do
       let fcb = State_codec.get_int r ~min:0 ~max:65535 in
@@ -2950,6 +3062,42 @@ let restore_with_reader reader state =
          else if tag = slot1_pac then Pac_slot1 (Pac.read_state r)
          else if tag = slot1_fmpac then Fmpac_slot1 (Fmpac.read_state r)
          else State_codec.fail "invalid slot 1 cartridge");
+    if State_codec.version r >= 13 then begin
+      t.disk_interface <-
+        (let tag = State_codec.get_int r ~min:0 ~max:max_int in
+         if tag = interface_none then No_interface
+         else if tag = interface_hle then Hle_interface
+         else if tag = interface_real then begin
+           let rom = State_codec.get_bytes r in
+           if Bytes.length rom <> disk_rom_size then State_codec.fail "invalid disk interface ROM size";
+           Real_interface rom
+         end
+         else if tag = interface_cart then Cart_interface
+         else State_codec.fail "invalid disk interface");
+      let rec slot3_restores = function
+        | [] -> []
+        | p :: rest ->
+          let p =
+            if State_codec.get_bool r then { p with saved_slot3 = Some (State_codec.get_int r ~min:0 ~max:255) }
+            else p
+          in
+          p :: slot3_restores rest
+      in
+      t.rst30_pending <- slot3_restores t.rst30_pending
+    end
+    else if rom_in_cart then begin
+      (* Formats 2-12 put a real interface ROM in the cart buffer and showed
+         slot 2 as an empty bus; it moves to its own slot, where it showed. *)
+      if Bytes.length t.cart <> disk_rom_size then State_codec.fail "invalid disk interface ROM size";
+      t.disk_interface <- Real_interface t.cart;
+      set_cart t Bytes.empty
+    end
+    else
+      (* Formats 1-12 put the stub in the cart buffer. Its program found
+         it in slot 2 and keeps that slot id, so while a disk and a buffer
+         are there the machine stays wired so. *)
+      t.disk_interface <-
+        (if Bytes.length t.disk > 0 && Bytes.length t.cart > 0 then Cart_interface else No_interface);
     State_codec.end_of_input r;
     Ok t
   with State_codec.Invalid_state message -> Error message

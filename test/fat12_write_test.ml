@@ -234,10 +234,13 @@ let test_bdos () =
     (result = 0xff && Msx.disk_image t = Some invalid)
 
 let test_disk_slots_still_dispatch () =
-  List.iter (fun (label, call) ->
+  List.iter (fun (label, page1_sub, call) ->
     let t, _ = machine () in
-    (* boot_disk selected slot2 in page1. RST30 temporarily switches it to
-       slot1, then restores the caller's mapping on return. *)
+    (* boot_disk put page 1 on the interface in slot 3-3 (0xFFFF = 0xAE).
+       A direct CALL runs there; RST 30h with slot id 0x8F switches page 1
+       to 3-3 from RAM (sub-slot 2) and puts both slot registers back on
+       return. *)
+    Msx.mem_write t 0xffff (0xa2 lor (page1_sub lsl 2));
     let code = [0x01;0x34;0x12] @ call
       @ [0xed;0x43;0x20;0xc3;0xc3;0x00;0xc1] in
     List.iteri (fun i byte -> Msx.mem_write t (0xc040 + i) byte) code;
@@ -245,9 +248,11 @@ let test_disk_slots_still_dispatch () =
     List.iteri (fun i byte -> Msx.mem_write t (0xc100 + i) byte) [0x18;0xfe];
     Msx.step t ~frames:1;
     check label (Msx.mem_read t 0xc320 = 0 && Msx.mem_read t 0xc321 = 0x12
-                 && Msx.dump_pc t = 0xc100 && Msx.port_in t 0xa8 = 0xfb)
-  ) ["slot2 direct disk entry", [0xcd;0x16;0x40];
-     "slot1 inter-slot disk entry restores caller mapping", [0xf7;0x01;0x16;0x40]]
+                 && Msx.dump_pc t = 0xc100 && Msx.port_in t 0xa8 = 0xff
+                 && Msx.slot3_sel t = 0xa2 lor (page1_sub lsl 2))
+  ) ["direct disk entry in 3-3", 3, [0xcd;0x16;0x40];
+     "inter-slot disk entry restores the caller's primary and secondary slots",
+     2, [0xf7;0x8f;0x16;0x40]]
 
 let test_ram_disk_entry_collisions () =
   let t, _ = machine () in
@@ -255,6 +260,7 @@ let test_ram_disk_entry_collisions () =
      RAM. Executing them must not call HLE disk BIOS or pop a return address. *)
   Msx.port_out t 0xfd 2; (* page1 must not alias page3 test control code *)
   Msx.port_out t 0xa8 0xff;
+  Msx.mem_write t 0xffff 0xaa; (* page1 on 3-2, the RAM, not the interface *)
   List.iter (fun address ->
     List.iteri (fun i byte -> Msx.mem_write t (address + i) byte)
       [0x3e;0x5a;0x32;0x10;0xc3;0xc3;0x80;0xc1];
