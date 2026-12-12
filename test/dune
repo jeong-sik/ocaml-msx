@@ -348,3 +348,9 @@
  (name moonsound_wave_test)
  (modules moonsound_wave_test)
  (libraries msx))
+
+(test
+ (name boot_ram_cart_test)
+ (modules boot_ram_cart_test)
+ (action
+  (run %{test} %{exe:../bin/boot.exe})))
