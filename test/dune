@@ -312,3 +312,14 @@
  (name y8950_test)
  (modules y8950_test)
  (libraries msx))
+
+(test
+ (name y8950_adpcm_test)
+ (modules y8950_adpcm_test)
+ (deps y8950/adpcm_events.txt y8950/adpcm_openmsx.txt)
+ (libraries msx))
+
+(test
+ (name y8950_adpcm_machine_test)
+ (modules y8950_adpcm_machine_test)
+ (libraries msx))

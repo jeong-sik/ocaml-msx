@@ -30,6 +30,12 @@ let fmpac_weight = 91
    is 4096 and a full Opl channel 4084, taken as 4096: 63 x 12 / 21. *)
 let y8950_weight = 36
 
+(* The ADPCM unit's output in Opl units. openMSX 21.0 adds its sample
+   (Y8950Adpcm::calcSample, a full-scale level at envelope 255 about 2040)
+   to the Y8950's channels unscaled, where a full melody channel is 2047
+   (Y8950::generateChannels); a full Opl channel is twice that. *)
+let adpcm_to_opl = 2
+
 (* The key click while PPI port C bit 7 is high: 65024/21 PSG units, about
    0.756 of one PSG channel at volume 15. openMSX 21.0 gives the click a
    1-bit DAC stepping from 0x80 to 0xFF, 127/128 of the DAC's range
@@ -61,6 +67,8 @@ type t = {
   mutable y8950 : Opl.t option;  (** an MSX-AUDIO cartridge's Y8950 FM part *)
   mutable y8950_level : int;  (** its sample being held, after its DAC *)
   mutable y8950_on : bool;  (** its I/O pin 3 lets the sound out ({!Y8950.output_enabled}) *)
+  mutable adpcm : Y8950_adpcm.t option;  (** a copy of its ADPCM unit, fed the same writes *)
+  mutable adpcm_level : int;  (** the unit's sample being held ({!Y8950_adpcm.level}) *)
   mutable scc : Scc.t option;  (** the cartridge's SCC, read and never written *)
   mutable scc_weight : int;  (** 1/63 PSG units per SCC level unit *)
   mutable scc_next : int;  (** T-state of its next sample; [max_int] without it *)
@@ -125,6 +133,8 @@ let y8950_enabled chip =
 
 let any_fm t = t.music <> None || t.fmpac <> None || t.y8950 <> None
 
+let adpcm_level = function Some a -> Y8950_adpcm.level a | None -> 0
+
 let create ?music ?fmpac ?y8950 ?scc ~rate ~now ~psg ~click () =
   if rate <= 0 || rate > clock_hz then invalid_arg "Msx_audio.create: need 0 < rate <= 3579545";
   if now < 0 then invalid_arg "Msx_audio.create: negative T-state";
@@ -133,7 +143,8 @@ let create ?music ?fmpac ?y8950 ?scc ~rate ~now ~psg ~click () =
   let tick = now / Psg.tick_cycles in
   let music = Option.map (resume_at ~at:now) music in
   let fmpac = Option.map (resume_at ~at:now) fmpac in
-  let y8950 = Option.map (y8950_at ~at:now) y8950 in
+  let adpcm = Option.map snd y8950 in
+  let y8950 = Option.map (fun (registers, _) -> y8950_at ~at:now registers) y8950 in
   let t =
   { rate;
     first_index = (if first = now then index else index + 1);
@@ -158,6 +169,8 @@ let create ?music ?fmpac ?y8950 ?scc ~rate ~now ~psg ~click () =
     y8950;
     y8950_level = (match y8950 with Some chip -> Opl.mix chip | None -> 0);
     y8950_on = (match y8950 with Some chip -> y8950_enabled chip | None -> false);
+    adpcm;
+    adpcm_level = adpcm_level adpcm;
     scc = None;
     scc_weight = 0;
     scc_next = max_int;
@@ -200,7 +213,7 @@ let level t =
   (psg_weight * Psg.level t.psg) + (music_weight * t.music_level)
   + (fmpac_weight * t.fmpac_level) + t.click
   + (t.scc_weight * t.scc_level)
-  + (if t.y8950_on then y8950_weight * t.y8950_level else 0)
+  + (if t.y8950_on then y8950_weight * (t.y8950_level + (adpcm_to_opl * t.adpcm_level)) else 0)
 
 let render t ~until =
   (match t.scc with
@@ -239,6 +252,11 @@ let render t ~until =
        | Some chip ->
          Opl.sample chip;
          t.y8950_level <- Opl.mix chip
+       | None -> ());
+      (match t.adpcm with
+       | Some a ->
+         Y8950_adpcm.sync a ~at:e Y8950_adpcm.no_flags;
+         t.adpcm_level <- Y8950_adpcm.level a
        | None -> ());
       t.music_next <- e + opll_cycles
     end
@@ -300,22 +318,27 @@ let y8950_write t ~at r v =
   | Some chip ->
     catch_up t ~at "Msx_audio.y8950_write";
     Opl.write chip r v;
+    Option.iter (fun a -> Y8950_adpcm.write a ~at Y8950_adpcm.no_flags r v) t.adpcm;
     if r = Y8950.reg_io_control || r = Y8950.reg_io_data then t.y8950_on <- y8950_enabled chip
 
-let set_y8950 t ~at registers =
+let set_y8950 t ~at chip =
   catch_up t ~at "Msx_audio.set_y8950";
-  match registers with
-  | Some registers ->
+  match chip with
+  | Some (registers, adpcm) ->
     let chip = y8950_at ~at registers in
     let was = any_fm t in
     t.y8950 <- Some chip;
     t.y8950_level <- Opl.mix chip;
     t.y8950_on <- y8950_enabled chip;
+    t.adpcm <- Some adpcm;
+    t.adpcm_level <- Y8950_adpcm.level adpcm;
     if not was then t.music_next <- opll_after at
   | None ->
     t.y8950 <- None;
     t.y8950_level <- 0;
     t.y8950_on <- false;
+    t.adpcm <- None;
+    t.adpcm_level <- 0;
     if not (any_fm t) then t.music_next <- max_int
 
 (* The canonical RIFF WAVE layout: a "fmt " chunk of 16 bytes for PCM

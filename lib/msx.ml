@@ -1434,10 +1434,17 @@ let eject_slot1 t =
 
 let slot1 t = t.slot1
 
+(* What the sound observer starts an MSX-AUDIO from at T-state [at]: the
+   registers and a copy of the ADPCM unit. *)
+let y8950_for_audio t ~at =
+  Option.map (fun y -> (Y8950.register_file y, Y8950.adpcm_at y ~at)) t.y8950
+
 let msx_audio_changed t =
   match t.audio with
   | None -> ()
-  | Some a -> Msx_audio.set_y8950 a ~at:(Z80.t_states t.cpu) (Option.map Y8950.register_file t.y8950)
+  | Some a ->
+    let at = Z80.t_states t.cpu in
+    Msx_audio.set_y8950 a ~at (y8950_for_audio t ~at)
 
 let insert_msx_audio t =
   t.y8950 <- Some (Y8950.create ());
@@ -2609,7 +2616,8 @@ let step t ~frames =
          (실측 09-11: 64명령 안에 KEYINT 2.5바퀴, PUSH12/POP12 가 FDC 창을
          유린). fdc.intr 는 0x7FFF 폴링 비트용 상태로만 남는다. *)
       (* An MSX-AUDIO's Y8950 drives the same line (the cartridge's /INT
-         pin): low from the T-state a timer flag it does not mask is set. *)
+         pin): low from the T-state a timer or ADPCM flag it does not mask
+         is set. *)
       let vdp_irq = Vdp.int_active t.vdp in
       let y8950_irq =
         match t.y8950 with
@@ -2682,11 +2690,10 @@ let start_audio t ~rate =
     | Fmpac_slot1 f -> Some (Fmpac.registers f)
     | Pac_slot1 _ | Empty_slot1 -> None
   in
-  let y8950 = Option.map Y8950.register_file t.y8950 in
+  let now = Z80.t_states t.cpu in
+  let y8950 = y8950_for_audio t ~at:now in
   t.audio <-
-    Some
-      (Msx_audio.create ?music ?fmpac ?y8950 ?scc ~rate ~now:(Z80.t_states t.cpu) ~psg:t.psg
-         ~click:(key_click t) ())
+    Some (Msx_audio.create ?music ?fmpac ?y8950 ?scc ~rate ~now ~psg:t.psg ~click:(key_click t) ())
 
 let take_audio t =
   match t.audio with
@@ -2950,6 +2957,8 @@ let serialize t =
    | Some y ->
      State_codec.put_bool w true;
      Y8950.write_state w y);
+  (* v15: its ADPCM unit *)
+  Option.iter (Y8950.write_adpcm_state w) t.y8950;
   State_codec.finish w
 
 let restore_with_reader reader state =
@@ -3156,6 +3165,9 @@ let restore_with_reader reader state =
     (* Before v14 no MSX-AUDIO could be plugged. *)
     if State_codec.version r >= 14 && State_codec.get_bool r then
       t.y8950 <- Some (Y8950.read_state r);
+    (* Before v15 the ADPCM unit was not saved: it never left its reset. *)
+    if State_codec.version r >= 15 then
+      Option.iter (fun y -> Y8950.read_adpcm_state r y ~at:(Z80.t_states t.cpu)) t.y8950;
     State_codec.end_of_input r;
     Ok t
   with State_codec.Invalid_state message -> Error message

@@ -24,11 +24,9 @@ let flags = status_t1 lor status_t2 lor status_eos lor status_buf_rdy  (* 0x78 *
 let status_id = 0x06
 let status_unmasked = status_irq lor status_pcm_bsy lor status_id
 
-(* Register 07h's mode bits: START, REC, MEMORY DATA *)
-let reg_adpcm_control = 0x07
-let adpcm_mode = 0xE0
-let adpcm_rec = 0x40
-let adpcm_memory = 0x20
+(* Registers 07h-12h belong to the ADPCM unit ({!Y8950_adpcm}). *)
+let reg_adpcm_first = 0x07
+let reg_adpcm_last = 0x12
 
 let reg_timer1 = 0x02
 let reg_timer2 = 0x03
@@ -38,9 +36,8 @@ let reg_dac_exponent = 0x17
 let reg_io_control = 0x18
 let reg_io_data = 0x19
 
-(* The ADPCM unit's data registers as an idle unit reads them (openMSX
-   Y8950Adpcm::peekReg with nothing playing): 0Fh 0, 13h and 14h its
-   output 0, 1Ah (the A/D converter) 0xFF. *)
+(* The ADPCM unit's data registers: 0Fh its data, 13h and 14h its output;
+   1Ah (the A/D converter) reads 0xFF (openMSX Y8950Adpcm::peekReg). *)
 let reg_adpcm_data = 0x0F
 let reg_adpcm_out_low = 0x13
 let reg_adpcm_out_high = 0x14
@@ -82,6 +79,7 @@ type t = {
   mutable mask : int;  (* flags that raise the IRQ: ~R#4 & 0x78 *)
   t1 : timer;
   t2 : timer;
+  mutable adpcm : Y8950_adpcm.t;
   mutable irq_from : int;
 }
 
@@ -96,8 +94,14 @@ let new_timer ~flag ~period ~value_reg ~start_bit = { flag; period; value_reg; s
 let count t timer = timer_range - reg t timer.value_reg
 let running t timer = reg t reg_flags land timer.start_bit <> 0
 
-(* The line goes low at the first overflow of a running timer whose flag
-   is unmasked, unless it is low already. *)
+let status_bit : Y8950_adpcm.flag -> int = function
+  | Eos -> status_eos
+  | Buf_rdy -> status_buf_rdy
+  | Pcm_bsy -> status_pcm_bsy
+
+(* The line goes low at the first overflow of a running timer, or the
+   first flag the ADPCM unit sets, whose flag is unmasked, unless it is low
+   already. *)
 let update_irq t =
   t.irq_from <-
     (if t.status land status_irq <> 0 then 0
@@ -105,7 +109,12 @@ let update_irq t =
        let due timer =
          if running t timer && timer.flag land t.mask <> 0 then timer.next else max_int
        in
-       min (due t.t1) (due t.t2))
+       let adpcm =
+         match Y8950_adpcm.next_flag t.adpcm with
+         | Some (flag, at) when status_bit flag land t.mask <> 0 -> at
+         | Some _ | None -> max_int
+       in
+       min (min (due t.t1) (due t.t2)) adpcm)
 
 (* openMSX Y8950::setStatus / resetStatus / changeStatusMask *)
 let set_status t f =
@@ -115,6 +124,10 @@ let set_status t f =
 let reset_status t f =
   t.status <- t.status land lnot f;
   if t.status land t.mask = 0 then t.status <- t.status land lnot status_irq
+
+(* The ADPCM unit's flags go into [status]. *)
+let adpcm_flags t : Y8950_adpcm.flags =
+  { set = (fun f -> set_status t (status_bit f)); reset = (fun f -> reset_status t (status_bit f)) }
 
 let change_mask t m =
   t.mask <- m;
@@ -135,6 +148,7 @@ let sync_timer t timer ~at =
 let sync t ~at =
   sync_timer t t.t1 ~at;
   sync_timer t t.t2 ~at;
+  Y8950_adpcm.sync t.adpcm ~at (adpcm_flags t);
   update_irq t
 
 (* Before R#4 takes its new value: a timer that starts counts from [at]; one
@@ -142,11 +156,8 @@ let sync t ~at =
 let start_if_stopped t timer on ~at =
   if on && not (running t timer) then timer.next <- at + (count t timer * timer.period)
 
-(* openMSX Y8950Adpcm::resetStatus: an idle unit, or one moving data to or
-   from its memory, shows the buffer ready. *)
 let adpcm_buffer_ready t =
-  let mode = reg t reg_adpcm_control land adpcm_mode in
-  if mode land lnot adpcm_rec = adpcm_memory || mode = 0 then set_status t status_buf_rdy
+  if Y8950_adpcm.buffer_ready_on_flag_write t.adpcm then set_status t status_buf_rdy
 
 (* openMSX Y8950::reset: R#4 masks the end of sample and buffer ready
    flags, timers stopped; R#19 0x0F, "fixes 'Thunderbirds are Go'". *)
@@ -163,6 +174,7 @@ let create () =
     { regs = Bytes.create registers; latch = 0; status = 0; mask = 0;
       t1 = new_timer ~flag:status_t1 ~period:timer1_period ~value_reg:reg_timer1 ~start_bit:start_t1;
       t2 = new_timer ~flag:status_t2 ~period:timer2_period ~value_reg:reg_timer2 ~start_bit:start_t2;
+      adpcm = Y8950_adpcm.create ();
       irq_from = max_int }
   in
   reset_registers t;
@@ -193,7 +205,10 @@ let write_data t ~at v =
   end
   else if r = reg_dac_low then Bytes.set_uint8 t.regs r (v land dac_low_bits)
   else if r = reg_dac_exponent then Bytes.set_uint8 t.regs r (v land dac_exponent_bits)
-  else Bytes.set_uint8 t.regs r v;
+  else begin
+    Bytes.set_uint8 t.regs r v;
+    if r >= reg_adpcm_first && r <= reg_adpcm_last then Y8950_adpcm.write t.adpcm ~at (adpcm_flags t) r v
+  end;
   update_irq t
 
 let read_status t ~at =
@@ -204,7 +219,12 @@ let read_data t ~at =
   sync t ~at;
   let r = t.latch in
   if r = reg_keyboard_in then no_keyboard
-  else if r = reg_adpcm_data || r = reg_adpcm_out_low || r = reg_adpcm_out_high then 0
+  else if r = reg_adpcm_data then begin
+    let v = Y8950_adpcm.read_data t.adpcm ~at (adpcm_flags t) in
+    update_irq t;
+    v
+  end
+  else if r = reg_adpcm_out_low || r = reg_adpcm_out_high then Y8950_adpcm.read_output t.adpcm ~at (adpcm_flags t) r
   else if r = reg_pcm_data then no_ad_converter
   else if r = reg_io_data then
     let control = reg t reg_io_control in
@@ -213,6 +233,11 @@ let read_data t ~at =
 
 let write_timer w timer = State_codec.put_int w timer.next
 let read_timer r timer = timer.next <- State_codec.get_int r ~min:0 ~max:max_int
+
+let adpcm_at t ~at =
+  let c = Y8950_adpcm.copy t.adpcm in
+  Y8950_adpcm.sync c ~at Y8950_adpcm.no_flags;
+  c
 
 let write_state w t =
   State_codec.put_bytes w t.regs;
@@ -233,9 +258,14 @@ let read_state r =
   if t.mask land lnot flags <> 0 then State_codec.fail "invalid Y8950 status mask";
   if (t.status land status_irq <> 0) <> (t.status land t.mask <> 0) then
     State_codec.fail "Y8950 IRQ bit disagrees with its flags";
-  if t.status land (status_id lor status_eos lor status_pcm_bsy) <> 0 then
-    State_codec.fail "invalid Y8950 status";
+  if t.status land status_id <> 0 then State_codec.fail "invalid Y8950 status";
   read_timer r t.t1;
   read_timer r t.t2;
   update_irq t;
   t
+
+let write_adpcm_state w t = Y8950_adpcm.write_state w t.adpcm
+
+let read_adpcm_state r t ~at =
+  t.adpcm <- Y8950_adpcm.read_state r ~at;
+  update_irq t

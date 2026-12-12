@@ -9,9 +9,9 @@
     status. Port 0xC1 writes and reads the latched register. Every register
     reads back the value last written, except 04h (a write with bit 7 set
     clears the flags and is not kept), 05h (the music keyboard: none is
-    plugged, so 0xFF), 0Fh, 13h, 14h and 1Ah (the ADPCM unit's data: 0, 0,
-    0 and 0xFF while it does nothing), 16h and 17h (bits 6-7 and 0-2 kept)
-    and 19h (the I/O pins).
+    plugged, so 0xFF), 0Fh, 13h and 14h (the ADPCM unit's data and output,
+    {!Y8950_adpcm}), 1Ah (the A/D converter, 0xFF), 16h and 17h (bits 6-7
+    and 0-2 kept) and 19h (the I/O pins).
 
     Time is the Z80 T-state; the chip's clock is the Z80's. Timer 1 counts
     every 288 T-states (4 chip samples, 80.5 us), timer 2 every 1152 (322
@@ -30,9 +30,9 @@
     the flags instead. The IRQ line is low (active)
     while an unmasked flag is set.
 
-    The ADPCM unit does nothing yet: its registers are kept, the buffer
-    ready flag reads as openMSX has it for an idle unit, and no other ADPCM
-    flag is ever set. *)
+    Registers 07h-12h also go to the ADPCM unit ({!Y8950_adpcm}), which
+    sets and clears end of sample, buffer ready and ADPCM busy; its next
+    flag can pull the line as a timer's overflow does. *)
 
 type t
 
@@ -82,6 +82,10 @@ val output_enabled : int -> int -> bool
     FS-CA1 inverts the pin (openMSX PanasonicAudioPeriphery); this machine
     models the Philips cartridge. *)
 
+val adpcm_at : t -> at:int -> Y8950_adpcm.t
+(** A copy of the ADPCM unit run up to T-state [at]; the chip's own unit
+    and status stay as they are. *)
+
 (** {1 Save state} *)
 
 val write_state : State_codec.writer -> t -> unit
@@ -92,3 +96,10 @@ val write_state : State_codec.writer -> t -> unit
 val read_state : State_codec.reader -> t
 (** Refuses a status whose IRQ bit disagrees with its flags and mask, a
     mask outside bits 3-6 and a negative overflow T-state. *)
+
+val write_adpcm_state : State_codec.writer -> t -> unit
+(** The ADPCM unit ({!Y8950_adpcm.write_state}): format 15. *)
+
+val read_adpcm_state : State_codec.reader -> t -> at:int -> unit
+(** Replaces the chip's ADPCM unit with the one read (format 15), saved in
+    a machine at T-state [at]. *)
