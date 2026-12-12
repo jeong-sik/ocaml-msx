@@ -6,16 +6,16 @@
 
     Sound is the PSG, the key click, MSX-MUSIC's YM2413 (ports 0x7C/0x7D),
     a slot 1 FM-PAC's YM2413, a slot 2 cartridge's Konami SCC, an
-    MSX-AUDIO's Y8950 (FM part and ADPCM) and a Moonsound's FM part (an
-    OPL3) as PCM, on request: {!start_audio}. Versioned save states include CPU, VDP,
+    MSX-AUDIO's Y8950 (FM part and ADPCM) and a Moonsound's YMF278B (FM
+    part, an OPL3, and wave part) as PCM, on request: {!start_audio}. Versioned save states include CPU, VDP,
     memory, mounted media, the WD2793 drive state (format v3, ocaml-msx
     #46), the i8255 PPI control word and latches (format v4), the YM2413
     registers (format v9), whether MSX-MUSIC is built in and its ROM
     (format v10), the SCC (format v11), the PAC or FM-PAC in slot 1 (format
     v12), the disk interface in slot 3-3 (format v13), the MSX-AUDIO's Y8950
     (format v14) with its ADPCM unit (format v15), the MSX-AUDIO BIOS in
-    slot 1 (format v16), the Moonsound's FM part (format v17) and device
-    state; file IO belongs to callers. *)
+    slot 1 (format v16), the Moonsound's FM part (format v17) and its wave
+    part (format v18) and device state; file IO belongs to callers. *)
 
 type key =
   | Up
@@ -185,17 +185,18 @@ val eject_msx_audio : t -> unit
 
 val msx_audio_inserted : t -> bool
 
-val insert_moonsound : t -> unit
+val insert_moonsound : ?rom:Ymf278.rom -> t -> unit
 (** Plug a Sunrise Moonsound, from this T-state on, at power-on, in place
     of the one there was: its YMF278B's FM part ({!Moonsound}, an OPL3)
-    on ports 0xC4-0xC7. It takes no slot, so it goes with any cartridge
-    and with an MSX-AUDIO (0xC0-0xC3). A timer flag the chip does not mask
-    pulls the Z80's interrupt line, as the VDP's does. The FM part joins
-    the sound ({!Msx_audio.set_moonsound}). The wave part (ports
-    0x7E/0x7F) is not there yet: 0x7E and 0x7F answer nothing. *)
+    on ports 0xC4-0xC7 and its wave part ({!Ymf278}) on 0x7E/0x7F, with
+    640 KB of sample RAM and [rom], the YRW801 wave ROM, when given
+    (without it its 2 MB read FFh). It takes no slot, so it goes with any
+    cartridge and with an MSX-AUDIO (0xC0-0xC3). A timer flag the chip
+    does not mask pulls the Z80's interrupt line, as the VDP's does. Both
+    parts join the sound ({!Msx_audio.set_moonsound}). *)
 
 val eject_moonsound : t -> unit
-(** Ports 0xC4-0xC7 answer nothing again. *)
+(** Ports 0xC4-0xC7, 0x7E and 0x7F answer nothing again. *)
 
 val moonsound_inserted : t -> bool
 
@@ -335,9 +336,11 @@ val frame_number : t -> int
 
     The PSG, the key click, the YM2413 of MSX-MUSIC ({!create_with}), the
     YM2413 of an FM-PAC in slot 1 ({!insert_fmpac}), the Konami SCC of a
-    cartridge in slot 2 ([Konami_scc], [Scc_cart], [Scc_plus]) and the FM
-    part of an MSX-AUDIO's Y8950 ({!insert_msx_audio}). {!Msx_audio} gives
-    the timing, the grids and how they are mixed.
+    cartridge in slot 2 ([Konami_scc], [Scc_cart], [Scc_plus]), the Y8950
+    of an MSX-AUDIO, FM part and ADPCM ({!insert_msx_audio}), and the
+    YMF278B of a Moonsound, its OPL3 FM part and its wave part
+    ({!insert_moonsound}). {!Msx_audio} gives the timing, the grids and
+    how they are mixed.
 
     The key click is PPI port C bit 7, a 1-bit source mixed with the PSG
     (The MSX Red Book, ch. 1; MSX2 Technical Handbook, fig. 5.10). It
@@ -363,7 +366,12 @@ val frame_number : t -> int
     The Y8950 follows openMSX's ratio as well: a channel at full volume
     is 12000/21000 of a PSG channel at volume 15 (extensions/audio.xml,
     Y8950.cc, AY8910.cc), while its I/O pin 3 lets the sound out as the
-    Philips Music Module's does.
+    Philips Music Module's does. The Moonsound too: volume 17000
+    (extensions/moonsound.xml) against the PSG's 21000, its OPL3 at
+    1/4096 and its wave part at 1/32768 of what each makes (YMF262.cc,
+    SoundDevice.cc), each at the mix level F8h or F9h sets (bits 0-2 the
+    left, 3-5 the right: 0 dB, then 3 dB steps to -18 dB, 7 off), the
+    two sides averaged.
     The SCC's registers, and the FM-PAC's YM2413 through 0x7FF5, are
     written at the T-state the instruction that writes them starts: the
     core gives memory writes no cycle within the instruction, so they land
@@ -404,6 +412,12 @@ val start_audio : t -> rate:int -> unit
       key held on sounds only after it goes off and on again, and the
       hi-hat, snare and cymbal follow an earlier start only once their
       operators have been keyed.
+    - The Moonsound's wave part starts as {!Ymf278_synth.create} says:
+      every slot off, so a note keyed before the start is silent until
+      it is keyed again or its wave is loaded again; each slot's LFO at 0
+      until its 68h-7Fh bit 5 resets it, and a TL still moving at the
+      value its register holds. Its envelope counter runs on the sample
+      index.
     - The SCC has no such state: its level is a function of its registers
       and the sample index ({!Scc.output}), so a later start plays the same
       samples.

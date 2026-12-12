@@ -200,18 +200,22 @@ let error state = match Msx.restore ~state with Ok _ -> "restored" | Error e -> 
    length, latch, status, mask, two NEW2 flags, busy time, two timers. *)
 let block = 8 + 512 + (3 * 8) + 2 + 8 + (2 * (1 + 8 + 8))
 
+(* the wave part after it (v18): latch, load time, registers, headers,
+   address, no ROM, sample RAM *)
+let wave_block = 8 + 8 + (8 + 256) + (8 + (24 * 7)) + 8 + 8 + (8 + 655360)
+
 let save () =
   let t = machine () in
   let p = payload (Msx.serialize t) in
   check "format 16 restores with no Moonsound"
-    (match Msx.restore ~state:(wrap ~version:16 (String.sub p 0 (String.length p - 1))) with
+    (match Msx.restore ~state:(wrap ~version:16 (String.sub p 0 (String.length p - Save_formats.after 16))) with
      | Ok r -> not (Msx.moonsound_inserted r) && Msx.serialize r = Msx.serialize t
      | Error _ -> false);
   Msx.insert_moonsound t;
   Msx.port_out t 0xc4 0x04;
   Msx.port_out t 0xc5 0x40;
   let p = payload (Msx.serialize t) in
-  let at = String.length p - block in
+  let at = String.length p - wave_block - block in
   let forged off v =
     let b = Bytes.of_string p in
     Bytes.set_int64_be b (at + off) (Int64.of_int v);

@@ -1,4 +1,5 @@
-(* The Moonsound's YMF278B as the machine sees it: its FM part. See
+(* The Moonsound's YMF278B as the machine sees it: its FM part's
+   registers, status and timers, and the port side of its wave part. See
    moonsound.mli; the behaviour follows openMSX 21.0
    src/sound/YMF278B.cc, YMF262.cc and EmuTimer.cc (GPL, read for
    behaviour only). *)
@@ -27,6 +28,7 @@ let status_t2 = 0x20
 let flags = status_t1 lor status_t2
 let status_busy = 0x01
 let status_new2 = 0x02
+let status_load = 0x02
 
 (* Time. The YMF278B runs on 33.8688 MHz, the Z80 on 3579545 Hz: one
    master clock is 3579545/33868800 T-states. A timer counts 72 x 38
@@ -48,6 +50,18 @@ let delay clocks = ((clocks * z80_hz) + master_hz - 1) / master_hz
    clocks (openMSX FM_REG_SELECT_DELAY, FM_REG_WRITE_DELAY). *)
 let fm_busy = delay 56
 
+(* The wave part (YMF278B.cc): a register select or write keeps it busy
+   88 clocks, a write to R#3-R#6 28 and a read of them 38; loading a wave
+   (a write to 08h-1Fh) shows the load bit for 10000 clocks, openMSX's
+   measure of the datasheet's 300 us. *)
+let wave_busy = delay 88
+let memory_write_busy = delay 28
+let memory_read_busy = delay 38
+let load_time = delay 10000
+let max_busy = max fm_busy wave_busy
+let memory_register r = r >= 3 && r <= 6
+let wave_load_register r = r >= 0x08 && r <= 0x1F
+
 type timer = {
   flag : int;
   units : int;  (* 1/47040 T-states a count *)
@@ -68,6 +82,9 @@ type t = {
   t1 : timer;
   t2 : timer;
   mutable irq_from : int;
+  wave : Ymf278.t;
+  mutable wave_latch : int;
+  mutable load_until : int;
 }
 
 let reg t r = Bytes.get_uint8 t.regs r
@@ -149,16 +166,18 @@ let set_start t timer on ~at =
 
 (* openMSX YMF262::reset at power-on: registers 0, timers stopped, both
    flags unmasked (R#4 written 0). *)
-let create () =
+let create_with wave =
   let t =
     { regs = Bytes.make registers '\000'; latch = 0; status = 0; mask = flags; new2_pending = false;
       new2_signalled = false; busy_until = 0;
       t1 = new_timer ~flag:status_t1 ~units:timer1_units ~value_reg:reg_timer1;
       t2 = new_timer ~flag:status_t2 ~units:timer2_units ~value_reg:reg_timer2;
-      irq_from = max_int }
+      irq_from = max_int; wave; wave_latch = 0; load_until = 0 }
   in
   update_irq t;
   t
+
+let create ?rom () = create_with (Ymf278.create ?rom ())
 
 let opl3_mode t = reg t reg_new land new_bit <> 0
 
@@ -194,11 +213,39 @@ let write_data t ~at v =
 
 let read_status t ~at =
   sync t ~at;
-  let v = t.status lor (if t.new2_pending then status_new2 else 0) lor if at < t.busy_until then status_busy else 0 in
+  let v =
+    t.status
+    lor (if t.new2_pending then status_new2 else 0)
+    lor (if at < t.load_until then status_load else 0)
+    lor if at < t.busy_until then status_busy else 0
+  in
   t.new2_pending <- false;
   v
 
 let read_data t = reg t t.latch
+
+(* The wave part's ports, 0x7E and 0x7F. "Writes are ignored when NEW2=0
+   (both register select and register write)"; reads are not. *)
+let new2 t = reg t reg_new land new2_bit <> 0
+let wave t = t.wave
+let wave_latch t = t.wave_latch
+
+let wave_select t ~at v =
+  if new2 t then begin
+    t.wave_latch <- v land byte_mask;
+    t.busy_until <- at + wave_busy
+  end
+
+let wave_write t ~at v =
+  if new2 t then begin
+    if wave_load_register t.wave_latch then t.load_until <- at + load_time;
+    t.busy_until <- at + (if memory_register t.wave_latch then memory_write_busy else wave_busy);
+    Ymf278.write t.wave t.wave_latch v
+  end
+
+let wave_read t ~at =
+  if memory_register t.wave_latch then t.busy_until <- at + memory_read_busy;
+  Ymf278.read t.wave t.wave_latch
 
 (* --- save state *)
 
@@ -223,9 +270,12 @@ let write_state w t =
   State_codec.put_bool w t.new2_signalled;
   State_codec.put_int w t.busy_until;
   write_timer w t.t1;
-  write_timer w t.t2
+  write_timer w t.t2;
+  State_codec.put_int w t.wave_latch;
+  State_codec.put_int w t.load_until;
+  Ymf278.write_state w t.wave
 
-let read_state r ~at =
+let read_state r ~at ~wave =
   let t = create () in
   let regs = State_codec.get_bytes r in
   if Bytes.length regs <> registers then State_codec.fail "invalid Moonsound register file";
@@ -240,8 +290,13 @@ let read_state r ~at =
   t.new2_pending <- State_codec.get_bool r;
   t.new2_signalled <- State_codec.get_bool r;
   if t.new2_pending && not t.new2_signalled then State_codec.fail "invalid Moonsound NEW2 signal";
-  t.busy_until <- State_codec.get_int r ~min:0 ~max:(at + fm_busy);
+  t.busy_until <- State_codec.get_int r ~min:0 ~max:(at + if wave then max_busy else fm_busy);
   read_timer r t.t1 ~at;
   read_timer r t.t2 ~at;
   update_irq t;
-  t
+  if not wave then t
+  else begin
+    let wave_latch = State_codec.get_int r ~min:0 ~max:byte_mask in
+    let load_until = State_codec.get_int r ~min:0 ~max:(at + load_time) in
+    { t with wave = Ymf278.read_state r; wave_latch; load_until }
+  end

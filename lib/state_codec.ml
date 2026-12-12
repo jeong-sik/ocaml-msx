@@ -20,8 +20,11 @@ type reader = { input : string; mutable pos : int; version : int }
    unit: its registers, its playback and its 256KB of sample memory. v16
    lets slot 1 hold the MSX-AUDIO BIOS (tag 3: ROM, RAM, bank, ports). v17
    appends whether a Moonsound is plugged and its FM part: 512 registers,
-   latch, status, mask, NEW2 signal, busy time and two timers. *)
-let format = 17
+   latch, status, mask, NEW2 signal, busy time and two timers. v18
+   follows that FM part with its wave part: latch, load time, 256
+   registers, the 24 slots' headers, memory address, ROM and 640KB of
+   sample RAM. *)
+let format = 18
 let magic_prefix = "OCAML-MSX\000"
 let magic_of version = magic_prefix ^ String.make 1 (Char.chr version)
 let magic = magic_of 2
