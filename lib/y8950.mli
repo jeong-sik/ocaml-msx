@@ -39,10 +39,21 @@ type t
 val registers : int
 (** 256: registers 00h-FFh. *)
 
-val create : unit -> t
+type periphery =
+  | Music_module  (** a Philips NMS-1205, or openMSX's ROM-less "audio" extension *)
+  | Panasonic  (** a Panasonic FS-CA1, the cartridge with the MSX-AUDIO BIOS *)
+(** The cartridge around the chip. It decides what the I/O pins do
+    ({!output_enabled}) and what 19h reads on pins set as inputs: the
+    Music Module gives pin 3 1, the FS-CA1 gives every pin 0 (its pin 2,
+    the switch that starts the BIOS's own software, is off). *)
+
+val create : ?periphery:periphery -> unit -> t
 (** The chip after reset (openMSX Y8950::reset): every register 0 but 04h
     (0x18) and 19h (0x0F), both timers stopped at value 0, the buffer ready
-    flag set, no mask, the IRQ line high. *)
+    flag set, no mask, the IRQ line high. [periphery] is [Music_module]
+    unless given. *)
+
+val periphery : t -> periphery
 
 val write_address : t -> int -> unit
 (** Port 0xC0: latch the register number. *)
@@ -75,12 +86,11 @@ val reg_io_control : int
 val reg_io_data : int
 (** 19h: what the output pins drive. *)
 
-val output_enabled : int -> int -> bool
-(** [output_enabled io_control io_data]: whether the Philips Music Module
-    (NMS-1205) lets the chip's sound out. Its I/O pin 3 does (openMSX
-    MusicModulePeriphery: a pin set as an input reads 1). The Panasonic
-    FS-CA1 inverts the pin (openMSX PanasonicAudioPeriphery); this machine
-    models the Philips cartridge. *)
+val output_enabled : periphery -> int -> int -> bool
+(** [output_enabled periphery io_control io_data]: whether the cartridge
+    lets the chip's sound out. I/O pin 3 gates it: high lets it out on the
+    Music Module (openMSX MusicModulePeriphery, where pin 3 read as an
+    input is 1), low on the FS-CA1 (openMSX PanasonicAudioPeriphery). *)
 
 val adpcm_at : t -> at:int -> Y8950_adpcm.t
 (** A copy of the ADPCM unit run up to T-state [at]; the chip's own unit
@@ -93,8 +103,8 @@ val write_state : State_codec.writer -> t -> unit
     each timer's next overflow. Whether a timer runs is its start bit in
     R#4. *)
 
-val read_state : State_codec.reader -> t
-(** Refuses a status whose IRQ bit disagrees with its flags and mask, a
+val read_state : State_codec.reader -> periphery:periphery -> t
+(** The chip in this cartridge. Refuses a status whose IRQ bit disagrees with its flags and mask, a
     mask outside bits 3-6 and a negative overflow T-state. *)
 
 val write_adpcm_state : State_codec.writer -> t -> unit

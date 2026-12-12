@@ -67,6 +67,7 @@ type t = {
   mutable y8950 : Opl.t option;  (** an MSX-AUDIO cartridge's Y8950 FM part *)
   mutable y8950_level : int;  (** its sample being held, after its DAC *)
   mutable y8950_on : bool;  (** its I/O pin 3 lets the sound out ({!Y8950.output_enabled}) *)
+  mutable y8950_periphery : Y8950.periphery;  (** the cartridge, which wires pin 3 *)
   mutable adpcm : Y8950_adpcm.t option;  (** a copy of its ADPCM unit, fed the same writes *)
   mutable adpcm_level : int;  (** the unit's sample being held ({!Y8950_adpcm.level}) *)
   mutable scc : Scc.t option;  (** the cartridge's SCC, read and never written *)
@@ -128,8 +129,10 @@ let y8950_at ~at registers =
   Opl.sample chip;
   chip
 
-let y8950_enabled chip =
-  Y8950.output_enabled (Opl.register chip Y8950.reg_io_control) (Opl.register chip Y8950.reg_io_data)
+type y8950 = { registers : Bytes.t; adpcm : Y8950_adpcm.t; periphery : Y8950.periphery }
+
+let y8950_enabled periphery chip =
+  Y8950.output_enabled periphery (Opl.register chip Y8950.reg_io_control) (Opl.register chip Y8950.reg_io_data)
 
 let any_fm t = t.music <> None || t.fmpac <> None || t.y8950 <> None
 
@@ -143,8 +146,9 @@ let create ?music ?fmpac ?y8950 ?scc ~rate ~now ~psg ~click () =
   let tick = now / Psg.tick_cycles in
   let music = Option.map (resume_at ~at:now) music in
   let fmpac = Option.map (resume_at ~at:now) fmpac in
-  let adpcm = Option.map snd y8950 in
-  let y8950 = Option.map (fun (registers, _) -> y8950_at ~at:now registers) y8950 in
+  let adpcm = Option.map (fun y -> y.adpcm) y8950 in
+  let periphery = match y8950 with Some y -> y.periphery | None -> Y8950.Music_module in
+  let y8950 = Option.map (fun y -> y8950_at ~at:now y.registers) y8950 in
   let t =
   { rate;
     first_index = (if first = now then index else index + 1);
@@ -168,7 +172,8 @@ let create ?music ?fmpac ?y8950 ?scc ~rate ~now ~psg ~click () =
     fmpac_level = (match fmpac with Some chip -> fm_level chip | None -> 0);
     y8950;
     y8950_level = (match y8950 with Some chip -> Opl.mix chip | None -> 0);
-    y8950_on = (match y8950 with Some chip -> y8950_enabled chip | None -> false);
+    y8950_on = (match y8950 with Some chip -> y8950_enabled periphery chip | None -> false);
+    y8950_periphery = periphery;
     adpcm;
     adpcm_level = adpcm_level adpcm;
     scc = None;
@@ -319,17 +324,19 @@ let y8950_write t ~at r v =
     catch_up t ~at "Msx_audio.y8950_write";
     Opl.write chip r v;
     Option.iter (fun a -> Y8950_adpcm.write a ~at Y8950_adpcm.no_flags r v) t.adpcm;
-    if r = Y8950.reg_io_control || r = Y8950.reg_io_data then t.y8950_on <- y8950_enabled chip
+    if r = Y8950.reg_io_control || r = Y8950.reg_io_data then
+      t.y8950_on <- y8950_enabled t.y8950_periphery chip
 
 let set_y8950 t ~at chip =
   catch_up t ~at "Msx_audio.set_y8950";
   match chip with
-  | Some (registers, adpcm) ->
+  | Some { registers; adpcm; periphery } ->
     let chip = y8950_at ~at registers in
+    t.y8950_periphery <- periphery;
     let was = any_fm t in
     t.y8950 <- Some chip;
     t.y8950_level <- Opl.mix chip;
-    t.y8950_on <- y8950_enabled chip;
+    t.y8950_on <- y8950_enabled periphery chip;
     t.adpcm <- Some adpcm;
     t.adpcm_level <- Y8950_adpcm.level adpcm;
     if not was then t.music_next <- opll_after at

@@ -116,8 +116,8 @@ let registers () =
   wr y ~at:0 0x18 0x0f;
   wr y ~at:0 0x19 0x05;
   check "every pin an output: they read what they drive" (rd y ~at:0 0x19 = 0xf5);
-  check "the sound pin" (Y8950.output_enabled 0x00 0x00 && Y8950.output_enabled 0x08 0x08
-                         && not (Y8950.output_enabled 0x08 0x00) && Y8950.output_enabled 0x07 0x00)
+  let on = Y8950.output_enabled Music_module in
+  check "the sound pin" (on 0x00 0x00 && on 0x08 0x08 && (not (on 0x08 0x00)) && on 0x07 0x00)
 
 (* --- the cartridge in a machine *)
 

@@ -99,7 +99,11 @@ type cart_mapper =
 (* Cartridge slot 1. The NMS 8250's is empty; a PAC or an FM-PAC answers in
    its page 1 (openMSX puts the "pac" and "fmpac" extensions in slot 1 when
    slot 2 holds a cart). *)
-type slot1 = Empty_slot1 | Pac_slot1 of Pac.t | Fmpac_slot1 of Fmpac.t
+type slot1 =
+  | Empty_slot1
+  | Pac_slot1 of Pac.t
+  | Fmpac_slot1 of Fmpac.t
+  | Msx_audio_slot1 of Msx_audio_bios.t
 
 (* Where the disk interface sits. An NMS 8250 has it inside, in slot 3-3:
    its ROM in page 1, the WD2793 register window in every page. Slot 2 is
@@ -261,9 +265,11 @@ type t = {
           [msx_music] is false: nothing reaches them. *)
   mutable opll_latch : int;  (** the register number port 0x7C last took *)
   mutable y8950 : Y8950.t option;
-      (** An MSX-AUDIO cartridge's Y8950 behind ports 0xC0/0xC1, when one
-          is plugged ({!insert_msx_audio}). It answers on its ports alone,
-          in no slot, as openMSX's ROM-less "audio" extension. *)
+      (** An MSX-AUDIO cartridge's Y8950, when one is plugged
+          ({!insert_msx_audio}). Without the BIOS it answers on 0xC0/0xC1
+          alone, in no slot, as openMSX's ROM-less "audio" extension; with
+          the BIOS in slot 1, on 0xC0-0xC3 as 0x7FFF turns them on
+          ({!msx_audio_port}). *)
   mutable audio : Msx_audio.t option;
       (** The sound observer {!start_audio} attaches. Not machine state:
           {!serialize} leaves it out, and nothing the machine does reads it. *)
@@ -695,21 +701,23 @@ let fmpac_data m f ~at v =
     Fmpac.set_register f r v
   end
 
-(* Slot 1 answers in page 1 only, and only with a cartridge in it. *)
+(* A PAC or an FM-PAC answers in page 1 only; the MSX-AUDIO BIOS in all
+   four pages. *)
 let slot1_read m page a =
-  if page <> 1 then 0xff
-  else
-    match m.slot1 with
-    | Empty_slot1 -> 0xff
-    | Pac_slot1 p -> Pac.read p a
-    | Fmpac_slot1 f -> Fmpac.read f a
+  match m.slot1 with
+  | Empty_slot1 -> 0xff
+  | Pac_slot1 p -> if page = 1 then Pac.read p a else 0xff
+  | Fmpac_slot1 f -> if page = 1 then Fmpac.read f a else 0xff
+  | Msx_audio_slot1 b -> Msx_audio_bios.read b a
 
 let slot1_write m page a v =
-  if page = 1 then
-    match m.slot1 with
-    | Empty_slot1 -> ()
-    | Pac_slot1 p -> Pac.write p a v
-    | Fmpac_slot1 f -> if Fmpac.is_data a then fmpac_data m f ~at:(mem_cycle m) v else Fmpac.write f a v
+  match m.slot1 with
+  | Empty_slot1 -> ()
+  | Pac_slot1 p -> if page = 1 then Pac.write p a v
+  | Fmpac_slot1 f ->
+    if page = 1 then
+      if Fmpac.is_data a then fmpac_data m f ~at:(mem_cycle m) v else Fmpac.write f a v
+  | Msx_audio_slot1 b -> Msx_audio_bios.write b a v
 
 let disk_rom_size = 0x4000
 let disk_init_entry = 0x4100 (* the "AB" INIT vector; C-BIOS CALLSLTs here *)
@@ -1101,10 +1109,25 @@ let rtc_data_high = 0xf0
    plugged, so BUSY stays high: not ready. *)
 let printer_not_ready = 0x02
 
-(* An MSX-AUDIO's Y8950 at ports 0xC0 (status, latch) and 0xC1 (data);
-   nothing answers there without one. *)
-let msx_audio_read m ~at port =
+(* The Y8950 a port of 0xC0-0xC3 reaches, if any. Without the MSX-AUDIO
+   BIOS it answers at 0xC0 (status, latch) and 0xC1 (data), as openMSX's
+   "audio" extension. With the BIOS in slot 1 each pair answers only while
+   0x7FFF turns it on, 0xC2/0xC3 like 0xC0/0xC1 (openMSX
+   PanasonicAudioPeriphery::setIOPorts). *)
+let msx_audio_port m port =
   match m.y8950 with
+  | None -> None
+  | Some y ->
+    let pair_c0 = port land 0xfe = 0xc0 in
+    let on =
+      match m.slot1 with
+      | Msx_audio_slot1 b -> if pair_c0 then Msx_audio_bios.c0_ports b else Msx_audio_bios.c2_ports b
+      | Empty_slot1 | Pac_slot1 _ | Fmpac_slot1 _ -> pair_c0
+    in
+    if on then Some y else None
+
+let msx_audio_read m ~at port =
+  match msx_audio_port m port with
   | None -> 0xff
   | Some y ->
     let at = Z80.t_states m.cpu + at in
@@ -1136,7 +1159,7 @@ let port_read m ~at port =
   | 0xFC | 0xFD | 0xFE | 0xFF ->
     m.mapper.(port land 3) lor (lnot (mapper_mask m) land 0xff)
   | 0xA2 -> psg_read m
-  | 0xC0 | 0xC1 -> msx_audio_read m ~at port
+  | 0xC0 | 0xC1 | 0xC2 | 0xC3 -> msx_audio_read m ~at port
   | _ -> 0xff
 
 (* The T-state of a port access [at] cycles into the instruction in
@@ -1196,7 +1219,7 @@ let port_write m ~at port v =
     if m.msx_music then m.opll_latch <- v land 0xff;
     (match m.slot1 with
      | Fmpac_slot1 f when Fmpac.ports_enabled f -> Fmpac.set_latch f v
-     | Fmpac_slot1 _ | Pac_slot1 _ | Empty_slot1 -> ())
+     | Fmpac_slot1 _ | Pac_slot1 _ | Empty_slot1 | Msx_audio_slot1 _ -> ())
   | 0x7D ->
     if m.msx_music && m.opll_latch < Ym2413.registers then begin
       let r = Ym2413.canonical m.opll_latch in
@@ -1207,10 +1230,10 @@ let port_write m ~at port v =
     end;
     (match m.slot1 with
      | Fmpac_slot1 f when Fmpac.ports_enabled f -> fmpac_data m f ~at:(access_cycle m ~at) v
-     | Fmpac_slot1 _ | Pac_slot1 _ | Empty_slot1 -> ())
-  | 0xC0 -> (match m.y8950 with Some y -> Y8950.write_address y v | None -> ())
-  | 0xC1 -> (
-    match m.y8950 with
+     | Fmpac_slot1 _ | Pac_slot1 _ | Empty_slot1 | Msx_audio_slot1 _ -> ())
+  | 0xC0 | 0xC2 -> (match msx_audio_port m port with Some y -> Y8950.write_address y v | None -> ())
+  | 0xC1 | 0xC3 -> (
+    match msx_audio_port m port with
     | None -> ()
     | Some y ->
       let at = access_cycle m ~at in
@@ -1411,33 +1434,26 @@ let load_cartridge ?mapper t rom =
    cart asks to be booted, and the BIOS RAM search finds it on its own. *)
 (* The sound observer follows slot 1: an FM-PAC plugged is mixed from the
    T-state it went in, one removed no longer. *)
+let fmpac_for_audio t =
+  match t.slot1 with
+  | Fmpac_slot1 f -> Some (Fmpac.registers f)
+  | Pac_slot1 _ | Empty_slot1 | Msx_audio_slot1 _ -> None
+
+(* What the sound observer starts an MSX-AUDIO from at T-state [at]: the
+   registers, a copy of the ADPCM unit and the cartridge kind. *)
+let y8950_for_audio t ~at =
+  Option.map
+    (fun y ->
+      { Msx_audio.registers = Y8950.register_file y; adpcm = Y8950.adpcm_at y ~at; periphery = Y8950.periphery y })
+    t.y8950
+
+(* The sound observer follows the cartridges: an FM-PAC or an MSX-AUDIO
+   plugged is mixed from the T-state it went in, one removed no longer. A
+   chip still plugged is left alone, so its notes play on. *)
 let slot1_changed t =
   match t.audio with
   | None -> ()
-  | Some a ->
-    Msx_audio.set_fmpac a ~at:(Z80.t_states t.cpu)
-      (match t.slot1 with
-       | Fmpac_slot1 f -> Some (Fmpac.registers f)
-       | Pac_slot1 _ | Empty_slot1 -> None)
-
-let insert_pac t p =
-  t.slot1 <- Pac_slot1 p;
-  slot1_changed t
-
-let insert_fmpac t f =
-  t.slot1 <- Fmpac_slot1 f;
-  slot1_changed t
-
-let eject_slot1 t =
-  t.slot1 <- Empty_slot1;
-  slot1_changed t
-
-let slot1 t = t.slot1
-
-(* What the sound observer starts an MSX-AUDIO from at T-state [at]: the
-   registers and a copy of the ADPCM unit. *)
-let y8950_for_audio t ~at =
-  Option.map (fun y -> (Y8950.register_file y, Y8950.adpcm_at y ~at)) t.y8950
+  | Some a -> Msx_audio.set_fmpac a ~at:(Z80.t_states t.cpu) (fmpac_for_audio t)
 
 let msx_audio_changed t =
   match t.audio with
@@ -1446,11 +1462,33 @@ let msx_audio_changed t =
     let at = Z80.t_states t.cpu in
     Msx_audio.set_y8950 a ~at (y8950_for_audio t ~at)
 
-let insert_msx_audio t =
-  t.y8950 <- Some (Y8950.create ());
+let has_msx_audio_bios t =
+  match t.slot1 with Msx_audio_slot1 _ -> true | Empty_slot1 | Pac_slot1 _ | Fmpac_slot1 _ -> false
+
+(* The MSX-AUDIO with its BIOS is a slot 1 cartridge: whatever takes slot
+   1 takes it out, chip and all. *)
+let set_slot1 t s =
+  let audio_out = has_msx_audio_bios t in
+  if audio_out then t.y8950 <- None;
+  t.slot1 <- s;
+  slot1_changed t;
+  if audio_out then msx_audio_changed t
+
+let insert_pac t p = set_slot1 t (Pac_slot1 p)
+let insert_fmpac t f = set_slot1 t (Fmpac_slot1 f)
+let eject_slot1 t = set_slot1 t Empty_slot1
+let slot1 t = t.slot1
+
+let insert_msx_audio ?bios t =
+  (match bios with
+   | Some b -> set_slot1 t (Msx_audio_slot1 b)
+   | None -> if has_msx_audio_bios t then set_slot1 t Empty_slot1);
+  let periphery : Y8950.periphery = match bios with Some _ -> Panasonic | None -> Music_module in
+  t.y8950 <- Some (Y8950.create ~periphery ());
   msx_audio_changed t
 
 let eject_msx_audio t =
+  if has_msx_audio_bios t then set_slot1 t Empty_slot1;
   t.y8950 <- None;
   msx_audio_changed t
 
@@ -2685,11 +2723,7 @@ let frame_number t = t.frames
 let start_audio t ~rate =
   let music = if t.msx_music then Some t.opll else None in
   let scc = Option.map (fun w -> (t.scc, w)) (scc_weight t.cart_mapper) in
-  let fmpac =
-    match t.slot1 with
-    | Fmpac_slot1 f -> Some (Fmpac.registers f)
-    | Pac_slot1 _ | Empty_slot1 -> None
-  in
+  let fmpac = fmpac_for_audio t in
   let now = Z80.t_states t.cpu in
   let y8950 = y8950_for_audio t ~at:now in
   t.audio <-
@@ -2825,6 +2859,7 @@ let max_mapper_code r = if State_codec.version r >= 11 then 12 else 8
 let slot1_empty = 0
 let slot1_pac = 1
 let slot1_fmpac = 2
+let slot1_msx_audio = 3  (* format 16 *)
 
 (* Format 13's disk interface tags. *)
 let interface_none = 0
@@ -2933,7 +2968,10 @@ let serialize t =
      Pac.write_state w p
    | Fmpac_slot1 f ->
      State_codec.put_int w slot1_fmpac;
-     Fmpac.write_state w f);
+     Fmpac.write_state w f
+   | Msx_audio_slot1 b ->
+     State_codec.put_int w slot1_msx_audio;
+     Msx_audio_bios.write_state w b);
   (* v13: the disk interface, and the secondary slot register each pending
      return puts back. *)
   (match t.disk_interface with
@@ -3125,6 +3163,8 @@ let restore_with_reader reader state =
          if tag = slot1_empty then Empty_slot1
          else if tag = slot1_pac then Pac_slot1 (Pac.read_state r)
          else if tag = slot1_fmpac then Fmpac_slot1 (Fmpac.read_state r)
+         else if tag = slot1_msx_audio && State_codec.version r >= 16 then
+           Msx_audio_slot1 (Msx_audio_bios.read_state r)
          else State_codec.fail "invalid slot 1 cartridge");
     if State_codec.version r >= 13 then begin
       t.disk_interface <-
@@ -3162,9 +3202,12 @@ let restore_with_reader reader state =
          are there the machine stays wired so. *)
       t.disk_interface <-
         (if Bytes.length t.disk > 0 && Bytes.length t.cart > 0 then Cart_interface else No_interface);
-    (* Before v14 no MSX-AUDIO could be plugged. *)
+    (* Before v14 no MSX-AUDIO could be plugged. With its BIOS (v16) it is
+       the slot 1 cartridge, a Panasonic FS-CA1. *)
+    let bios = has_msx_audio_bios t in
     if State_codec.version r >= 14 && State_codec.get_bool r then
-      t.y8950 <- Some (Y8950.read_state r);
+      t.y8950 <- Some (Y8950.read_state r ~periphery:(if bios then Panasonic else Music_module));
+    if bios && Option.is_none t.y8950 then State_codec.fail "MSX-AUDIO BIOS without its Y8950";
     (* Before v15 the ADPCM unit was not saved: it never left its reset. *)
     if State_codec.version r >= 15 then
       Option.iter (fun y -> Y8950.read_adpcm_state r y ~at:(Z80.t_states t.cpu)) t.y8950;

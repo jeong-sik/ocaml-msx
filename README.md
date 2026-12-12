@@ -30,7 +30,10 @@ MSX-AUDIO(Y8950)는 `Msx.insert_msx_audio`, `boot.exe --msx-audio` 로 꽂는다
 FM 9채널과 리듬, 타이머 둘, 상태 플래그, IRQ 가 돈다.
 ADPCM 은 샘플 메모리 256KB 를 쓰고, 메모리의 샘플과 CPU 가 0Fh 로 보내는 바이트를 둘 다 튼다.
 8비트 DAC(포트 0x0A)는 없고, 13비트 DAC(R#15-17)는 값만 받고 소리를 내지 않는다.
-MSX-AUDIO BIOS 는 싣지 않는다. 확장 BIOS 로 MSX-AUDIO 를 찾는 소프트웨어는 못 찾는다.
+MSX-AUDIO BIOS 는 저작권이 있어 저장소에 없다. BIOS 없이도 기계는 돈다. 이때 확장 BIOS 로 MSX-AUDIO 를 찾는 소프트웨어는 못 찾는다.
+BIOS ROM(Panasonic FS-CA1, 128KB)을 주면 `Msx.insert_msx_audio ~bios`, `boot.exe --msx-audio-bios ROM` 로 슬롯 1 에 꽂는다.
+슬롯 1 을 쓰므로 PAC·FM-PAC 과 같이 못 꽂는다. 32KB 뱅크 넷(0x7FFE), 뱅크 0 의 RAM 4KB, 포트 켜기(0x7FFF)가 있다.
+이 카트에서는 0xC0·0xC1 과 0xC2·0xC3 이 BIOS 가 0x7FFF 로 켠 뒤에만 Y8950 에 닿는다. I/O 핀 3 이 낮으면 소리가 난다.
 `Msx.take_audio` 는 지난번 뒤로 끝난 샘플을 16비트 모노로 돌려준다.
 `Msx.wav_header` 는 그 샘플 앞에 붙일 WAV 헤더다.
 소리를 켜든 끄든 기계가 가는 길과 세이브 스테이트 바이트는 같다.

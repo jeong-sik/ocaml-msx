@@ -97,6 +97,7 @@ let pac_path = ref ""
 let fmpac_rom = ref ""
 let fmpac_sram = ref ""
 let msx_audio = ref false
+let msx_audio_bios = ref ""
 
 let contains_sub hay needle =
   let n = String.length needle and m = String.length hay in
@@ -199,6 +200,9 @@ let () =
       ( "--msx-audio",
         Arg.Set msx_audio,
         "  ROM 없는 MSX-AUDIO(Y8950)를 포트 0xC0·0xC1 에. 슬롯을 차지하지 않는다" );
+      ( "--msx-audio-bios",
+        Arg.Set_string msx_audio_bios,
+        "ROM  MSX-AUDIO BIOS(Panasonic FS-CA1, 128KB)를 슬롯 1 에, Y8950 과 함께. 포트는 BIOS 가 켠다" );
       ( "--no-msx-music",
         Arg.Clear msx_music,
         "  MSX-MUSIC 없이 (기본은 --roms 의 cbios_music.rom 을 슬롯 3-1 에)" );
@@ -218,7 +222,17 @@ let () =
     Msx.create_with ~msx_music:!msx_music ~machine:{ ram_kb = 512; vram_kb = 128; roms }
   in
   if !rtc_time <> "" then Msx.set_rtc_time t (parse_rtc_time !rtc_time);
-  if !msx_audio then begin
+  if !msx_audio_bios <> "" then begin
+    if !pac_path <> "" || !fmpac_rom <> "" then
+      failwith "--msx-audio-bios takes slot 1: it cannot be used with --pac or --fmpac";
+    if !msx_audio then failwith "--msx-audio-bios plugs its own MSX-AUDIO: drop --msx-audio";
+    match Msx_audio_bios.create (Bytes.of_string (read_file !msx_audio_bios)) with
+    | Error e -> Printf.ksprintf failwith "--msx-audio-bios %s: %s" !msx_audio_bios e
+    | Ok bios ->
+      Msx.insert_msx_audio ~bios t;
+      print_endline "msx-audio=slot 1, ports 0xC0-0xC3 as the BIOS turns them on"
+  end
+  else if !msx_audio then begin
     Msx.insert_msx_audio t;
     print_endline "msx-audio=ports 0xC0-0xC1"
   end;

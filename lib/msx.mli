@@ -121,17 +121,24 @@ val insert_ram_cartridge : t -> unit
 
 (** Cartridge slot 1, empty on the NMS 8250. A PAC or an FM-PAC answers in
     its page 1 (0x4000-0x7FFF) only; openMSX puts its "pac" and "fmpac"
-    extensions in slot 1 when slot 2 holds a cart. *)
-type slot1 = Empty_slot1 | Pac_slot1 of Pac.t | Fmpac_slot1 of Fmpac.t
+    extensions in slot 1 when slot 2 holds a cart. The MSX-AUDIO with its
+    BIOS ({!insert_msx_audio}) answers in all four pages. *)
+type slot1 =
+  | Empty_slot1
+  | Pac_slot1 of Pac.t
+  | Fmpac_slot1 of Fmpac.t
+  | Msx_audio_slot1 of Msx_audio_bios.t
 
 val insert_pac : t -> Pac.t -> unit
-(** Plug a PAC SRAM cart into slot 1, in place of what was there. The
+(** Plug a PAC SRAM cart into slot 1, in place of what was there (an
+    MSX-AUDIO with its BIOS comes out whole, Y8950 too). The
     machine shares [Pac.t] with the caller, who can keep the SRAM in a file
     with {!Pac.to_file} when the run ends. *)
 
 val insert_fmpac : t -> Fmpac.t -> unit
-(** Plug an FM-PAC into slot 1. Its YM2413 joins the sound from this
-    T-state on, starting from its registers ({!Msx_audio.set_fmpac}).
+(** Plug an FM-PAC into slot 1, in place of what was there (an MSX-AUDIO
+    with its BIOS comes out whole, Y8950 too). Its YM2413 joins the sound
+    from this T-state on, starting from its registers ({!Msx_audio.set_fmpac}).
 
     MSX-MUSIC ({!create_with}) and an FM-PAC are two chips, as in openMSX:
     0x7FF4/0x7FF5 reach the FM-PAC's alone; ports 0x7C/0x7D reach
@@ -140,26 +147,39 @@ val insert_fmpac : t -> Fmpac.t -> unit
     MSX-MUSIC in the mix (openMSX's volumes 13000 and 9000). *)
 
 val eject_slot1 : t -> unit
-(** Slot 1 empty again. *)
+(** Slot 1 empty again; an MSX-AUDIO with its BIOS comes out whole. *)
 
 val slot1 : t -> slot1
 
-val insert_msx_audio : t -> unit
-(** Plug an MSX-AUDIO cartridge with no ROM: the Y8950 ({!Y8950}) of
-    openMSX's "audio" extension, without that extension's 8-bit DAC on
-    port 0x0A and its MIDI ports, on ports 0xC0 (latch, status) and 0xC1
-    (data), from this T-state on, at reset. It takes no slot, so it goes
-    with any cartridge. Software that drives the ports finds the chip by
-    its status (bits 1 and 2 read 1); software that calls the MSX-AUDIO
-    BIOS through the extended BIOS finds nothing, since there is no BIOS.
+val insert_msx_audio : ?bios:Msx_audio_bios.t -> t -> unit
+(** Plug an MSX-AUDIO cartridge, from this T-state on, at reset, in place
+    of the one there was.
+
+    Without [bios] it has no ROM: the Y8950 ({!Y8950}) of openMSX's
+    "audio" extension, without that extension's 8-bit DAC on port 0x0A
+    and its MIDI ports, on ports 0xC0 (latch, status) and 0xC1 (data). It
+    takes no slot, so it goes with any cartridge. Software that drives the
+    ports finds the chip by its status (bits 1 and 2 read 1); software
+    that calls the MSX-AUDIO BIOS through the extended BIOS finds nothing.
+
+    With [bios] it is a Panasonic FS-CA1: the BIOS ROM and its RAM take
+    slot 1 ({!Msx_audio_bios}), in place of a PAC or an FM-PAC, and the
+    chip answers at 0xC0/0xC1 and 0xC2/0xC3 only once the BIOS turns
+    those ports on through 0x7FFF. Its I/O pin 3 lets the sound out when
+    low ({!Y8950.periphery}). The ROM is the operator's; the machine runs
+    without it. The machine shares [Msx_audio_bios.t] (bank, ports, RAM)
+    with the caller: plug a fresh {!Msx_audio_bios.create} for a cartridge
+    at power-on.
+
     A timer or ADPCM flag the chip does not mask pulls the Z80's interrupt
     line, as the VDP's does. The ADPCM unit has 256KB of sample memory
-    ({!Y8950_adpcm}), the size openMSX gives the "audio" extension. The FM
+    ({!Y8950_adpcm}), the size openMSX gives the "audio" extension, with
+    the BIOS too: a real FS-CA1 has 32KB. The FM
     part and the ADPCM unit join the sound ({!Msx_audio.set_y8950}). A
     second call puts a fresh chip in. *)
 
 val eject_msx_audio : t -> unit
-(** Ports 0xC0/0xC1 answer nothing again. *)
+(** Ports 0xC0-0xC3 answer nothing again; with the BIOS, slot 1 is empty. *)
 
 val msx_audio_inserted : t -> bool
 
