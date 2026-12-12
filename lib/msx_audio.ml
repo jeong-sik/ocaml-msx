@@ -10,12 +10,14 @@ let sample_min = -32768
 
 (* The mix is summed in 1/[scale] of a PSG level unit so that every weight
    is a whole number: the key click's 65024/21 asks for 21, the FM-PAC's
-   13/9 of MSX-MUSIC for 9, the Moonsound's mix levels and its two
-   outputs' mean for 32; 63 x 32 holds them all. Scaling every weight by
-   one factor leaves every rounded sample as it was. The PSG and
-   MSX-MUSIC's YM2413 weigh 1, as they did before the click came. The
-   weights below were worked out at 63 and are kept so, times [wide]. *)
-let wide = 32
+   13/9 of MSX-MUSIC for 9, the Moonsound's mix levels (sixteenths), its
+   two sides' mean (halves) and its wave part's 1/32768 against its FM
+   part's 1/4096 (eighths) for 256; 63 x 256 holds them all. Scaling
+   every weight by one factor leaves every rounded sample as it was. The
+   PSG and MSX-MUSIC's YM2413 weigh 1, as they did before the click came.
+   The weights below were worked out at 63 and are kept so, times
+   [wide]. *)
+let wide = 256
 let scale = 63 * wide
 let psg_weight = scale
 let music_weight = scale
@@ -47,26 +49,50 @@ let adpcm_to_opl = 2
    unit (AY8910.cc): 127/128 x 16000/21000 x 4096 = 65024/21 = 195072/63. *)
 let click_high = 195072 * wide
 
-(* The Moonsound's FM part per unit of each of its outputs A and B.
-   openMSX 21.0 gives the Moonsound volume 17000
-   (share/extensions/moonsound.xml) against the PSG's 21000, and scales
-   its YMF262 by 1/4096 (YMF262::getAmplificationFactorImpl), where a
-   channel at full volume is about 4084, as one is here; the YMF278B's
-   mix level starts at -9 dB, 6/16, on both sides (YMF262::reset,
-   setMixLevel 0x1B). The mono mix is the outputs' mean:
-   63 x 32 x 17/21 x 6/16 / 2 = 306. *)
-let moonsound_fm_weight = 306
+(* The Moonsound per unit of each side of its FM part (outputs A and B)
+   and of its wave part, at a mix level of [m] sixteenths. openMSX 21.0
+   gives the Moonsound volume 17000 (share/extensions/moonsound.xml)
+   against the PSG's 21000; it scales the YMF262 by 1/4096
+   (YMF262::getAmplificationFactorImpl), where a channel at full volume
+   is about 4084, as one is here, and the wave part's 16-bit samples by
+   1/32768 (SoundDevice's default). The mono mix is the two sides' mean:
+   63 x 256 x 17/21 / 2 / 16 = 408 for the FM part, an eighth of that
+   for the wave part. *)
+let moonsound_fm_unit = 408
+let moonsound_wave_unit = 51
+
+(* The YMF278B's mix levels F8h (FM) and F9h (wave), bits 0-2 left and
+   3-5 right: 0, -3, -6, .. -18 dB and off, in sixteenths, -3 dB taken as
+   3/4 (YMF262::setMixLevel, YMF278::setMixLevel). They start at 1Bh
+   (-9 dB) and 0. *)
+let mix_sixteenths = [| 16; 12; 8; 6; 4; 3; 2; 0 |]
+let mix_left reg = mix_sixteenths.(reg land 7)
+let mix_right reg = mix_sixteenths.((reg lsr 3) land 7)
+
+(* A grid of [num]/[den] T-states a sample: sample [k] holds from the
+   first T-state at or after [k * num / den], computed without forming the
+   product. *)
+let grid_boundary ~num ~den k = ((k / den) * num) + ((((k mod den) * num) + den - 1) / den)
+
+(* The sample holding T-state [c]: the last k with [grid_boundary k <= c],
+   [floor (c * den / num)]. *)
+let grid_index_at ~num ~den c = ((c / num) * den) + ((c mod num) * den / num)
 
 (* The YMF278B's OPL3 makes a sample every 684 clocks of 33.8688 MHz:
-   13602271/188160 T-states (about 72.29). Sample [k] holds from the
-   first T-state at or after its start. *)
-let opl3_num = 13602271
-let opl3_den = 188160
+   13602271/188160 T-states (about 72.29); its wave part every 768:
+   715909/8820 T-states (about 81.17, 44100 Hz). *)
+let opl3_boundary = grid_boundary ~num:13602271 ~den:188160
+let opl3_index_at = grid_index_at ~num:13602271 ~den:188160
+let wave_boundary = grid_boundary ~num:715909 ~den:8820
+let wave_index_at = grid_index_at ~num:715909 ~den:8820
 
-let opl3_boundary k = ((k / opl3_den) * opl3_num) + ((((k mod opl3_den) * opl3_num) + opl3_den - 1) / opl3_den)
-
-(* The sample holding T-state [c]: the last k with [opl3_boundary k <= c]. *)
-let opl3_index_at c = ((c / opl3_num) * opl3_den) + ((c mod opl3_num) * opl3_den / opl3_num)
+type moon = {
+  opl3 : Opl3.t;
+  wave : Ymf278_synth.t;
+  mutable opl3_index : int;  (** the sample the OPL3 holds *)
+  mutable fm_level : int;  (** its sample, weighted by F8h *)
+  mutable wave_level : int;  (** the wave part's sample, weighted by F9h *)
+}
 
 type t = {
   rate : int;
@@ -95,14 +121,13 @@ type t = {
   mutable adpcm : Y8950_adpcm.t option;  (** a copy of its ADPCM unit, fed the same writes *)
   mutable adpcm_level : int;  (** the unit's sample being held ({!Y8950_adpcm.level}) *)
   mutable scc : Scc.t option;  (** the cartridge's SCC, read and never written *)
-  mutable scc_weight : int;  (** 1/2016 PSG units per SCC level unit: the caller's 1/63 x [wide] *)
+  mutable scc_weight : int;  (** 1/16128 PSG units per SCC level unit: the caller's 1/63 x [wide] *)
   mutable scc_next : int;  (** T-state of its next sample; [max_int] without it *)
   mutable scc_level : int;  (** the SCC sample being held, channels summed *)
   mutable scc_stale : bool;  (** the SCC was written since [scc_level] *)
-  mutable opl3 : Opl3.t option;  (** a Moonsound's FM part *)
-  mutable opl3_index : int;  (** the sample it holds *)
-  mutable opl3_next : int;  (** T-state where its next sample starts; [max_int] without it *)
-  mutable opl3_level : int;  (** its sample being held, weighted *)
+  mutable moon : moon option;  (** a Moonsound *)
+  mutable opl3_next : int;  (** T-state where its OPL3's next sample starts; [max_int] without it *)
+  mutable wave_next : int;  (** and its wave part's *)
 }
 
 (* [j * clock_hz / rate] without forming the product, which passes 2^62
@@ -164,24 +189,35 @@ let y8950_enabled periphery chip =
 
 let any_fm t = t.music <> None || t.fmpac <> None || t.y8950 <> None
 
-let opl3_level chip =
-  let l, r = Opl3.output chip in
-  moonsound_fm_weight * (l + r)
+type moonsound = { fm : Bytes.t; wave : Ymf278.t }
 
-(* The Moonsound's OPL3 holding the sample that holds T-state [at]. *)
-let opl3_from t ~at registers =
+let moon_fm_level (m : moon) =
+  let a, b = Opl3.output m.opl3 and mix = Ymf278_synth.register m.wave Ymf278.reg_fm_mix in
+  moonsound_fm_unit * ((mix_left mix * a) + (mix_right mix * b))
+
+let moon_wave_level (m : moon) =
+  let l, r = Ymf278_synth.output m.wave and mix = Ymf278_synth.register m.wave Ymf278.reg_wave_mix in
+  moonsound_wave_unit * ((mix_left mix * l) + (mix_right mix * r))
+
+(* The Moonsound's OPL3 holding the sample that holds T-state [at], and
+   its wave part about to make the sample after the one that holds it,
+   which is silent: every slot starts off. The wave part's chip is a
+   copy, so what the sound feeds it never reaches the machine's. *)
+let moon_from t ~at { fm; wave } =
   let k = opl3_index_at at in
-  let chip = Opl3.create ~tick:k ~registers in
-  Opl3.sample chip;
-  t.opl3 <- Some chip;
-  t.opl3_index <- k;
+  let opl3 = Opl3.create ~tick:k ~registers:fm in
+  Opl3.sample opl3;
+  let j = wave_index_at at + 1 in
+  let m = { opl3; wave = Ymf278_synth.create ~index:j (Ymf278.copy wave); opl3_index = k; fm_level = 0; wave_level = 0 } in
+  m.fm_level <- moon_fm_level m;
+  t.moon <- Some m;
   t.opl3_next <- opl3_boundary (k + 1);
-  t.opl3_level <- opl3_level chip
+  t.wave_next <- wave_boundary j
 
-let no_opl3 t =
-  t.opl3 <- None;
+let no_moon t =
+  t.moon <- None;
   t.opl3_next <- max_int;
-  t.opl3_level <- 0
+  t.wave_next <- max_int
 
 let adpcm_level = function Some a -> Y8950_adpcm.level a | None -> 0
 
@@ -228,13 +264,12 @@ let create ?music ?fmpac ?y8950 ?scc ?moonsound ~rate ~now ~psg ~click () =
     scc_next = max_int;
     scc_level = 0;
     scc_stale = false;
-    opl3 = None;
-    opl3_index = 0;
+    moon = None;
     opl3_next = max_int;
-    opl3_level = 0 }
+    wave_next = max_int }
   in
   (match scc with Some (chip, weight) -> scc_from t chip ~weight ~at:now | None -> ());
-  Option.iter (opl3_from t ~at:now) moonsound;
+  Option.iter (moon_from t ~at:now) moonsound;
   t
 
 let position t = t.at
@@ -269,7 +304,8 @@ let finish t =
 let level t =
   (psg_weight * Psg.level t.psg) + (music_weight * t.music_level)
   + (fmpac_weight * t.fmpac_level) + t.click
-  + (t.scc_weight * t.scc_level) + t.opl3_level
+  + (t.scc_weight * t.scc_level)
+  + (match t.moon with Some m -> m.fm_level + m.wave_level | None -> 0)
   + (if t.y8950_on then y8950_weight * (t.y8950_level + (adpcm_to_opl * t.adpcm_level)) else 0)
 
 let render t ~until =
@@ -279,7 +315,7 @@ let render t ~until =
      t.scc_stale <- false
    | Some _ | None -> ());
   while t.at < until do
-    let e = min (min (min t.psg_next t.music_next) (min t.scc_next t.opl3_next)) (min t.stop until) in
+    let e = min (min (min t.psg_next t.music_next) (min t.scc_next t.opl3_next)) (min (min t.stop until) t.wave_next) in
     t.sum <- t.sum + (level t * (e - t.at));
     t.at <- e;
     if e = t.stop then finish t;
@@ -317,15 +353,20 @@ let render t ~until =
        | None -> ());
       t.music_next <- e + opll_cycles
     end;
-    if e = t.opl3_next then begin
-      match t.opl3 with
-      | Some chip ->
-        Opl3.sample chip;
-        t.opl3_level <- opl3_level chip;
-        t.opl3_index <- t.opl3_index + 1;
-        t.opl3_next <- opl3_boundary (t.opl3_index + 1)
-      | None -> ()
-    end
+    (match t.moon with
+     | Some m ->
+       if e = t.opl3_next then begin
+         Opl3.sample m.opl3;
+         m.fm_level <- moon_fm_level m;
+         m.opl3_index <- m.opl3_index + 1;
+         t.opl3_next <- opl3_boundary (m.opl3_index + 1)
+       end;
+       if e = t.wave_next then begin
+         Ymf278_synth.sample m.wave;
+         m.wave_level <- moon_wave_level m;
+         t.wave_next <- wave_boundary (Ymf278_synth.index m.wave)
+       end
+     | None -> ())
   done
 
 let catch_up t ~at name =
@@ -410,17 +451,33 @@ let set_y8950 t ~at chip =
     if not (any_fm t) then t.music_next <- max_int
 
 let moonsound_write t ~at r v =
-  match t.opl3 with
+  match t.moon with
   | None -> invalid_arg "Msx_audio.moonsound_write: no Moonsound"
-  | Some chip ->
+  | Some m ->
     catch_up t ~at "Msx_audio.moonsound_write";
-    Opl3.write chip r v
+    Opl3.write m.opl3 r v
 
-let set_moonsound t ~at registers =
+(* A mix level written moves the level being held at once
+   (SoundDevice::setSoftwareVolume). *)
+let moonsound_wave_write t ~at r v =
+  match t.moon with
+  | None -> invalid_arg "Msx_audio.moonsound_wave_write: no Moonsound"
+  | Some m ->
+    catch_up t ~at "Msx_audio.moonsound_wave_write";
+    Ymf278_synth.write m.wave r v;
+    if r = Ymf278.reg_fm_mix then m.fm_level <- moon_fm_level m
+    else if r = Ymf278.reg_wave_mix then m.wave_level <- moon_wave_level m
+
+let moonsound_wave_read t r =
+  match t.moon with
+  | None -> invalid_arg "Msx_audio.moonsound_wave_read: no Moonsound"
+  | Some m -> Ymf278_synth.read m.wave r
+
+let set_moonsound t ~at moonsound =
   catch_up t ~at "Msx_audio.set_moonsound";
-  match registers with
-  | Some registers -> opl3_from t ~at registers
-  | None -> no_opl3 t
+  match moonsound with
+  | Some s -> moon_from t ~at s
+  | None -> no_moon t
 
 (* The canonical RIFF WAVE layout: a "fmt " chunk of 16 bytes for PCM
    (format 1), then the "data" chunk. *)

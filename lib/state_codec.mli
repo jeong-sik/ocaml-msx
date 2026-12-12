@@ -19,7 +19,8 @@ val version : reader -> int
     10 (MSX-MUSIC built in or not, and its ROM), 11 (SCC and SCC+
     cartridges), 12 (the PAC or FM-PAC in slot 1), 13 (the disk interface
     in slot 3-3), 14 (the MSX-AUDIO's Y8950), 15 (its ADPCM unit), 16
-    (the MSX-AUDIO BIOS in slot 1) or 17 (the Moonsound's FM part).
+    (the MSX-AUDIO BIOS in slot 1), 17 (the Moonsound's FM part) or 18
+    (its wave part).
     Bumped when the
     payload layout changes. *)
 val end_of_input : reader -> unit

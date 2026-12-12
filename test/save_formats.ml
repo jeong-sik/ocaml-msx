@@ -18,6 +18,7 @@ let appended = function
   | 15 -> 0  (* its ADPCM unit, with one *)
   | 16 -> 0  (* a new slot 1 tag only *)
   | 17 -> 1  (* whether a Moonsound is plugged *)
+  | 18 -> 0  (* its wave part, with one *)
   | v -> invalid_arg (Printf.sprintf "Save_formats.appended: format %d" v)
 
 let after v =

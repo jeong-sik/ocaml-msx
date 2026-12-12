@@ -337,9 +337,14 @@
 (test
  (name moonsound_test)
  (modules moonsound_test)
- (libraries msx))
+ (libraries msx save_formats))
 
 (library
  (name save_formats)
  (modules save_formats)
  (libraries state_codec))
+
+(test
+ (name moonsound_wave_test)
+ (modules moonsound_wave_test)
+ (libraries msx))

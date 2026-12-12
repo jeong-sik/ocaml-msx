@@ -1,6 +1,6 @@
 (** The MSX's sound as PCM: the PSG, the key click, MSX-MUSIC's YM2413, an
-    FM-PAC's YM2413, a cartridge's Konami SCC and an MSX-AUDIO's Y8950
-    mixed to one output rate.
+    FM-PAC's YM2413, a cartridge's Konami SCC, an MSX-AUDIO's Y8950 and a
+    Moonsound's YMF278B mixed to one output rate.
 
     Time is the Z80's T-state counter, 3579545 a second. Every grid counts
     from T-state 0, never from the moment sound was turned on:
@@ -12,6 +12,9 @@
       72 of its clocks ({!Ym2413}, {!Opl}), and their clock is the Z80's.
     - The SCC makes sample [k] at T-state [32 k] and holds it until
       [32 (k + 1)] ({!Scc}).
+    - The Moonsound's OPL3 makes sample [k] every 684 clocks of 33.8688
+      MHz, its wave part every 768: each from the first T-state at or
+      after [k x 13602271/188160] and [k x 715909/8820].
     - Output sample [j] covers T-states [b j] to [b (j + 1)], where
       [b j = j * 3579545 / rate] (integer division).
 
@@ -37,8 +40,8 @@ val opll_cycles : int
 (** 72: T-states per YM2413 sample. *)
 
 val click_level : bool -> int
-(** The key click's contribution to the mix, in units of 1/2016 of a PSG
-    level: 0 while PPI port C bit 7 is low, 6242304 (6242304/2016 =
+(** The key click's contribution to the mix, in units of 1/16128 of a PSG
+    level: 0 while PPI port C bit 7 is low, 49938432 (49938432/16128 =
     3096.4 PSG units, 0.756 of a PSG channel at volume 15) while it is
     high. The ratio is openMSX 21.0's, as msx_audio.ml derives it. *)
 
@@ -49,9 +52,15 @@ type y8950 = {
 }
 (** An MSX-AUDIO as the mix starts from it. *)
 
+type moonsound = {
+  fm : Bytes.t;  (** the FM part's 512 registers ({!Moonsound.register_file}) *)
+  wave : Ymf278.t;  (** its wave part; the mix keeps a {!Ymf278.copy} *)
+}
+(** A Moonsound as the mix starts from it. *)
+
 val create :
   ?music:int array -> ?fmpac:int array -> ?y8950:y8950 -> ?scc:Scc.t * int ->
-  ?moonsound:Bytes.t -> rate:int -> now:int -> psg:int array -> click:bool -> unit -> t
+  ?moonsound:moonsound -> rate:int -> now:int -> psg:int array -> click:bool -> unit -> t
 (** Sound from T-state [now] on. [psg] holds the PSG registers (R#0-R#13
     are read), [click] whether PPI port C bit 7 is high, [music] the 64
     registers of MSX-MUSIC's YM2413 and [fmpac] those of an FM-PAC's; a
@@ -67,18 +76,19 @@ val create :
     {!Opl.mix} unit (openMSX's volumes 12000 and 21000; see
     msx_audio.ml), the ADPCM unit's {!Y8950_adpcm.level} as two of those
     units, while its cartridge's I/O pin 3 lets them out
-    ({!Y8950.output_enabled}). [moonsound] holds the 512 registers of a
-    Moonsound's FM part ({!Moonsound}): its OPL3 starts as {!Opl3.create}
-    has it at the sample that holds [now], one every 684 clocks of
-    33.8688 MHz (about 72.29 T-states), and the mean of its outputs A and
-    B weighs 17/21 of a PSG level unit per unit at the mix level of -9 dB
-    the chip starts with (openMSX's volumes 17000 and 21000; see
-    msx_audio.ml). The first output sample is the first one that starts at or
+    ({!Y8950.output_enabled}). [moonsound] is a Moonsound: its OPL3
+    starts as {!Opl3.create} has it at the sample that holds [now], its
+    wave part as {!Ymf278_synth.create} has it at the sample after, and
+    the mix keeps the wave part and feeds it the same writes. The mean of
+    the OPL3's outputs A and B weighs 17/21 of a PSG level unit per unit,
+    that of the wave part's left and right 17/168, each at the mix level
+    of its side (F8h and F9h, 0 dB to -18 dB in 3 dB steps, -3 dB taken
+    as 3/4; openMSX's volumes 17000 and 21000; see msx_audio.ml). The first output sample is the first one that starts at or
     after [now]: the one [now] falls inside would cover cycles before sound
     began, and is dropped. Raises [Invalid_argument] unless
     [0 < rate <= clock_hz], [now >= 0], [psg] has at least 14 entries,
     [music] and [fmpac], if given, have 64, [y8950], if given, 256 and
-    [moonsound], if given, 512. *)
+    [moonsound]'s FM part, if given, 512. *)
 
 val render : t -> until:int -> unit
 (** Mix the T-states from {!position} to [until]. Nothing happens when
@@ -144,10 +154,21 @@ val moonsound_write : t -> at:int -> int -> int -> unit
     next sample on. Raises [Invalid_argument] when [at] is before
     {!position}, or without a Moonsound ({!set_moonsound}). *)
 
-val set_moonsound : t -> at:int -> Bytes.t option -> unit
-(** From T-state [at] on, mix a Moonsound's FM part starting from these
-    512 registers (a cartridge was plugged), or none. The chip starts as
-    {!create} starts one. *)
+val moonsound_wave_write : t -> at:int -> int -> int -> unit
+(** [moonsound_wave_write t ~at r v]: the Moonsound's wave register [r]
+    (00h-FFh) takes [v] at T-state [at]. Mixes up to [at] first. A mix
+    level (F8h, F9h) moves the level held at once; the wave part takes
+    any other value from its next sample on. Raises [Invalid_argument]
+    when [at] is before {!position}, or without a Moonsound. *)
+
+val moonsound_wave_read : t -> int -> unit
+(** The Moonsound's wave register [r] was read: R#6 moves the memory
+    address of the copy the mix keeps, as it does the chip's. Raises
+    [Invalid_argument] without a Moonsound. *)
+
+val set_moonsound : t -> at:int -> moonsound option -> unit
+(** From T-state [at] on, mix this Moonsound (one was plugged), or none.
+    The chip starts as {!create} starts one. *)
 
 val take : t -> Bytes.t
 (** The output samples finished since the last [take], 16-bit signed little

@@ -99,6 +99,7 @@ let fmpac_sram = ref ""
 let msx_audio = ref false
 let msx_audio_bios = ref ""
 let moonsound = ref false
+let moonsound_rom = ref ""
 
 let contains_sub hay needle =
   let n = String.length needle and m = String.length hay in
@@ -206,7 +207,10 @@ let () =
         "ROM  MSX-AUDIO BIOS(Panasonic FS-CA1, 128KB)를 슬롯 1 에, Y8950 과 함께. 포트는 BIOS 가 켠다" );
       ( "--moonsound",
         Arg.Set moonsound,
-        "  Moonsound(YMF278B)의 FM 부분(OPL3)을 포트 0xC4-0xC7 에. 슬롯을 차지하지 않는다" );
+        "  Moonsound(YMF278B)를 꽂는다: FM 부분(OPL3)을 포트 0xC4-0xC7, 웨이브 부분을 0x7E/0x7F 에. 슬롯을 차지하지 않는다" );
+      ( "--moonsound-rom",
+        Arg.Set_string moonsound_rom,
+        "ROM  Moonsound 를 웨이브 ROM(YRW801, 2MB)과 함께 꽂는다 (--moonsound 를 포함한다)" );
       ( "--no-msx-music",
         Arg.Clear msx_music,
         "  MSX-MUSIC 없이 (기본은 --roms 의 cbios_music.rom 을 슬롯 3-1 에)" );
@@ -240,9 +244,17 @@ let () =
     Msx.insert_msx_audio t;
     print_endline "msx-audio=ports 0xC0-0xC1"
   end;
-  if !moonsound then begin
-    Msx.insert_moonsound t;
-    print_endline "moonsound=FM on ports 0xC4-0xC7"
+  if !moonsound || !moonsound_rom <> "" then begin
+    let rom =
+      if !moonsound_rom = "" then None
+      else
+        match Ymf278.rom_of_bytes (Bytes.of_string (read_file !moonsound_rom)) with
+        | Ok rom -> Some rom
+        | Error e -> Printf.ksprintf failwith "--moonsound-rom %s: %s" !moonsound_rom e
+    in
+    Msx.insert_moonsound ?rom t;
+    Printf.printf "moonsound=FM on ports 0xC4-0xC7, wave on 0x7E/0x7F, %s\n"
+      (if Option.is_some rom then "YRW801 ROM" else "no wave ROM")
   end;
   (* [begin..end] bounds the then-branch: without it the [let mapper = .. in]
      swallows every following statement (run loop, prints), so a no-cart boot

@@ -271,8 +271,9 @@ type t = {
           the BIOS in slot 1, on 0xC0-0xC3 as 0x7FFF turns them on
           ({!msx_audio_port}). *)
   mutable moonsound : Moonsound.t option;
-      (** A Moonsound's YMF278B, FM part on ports 0xC4-0xC7, when one is
-          plugged ({!insert_moonsound}). It takes no slot. *)
+      (** A Moonsound's YMF278B, FM part on ports 0xC4-0xC7 and wave part
+          on 0x7E/0x7F, when one is plugged ({!insert_moonsound}). It
+          takes no slot. *)
   mutable audio : Msx_audio.t option;
       (** The sound observer {!start_audio} attaches. Not machine state:
           {!serialize} leaves it out, and nothing the machine does reads it. *)
@@ -1143,6 +1144,17 @@ let moonsound_read m ~at port =
   | None -> 0xff
   | Some s -> if port land 1 = 0 then Moonsound.read_status s ~at:(Z80.t_states m.cpu + at) else Moonsound.read_data s
 
+(* Its wave part at 0x7E/0x7F: 0x7E reads FFh ("read latch, not
+   supported"), 0x7F the selected register. A read of R#6 moves the
+   memory address, in the sound's copy too. *)
+let moonsound_wave_port_read m ~at port =
+  match m.moonsound with
+  | None -> 0xff
+  | Some _ when port land 1 = 0 -> 0xff
+  | Some s ->
+    Option.iter (fun a -> Msx_audio.moonsound_wave_read a (Moonsound.wave_latch s)) m.audio;
+    Moonsound.wave_read s ~at:(Z80.t_states m.cpu + at)
+
 let port_read m ~at port =
   match port land 0xff with
   | 0x90 | 0x91 | 0x92 | 0x93 | 0x94 | 0x95 | 0x96 | 0x97 -> printer_not_ready
@@ -1171,6 +1183,7 @@ let port_read m ~at port =
   | 0xA2 -> psg_read m
   | 0xC0 | 0xC1 | 0xC2 | 0xC3 -> msx_audio_read m ~at port
   | 0xC4 | 0xC5 | 0xC6 | 0xC7 -> moonsound_read m ~at port
+  | 0x7E | 0x7F -> moonsound_wave_port_read m ~at port
   | _ -> 0xff
 
 (* The T-state of a port access [at] cycles into the instruction in
@@ -1265,6 +1278,14 @@ let port_write m ~at port v =
        | None -> ()
        | Some a -> Msx_audio.moonsound_write a ~at (Moonsound.data_register s) v);
       Moonsound.write_data s ~at v)
+  | 0x7E -> Option.iter (fun s -> Moonsound.wave_select s ~at:(access_cycle m ~at) v) m.moonsound
+  | 0x7F -> (
+    match m.moonsound with
+    | Some s when Moonsound.new2 s ->
+      let at = access_cycle m ~at in
+      Option.iter (fun a -> Msx_audio.moonsound_wave_write a ~at (Moonsound.wave_latch s) v) m.audio;
+      Moonsound.wave_write s ~at v
+    | Some _ | None -> ())
   | 0xFC | 0xFD | 0xFE | 0xFF ->
     mapper_writes.(port land 3) <- mapper_writes.(port land 3) + 1;
     m.mapper.(port land 3) <- v land mapper_mask m
@@ -1519,14 +1540,16 @@ let eject_msx_audio t =
 
 let msx_audio_inserted t = t.y8950 <> None
 
+let moonsound_for_audio s = { Msx_audio.fm = Moonsound.register_file s; wave = Moonsound.wave s }
+
 let moonsound_changed t =
   match t.audio with
   | None -> ()
   | Some a ->
-    Msx_audio.set_moonsound a ~at:(Z80.t_states t.cpu) (Option.map Moonsound.register_file t.moonsound)
+    Msx_audio.set_moonsound a ~at:(Z80.t_states t.cpu) (Option.map moonsound_for_audio t.moonsound)
 
-let insert_moonsound t =
-  t.moonsound <- Some (Moonsound.create ());
+let insert_moonsound ?rom t =
+  t.moonsound <- Some (Moonsound.create ?rom ());
   moonsound_changed t
 
 let eject_moonsound t =
@@ -2773,7 +2796,7 @@ let start_audio t ~rate =
   let fmpac = fmpac_for_audio t in
   let now = Z80.t_states t.cpu in
   let y8950 = y8950_for_audio t ~at:now in
-  let moonsound = Option.map Moonsound.register_file t.moonsound in
+  let moonsound = Option.map moonsound_for_audio t.moonsound in
   t.audio <-
     Some
       (Msx_audio.create ?music ?fmpac ?y8950 ?scc ?moonsound ~rate ~now ~psg:t.psg
@@ -3047,7 +3070,7 @@ let serialize t =
      Y8950.write_state w y);
   (* v15: its ADPCM unit *)
   Option.iter (Y8950.write_adpcm_state w) t.y8950;
-  (* v17: a Moonsound's FM part, when one is plugged *)
+  (* v17: a Moonsound's FM part, when one is plugged; v18: its wave part *)
   (match t.moonsound with
    | None -> State_codec.put_bool w false
    | Some s ->
@@ -3267,9 +3290,10 @@ let restore_with_reader reader state =
     (* Before v15 the ADPCM unit was not saved: it never left its reset. *)
     if State_codec.version r >= 15 then
       Option.iter (fun y -> Y8950.read_adpcm_state r y ~at:(Z80.t_states t.cpu)) t.y8950;
-    (* Before v17 no Moonsound could be plugged. *)
+    (* Before v17 no Moonsound could be plugged; before v18 its wave part
+       was not saved. *)
     if State_codec.version r >= 17 && State_codec.get_bool r then
-      t.moonsound <- Some (Moonsound.read_state r ~at:(Z80.t_states t.cpu));
+      t.moonsound <- Some (Moonsound.read_state r ~at:(Z80.t_states t.cpu) ~wave:(State_codec.version r >= 18));
     State_codec.end_of_input r;
     Ok t
   with State_codec.Invalid_state message -> Error message
