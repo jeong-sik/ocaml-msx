@@ -186,8 +186,10 @@ let () =
      channel anchors and latched levels, 8 bytes each; v12 the slot 1
      cartridge's tag (8 bytes, none here); v13 the disk interface's tag (8
      bytes, none here; no inter-slot return is pending); v14 whether an
-     MSX-AUDIO is plugged (1 byte, none here). *)
-  let v14_bytes = 1 in
+     MSX-AUDIO is plugged (1 byte, none here); v15 its ADPCM unit (nothing
+     without one). *)
+  let v15_bytes = 0 in
+  let v14_bytes = 1 + v15_bytes in
   let v13_bytes = 8 + v14_bytes in
   let v12_bytes = 8 + v13_bytes in
   let v11_bytes = (8 + (8 * ((5 * 32) + (5 * 3) + 3 + (5 * 3)))) + v12_bytes in
@@ -201,6 +203,7 @@ let () =
   check_legacy 11 v12_bytes t;
   check_legacy 12 v13_bytes t;
   check_legacy 13 v14_bytes t;
+  check_legacy 14 v15_bytes t;
   let t = fresh () in
   Msx.load_disk ~interface_rom:false t (String.init 737280 (fun i -> Char.chr (i land 255)));
   same "mounted disk bytes restored" t (restored t);

@@ -16,8 +16,9 @@ type reader = { input : string; mutable pos : int; version : int }
    interface to slot 3-3 and appends it (none, the stub, a real ROM, or the
    stub still in the slot 2 buffer of a restored older state) and the
    secondary slot each pending inter-slot return puts back. v14 appends the
-   MSX-AUDIO's Y8950, when one is plugged. *)
-let format = 14
+   MSX-AUDIO's Y8950, when one is plugged. v15 appends that Y8950's ADPCM
+   unit: its registers, its playback and its 256KB of sample memory. *)
+let format = 15
 let magic_prefix = "OCAML-MSX\000"
 let magic_of version = magic_prefix ^ String.make 1 (Char.chr version)
 let magic = magic_of 2

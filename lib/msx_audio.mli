@@ -43,7 +43,7 @@ val click_level : bool -> int
     is openMSX 21.0's, as msx_audio.ml derives it. *)
 
 val create :
-  ?music:int array -> ?fmpac:int array -> ?y8950:Bytes.t -> ?scc:Scc.t * int -> rate:int ->
+  ?music:int array -> ?fmpac:int array -> ?y8950:Bytes.t * Y8950_adpcm.t -> ?scc:Scc.t * int -> rate:int ->
   now:int -> psg:int array -> click:bool -> unit -> t
 (** Sound from T-state [now] on. [psg] holds the PSG registers (R#0-R#13
     are read), [click] whether PPI port C bit 7 is high, [music] the 64
@@ -54,10 +54,13 @@ val create :
     units per SCC level unit (see {!set_scc}). The PSG starts as
     {!Psg.create} has it at tick [now / 16]; each YM2413 as
     {!Ym2413.resume} has it at sample [now / 72], with keys held on
-    silent. [y8950] holds an MSX-AUDIO's 256 Y8950 registers; its FM part
+    silent. [y8950] holds an MSX-AUDIO's 256 Y8950 registers and its ADPCM
+    unit run up to [now] ({!Y8950.adpcm_at}), which the mix keeps and
+    feeds the same writes; its FM part
     starts as {!Opl.create} has it at sample [now / 72], and weighs 12/21
     of a PSG level unit per {!Opl.mix} unit (openMSX's volumes 12000 and
-    21000; see msx_audio.ml) while its I/O pin 3 lets it out
+    21000; see msx_audio.ml), the ADPCM unit's {!Y8950_adpcm.level} as two
+    of those units, while its I/O pin 3 lets them out
     ({!Y8950.output_enabled}). The first output sample is the first one that starts at or
     after [now]: the one [now] falls inside would cover cycles before sound
     began, and is dropped. Raises [Invalid_argument] unless
@@ -117,10 +120,10 @@ val y8950_write : t -> at:int -> int -> int -> unit
     sample on. Raises [Invalid_argument] when [at] is before {!position},
     or without an MSX-AUDIO ({!set_y8950}). *)
 
-val set_y8950 : t -> at:int -> Bytes.t option -> unit
+val set_y8950 : t -> at:int -> (Bytes.t * Y8950_adpcm.t) option -> unit
 (** From T-state [at] on, mix an MSX-AUDIO's Y8950 starting from these 256
-    registers (a cartridge was plugged), or none. The chip starts as
-    {!create} starts one. *)
+    registers and this ADPCM unit (a cartridge was plugged), or none. The
+    chip starts as {!create} starts one. *)
 
 val take : t -> Bytes.t
 (** The output samples finished since the last [take], 16-bit signed little

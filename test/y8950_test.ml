@@ -190,8 +190,11 @@ let in_machine () =
     check "restored: the timer goes on as in the original"
       (Msx.serialize r = Msx.serialize t && Msx.mem_read r 0x8000 = Msx.mem_read t 0x8000)
 
-(* A state whose Y8950 block (the last one) is changed: the status, the
-   mask. *)
+(* A state whose Y8950 block is changed: the status, the mask. Format 15
+   puts the ADPCM unit after it: 18 integers, a flag and the 256KB memory
+   with its length. *)
+let adpcm_block = (18 * 8) + 1 + 8 + Y8950_adpcm.ram_size
+
 let restore_refusals () =
   let t = machine () in
   Msx.insert_msx_audio t;
@@ -200,7 +203,8 @@ let restore_refusals () =
   let s = Msx.serialize t in
   let header = String.length "OCAML-MSX\000" + 1 + 16 in
   let p = String.sub s header (String.length s - header) in
-  let status_at = String.length p - 32 and mask_at = String.length p - 24 in
+  let block_end = String.length p - adpcm_block in
+  let status_at = block_end - 32 and mask_at = block_end - 24 in
   let forged at v =
     let b = Bytes.of_string p in
     Bytes.set_int64_be b at (Int64.of_int v);

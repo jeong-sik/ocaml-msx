@@ -12,7 +12,8 @@
     registers (format v9), whether MSX-MUSIC is built in and its ROM
     (format v10), the SCC (format v11), the PAC or FM-PAC in slot 1 (format
     v12), the disk interface in slot 3-3 (format v13), the MSX-AUDIO's Y8950
-    (format v14) and device state; file IO belongs to callers. *)
+    (format v14) with its ADPCM unit (format v15) and device state; file IO
+    belongs to callers. *)
 
 type key =
   | Up
@@ -151,9 +152,11 @@ val insert_msx_audio : t -> unit
     with any cartridge. Software that drives the ports finds the chip by
     its status (bits 1 and 2 read 1); software that calls the MSX-AUDIO
     BIOS through the extended BIOS finds nothing, since there is no BIOS.
-    A timer flag the chip does not mask pulls the Z80's interrupt line,
-    as the VDP's does. The FM part joins the sound ({!Msx_audio.set_y8950});
-    the ADPCM unit does nothing yet. A second call puts a fresh chip in. *)
+    A timer or ADPCM flag the chip does not mask pulls the Z80's interrupt
+    line, as the VDP's does. The ADPCM unit has 256KB of sample memory
+    ({!Y8950_adpcm}), the size openMSX gives the "audio" extension. The FM
+    part and the ADPCM unit join the sound ({!Msx_audio.set_y8950}). A
+    second call puts a fresh chip in. *)
 
 val eject_msx_audio : t -> unit
 (** Ports 0xC0/0xC1 answer nothing again. *)
