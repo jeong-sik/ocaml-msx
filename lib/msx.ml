@@ -260,6 +260,10 @@ type t = {
           write-only: nothing the CPU reads depends on these. All 0 while
           [msx_music] is false: nothing reaches them. *)
   mutable opll_latch : int;  (** the register number port 0x7C last took *)
+  mutable y8950 : Y8950.t option;
+      (** An MSX-AUDIO cartridge's Y8950 behind ports 0xC0/0xC1, when one
+          is plugged ({!insert_msx_audio}). It answers on its ports alone,
+          in no slot, as openMSX's ROM-less "audio" extension. *)
   mutable audio : Msx_audio.t option;
       (** The sound observer {!start_audio} attaches. Not machine state:
           {!serialize} leaves it out, and nothing the machine does reads it. *)
@@ -1097,7 +1101,16 @@ let rtc_data_high = 0xf0
    plugged, so BUSY stays high: not ready. *)
 let printer_not_ready = 0x02
 
-let port_read m port =
+(* An MSX-AUDIO's Y8950 at ports 0xC0 (status, latch) and 0xC1 (data);
+   nothing answers there without one. *)
+let msx_audio_read m ~at port =
+  match m.y8950 with
+  | None -> 0xff
+  | Some y ->
+    let at = Z80.t_states m.cpu + at in
+    if port land 1 = 0 then Y8950.read_status y ~at else Y8950.read_data y ~at
+
+let port_read m ~at port =
   match port land 0xff with
   | 0x90 | 0x91 | 0x92 | 0x93 | 0x94 | 0x95 | 0x96 | 0x97 -> printer_not_ready
   | 0xB5 -> Rtc.read m.rtc ~cycle:(Z80.t_states m.cpu) m.rtc_reg lor rtc_data_high
@@ -1123,6 +1136,7 @@ let port_read m port =
   | 0xFC | 0xFD | 0xFE | 0xFF ->
     m.mapper.(port land 3) lor (lnot (mapper_mask m) land 0xff)
   | 0xA2 -> psg_read m
+  | 0xC0 | 0xC1 -> msx_audio_read m ~at port
   | _ -> 0xff
 
 (* The T-state of a port access [at] cycles into the instruction in
@@ -1194,6 +1208,16 @@ let port_write m ~at port v =
     (match m.slot1 with
      | Fmpac_slot1 f when Fmpac.ports_enabled f -> fmpac_data m f ~at:(access_cycle m ~at) v
      | Fmpac_slot1 _ | Pac_slot1 _ | Empty_slot1 -> ())
+  | 0xC0 -> (match m.y8950 with Some y -> Y8950.write_address y v | None -> ())
+  | 0xC1 -> (
+    match m.y8950 with
+    | None -> ()
+    | Some y ->
+      let at = access_cycle m ~at in
+      (match m.audio with
+       | None -> ()
+       | Some a -> Msx_audio.y8950_write a ~at (Y8950.latch y) v);
+      Y8950.write_data y ~at v)
   | 0xFC | 0xFD | 0xFE | 0xFF ->
     mapper_writes.(port land 3) <- mapper_writes.(port land 3) + 1;
     m.mapper.(port land 3) <- v land mapper_mask m
@@ -1256,7 +1280,7 @@ let create_with ~msx_music ~machine =
           (!instr_count, a, v land 0xff, Z80.dump_pc m.cpu) :: !watch_mem_log
     | None -> () in
   let pin ~at p =
-    match !m_ref with Some m -> vdp_catch_up m ~at; port_read m p | None -> 0xff
+    match !m_ref with Some m -> vdp_catch_up m ~at; port_read m ~at p | None -> 0xff
   in
   let pout ~at p v =
     match !m_ref with Some m -> vdp_catch_up m ~at; port_write m ~at p v | None -> ()
@@ -1308,6 +1332,7 @@ let create_with ~msx_music ~machine =
       music_rom;
       opll = Array.make Ym2413.registers 0;
       opll_latch = 0;
+      y8950 = None;
       audio = None;
       joy1 = joystick_idle;
       cassette = None;
@@ -1408,6 +1433,21 @@ let eject_slot1 t =
   slot1_changed t
 
 let slot1 t = t.slot1
+
+let msx_audio_changed t =
+  match t.audio with
+  | None -> ()
+  | Some a -> Msx_audio.set_y8950 a ~at:(Z80.t_states t.cpu) (Option.map Y8950.register_file t.y8950)
+
+let insert_msx_audio t =
+  t.y8950 <- Some (Y8950.create ());
+  msx_audio_changed t
+
+let eject_msx_audio t =
+  t.y8950 <- None;
+  msx_audio_changed t
+
+let msx_audio_inserted t = t.y8950 <> None
 
 let insert_ram_cartridge t =
   t.cart <- Bytes.make ram_cart_bytes '\xff';
@@ -2535,7 +2575,7 @@ let set_key t k ~pressed =
     true
   | Unmapped -> false
 
-let port_in t port = port_read t port
+let port_in t port = port_read t ~at:0 port
 let port_out t port v = port_write t ~at:0 port v
 
 let ldirvm_log = ref false
@@ -2568,11 +2608,19 @@ let step t ~frames =
          를 올리고 그 intr 가 재진입을 부르는 자기유지 폭풍의 연료가 됐다
          (실측 09-11: 64명령 안에 KEYINT 2.5바퀴, PUSH12/POP12 가 FDC 창을
          유린). fdc.intr 는 0x7FFF 폴링 비트용 상태로만 남는다. *)
-      let irq_used = if Vdp.int_active t.vdp then Z80.interrupt t.cpu else 0 in
+      (* An MSX-AUDIO's Y8950 drives the same line (the cartridge's /INT
+         pin): low from the T-state a timer flag it does not mask is set. *)
+      let vdp_irq = Vdp.int_active t.vdp in
+      let y8950_irq =
+        match t.y8950 with
+        | Some y -> Z80.t_states t.cpu >= Y8950.irq_from y
+        | None -> false
+      in
+      let irq_used = if vdp_irq || y8950_irq then Z80.interrupt t.cpu else 0 in
       (* The acknowledge comes before the instruction: port cycles count
          from the instruction start. *)
       if irq_used > 0 then begin
-        Vdp.interrupt_accepted t.vdp;
+        if vdp_irq then Vdp.interrupt_accepted t.vdp;
         ignore (Vdp.advance t.vdp ~cycles:irq_used)
       end;
       let pc0 = Z80.dump_pc t.cpu in
@@ -2634,9 +2682,10 @@ let start_audio t ~rate =
     | Fmpac_slot1 f -> Some (Fmpac.registers f)
     | Pac_slot1 _ | Empty_slot1 -> None
   in
+  let y8950 = Option.map Y8950.register_file t.y8950 in
   t.audio <-
     Some
-      (Msx_audio.create ?music ?fmpac ?scc ~rate ~now:(Z80.t_states t.cpu) ~psg:t.psg
+      (Msx_audio.create ?music ?fmpac ?y8950 ?scc ~rate ~now:(Z80.t_states t.cpu) ~psg:t.psg
          ~click:(key_click t) ())
 
 let take_audio t =
@@ -2895,6 +2944,12 @@ let serialize t =
         State_codec.put_bool w true;
         State_codec.put_int w s)
     t.rst30_pending;
+  (* v14: the MSX-AUDIO's Y8950, when one is plugged. *)
+  (match t.y8950 with
+   | None -> State_codec.put_bool w false
+   | Some y ->
+     State_codec.put_bool w true;
+     Y8950.write_state w y);
   State_codec.finish w
 
 let restore_with_reader reader state =
@@ -3098,6 +3153,9 @@ let restore_with_reader reader state =
          are there the machine stays wired so. *)
       t.disk_interface <-
         (if Bytes.length t.disk > 0 && Bytes.length t.cart > 0 then Cart_interface else No_interface);
+    (* Before v14 no MSX-AUDIO could be plugged. *)
+    if State_codec.version r >= 14 && State_codec.get_bool r then
+      t.y8950 <- Some (Y8950.read_state r);
     State_codec.end_of_input r;
     Ok t
   with State_codec.Invalid_state message -> Error message

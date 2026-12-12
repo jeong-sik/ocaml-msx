@@ -32,8 +32,15 @@
  (libraries lfsr))
 
 (library
+ (name oplcore)
+ (public_name ocaml-msx.oplcore)
+ (wrapped false)
+ (modules opl opl_tables)
+ (libraries lfsr))
+
+(library
  (name msx)
  (public_name ocaml-msx.msx)
  (wrapped false)
- (modules msx cassette rtc disk_fat12 sha1 rom_db psg msx_audio scc scc_plus pac fmpac)
- (libraries z80core vdpcore state_codec ym2413core lfsr))
+ (modules msx cassette rtc disk_fat12 sha1 rom_db psg msx_audio scc scc_plus pac fmpac y8950)
+ (libraries z80core vdpcore state_codec ym2413core oplcore lfsr))

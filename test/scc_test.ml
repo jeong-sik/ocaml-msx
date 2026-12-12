@@ -687,9 +687,9 @@ let reenvelope version payload =
 
 (* What format 11 appends: the SCC+ mode register and the SCC; then what
    later formats append (format 12's empty slot 1 tag, format 13's disk
-   interface tag). *)
+   interface tag, format 14's MSX-AUDIO flag). *)
 let v11_bytes = 8 + (8 * ((5 * 32) + (5 * 3) + 3 + (5 * 3)))
-let after_v11 = 8 + 8
+let after_v11 = 8 + 8 + 1
 
 let as_format_10 state =
   reenvelope 10 (String.sub state header (String.length state - header - v11_bytes - after_v11))

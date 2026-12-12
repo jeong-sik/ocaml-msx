@@ -137,10 +137,10 @@ let wrap v p = Printf.sprintf "OCAML-MSX\000%c" (Char.chr v) ^ Digest.string p ^
 
 (* Format 13 appends the interface tag (8 bytes) and, per pending inter-slot
    return, a flag (1 byte while the return has no secondary slot to put
-   back); [after_v13] is what later formats append after that (none yet).
-   A format 12 state is the same machine without them, so an older build's
-   bytes are these cut. *)
-let after_v13 = 0
+   back); [after_v13] is what later formats append after that: format 14's
+   MSX-AUDIO flag (1 byte, none here). A format 12 state is the same
+   machine without them, so an older build's bytes are these cut. *)
+let after_v13 = 1
 let current = State_codec.format
 
 let as_format_12 ?(pending = 0) s =
