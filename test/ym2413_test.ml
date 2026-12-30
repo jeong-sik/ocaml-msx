@@ -316,6 +316,63 @@ let mix () =
   done;
   check "mix is the sum of the outputs" !ok
 
+(* resume: a chip built at sample [i] from the registers of one that ran
+   from reset to [i] plays what that chip plays from there, for notes keyed
+   after [i]: the LFO (vibrato and tremolo here), the envelope counter and
+   the noise (the snare drum reads it) are where [i] steps put them. *)
+let resume () =
+  let outputs t = List.init Ym2413.outputs (Ym2413.output t) in
+  let registers t = Array.init Ym2413.registers (Ym2413.register t) in
+  let setup t =
+    (* vibrato, tremolo, feedback: the user instrument on channel 0; the
+       drums' pitches on channels 6-8 *)
+    user_patch t [ 0xe1; 0xc1; 0x11; 0x1d; 0xd2; 0xa4; 0x24; 0x35 ];
+    List.iter (fun (r, v) -> Ym2413.write_register t r v)
+      [ (0x10, 0x40); (0x30, 0x02); (0x20, 5 lsl 1); (0x16, 0x20); (0x17, 0x50); (0x18, 0xc0);
+        (0x26, 0x05); (0x27, 0x05); (0x28, 0x01); (0x36, 0x02); (0x37, 0x31); (0x38, 0x13);
+        (0x0e, 0x20) ]
+  in
+  List.iter
+    (fun i ->
+      let ran = Ym2413.create () in
+      setup ran;
+      run ran i;
+      let resumed = Ym2413.resume ~sample:i ~registers:(registers ran) in
+      check (Printf.sprintf "resume at %d holds the registers" i)
+        (List.init Ym2413.registers (Ym2413.register resumed) = Array.to_list (registers ran));
+      let same = ref true and loud = ref 0 in
+      for n = 1 to 30000 do
+        if n = 10 then
+          List.iter (fun t -> Ym2413.write_register t 0x20 (0x10 lor (5 lsl 1))) [ ran; resumed ];
+        if n = 12000 then List.iter (fun t -> Ym2413.write_register t 0x0e 0x28) [ ran; resumed ];
+        Ym2413.step ran;
+        Ym2413.step resumed;
+        loud := max !loud (abs (Ym2413.output ran 0) + abs (Ym2413.output ran 11));
+        if outputs ran <> outputs resumed then same := false
+      done;
+      check (Printf.sprintf "resumed at sample %d plays what the running chip plays" i) !same;
+      check (Printf.sprintf "and it sounds (%d)" !loud) (!loud > 1000))
+    [ 0; 1; 777; 65535; 65536; 123457; 200_003 ];
+  (* a key held on at the resume stays silent until it goes off and on *)
+  let ran = Ym2413.create () in
+  user_patch ran sine;
+  key_on ran 3 ~fnum:0x100 ~blk:4 ~vol:0 ~inst:0;
+  run ran 2000;
+  let t = Ym2413.resume ~sample:2000 ~registers:(registers ran) in
+  let rms () = fst (measure t 3 2000) in
+  check "a key held at the resume is silent" (rms () = 0.);
+  key_on t 3 ~fnum:0x100 ~blk:4 ~vol:0 ~inst:0;
+  check "writing the key on again while it is on stays silent" (rms () = 0.);
+  key_off t 3 ~fnum:0x100 ~blk:4 ~sustain:false;
+  run t 10;
+  key_on t 3 ~fnum:0x100 ~blk:4 ~vol:0 ~inst:0;
+  run t 200;
+  check "off and on again, it sounds" (rms () > 1000.);
+  check "a negative sample is refused"
+    (match Ym2413.resume ~sample:(-1) ~registers:(Array.make 64 0) with
+     | _ -> false
+     | exception Invalid_argument _ -> true)
+
 (* The fixture: events.txt is a register-write stimulus at chip-sample times,
    nukeykt.txt what openMSX 21.0's NukeYKT core played for it, per output and
    per window: RMS and how often it rises through its mean. fixture.py made
@@ -441,6 +498,7 @@ let () =
   rhythm ();
   rom_instruments ();
   mix ();
+  resume ();
   openmsx ();
   if !failures > 0 then begin
     Printf.eprintf "%d failure(s)\n%!" !failures;
