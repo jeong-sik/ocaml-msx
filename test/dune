@@ -4,6 +4,46 @@
  (libraries vdpcore))
 
 (test
+ (name screen4_test)
+ (modules screen4_test)
+ (libraries vdpcore))
+
+(test
+ (name sprite_flags_test)
+ (modules sprite_flags_test)
+ (libraries vdpcore))
+
+(test
+ (name g7_sprite_test)
+ (modules g7_sprite_test)
+ (libraries vdpcore))
+
+(test
+ (name g5_sprite_test)
+ (modules g5_sprite_test)
+ (libraries vdpcore))
+
+(test
+ (name multicolor_test)
+ (modules multicolor_test)
+ (libraries vdpcore))
+
+(test
+ (name vdp_sprite_mode2_test)
+ (modules vdp_sprite_mode2_test)
+ (libraries vdpcore))
+
+(test
+ (name vdp_vertical_scroll_test)
+ (modules vdp_vertical_scroll_test)
+ (libraries vdpcore))
+
+(test
+ (name vdp_line_state_test)
+ (modules vdp_line_state_test)
+ (libraries vdpcore))
+
+(test
  (name keyboard_test)
  (modules keyboard_test)
  (libraries msx))
@@ -14,9 +54,19 @@
  (libraries vdpcore))
 
 (test
+ (name text1_test)
+ (modules text1_test)
+ (libraries vdpcore))
+
+(test
  (name mode_test)
  (modules mode_test)
  (libraries msx))
+
+(test
+ (name rtc_test)
+ (modules rtc_test)
+ (libraries msx save_formats))
 
 (test
  (name replay_test)
@@ -39,14 +89,24 @@
  (libraries msx))
 
 (test
+ (name disk_drvtbl_test)
+ (modules disk_drvtbl_test)
+ (libraries msx))
+
+(test
  (name bitmap_test)
  (modules bitmap_test)
  (libraries vdpcore))
 
 (test
+ (name vdp_point_srch_line_test)
+ (modules vdp_point_srch_line_test)
+ (libraries vdpcore))
+
+(test
  (name state_test)
  (modules state_test)
- (libraries msx))
+ (libraries msx save_formats))
 
 (test
  (name fat12_write_test)
@@ -64,8 +124,28 @@
  (libraries z80core))
 
 (test
+ (name z80_block_io_test)
+ (modules z80_block_io_test)
+ (libraries z80core))
+
+(test
+ (name z80_xy_flags_test)
+ (modules z80_xy_flags_test)
+ (libraries z80core))
+
+(test
+ (name z80_power_on_test)
+ (modules z80_power_on_test)
+ (libraries z80core))
+
+(test
  (name chsns_hle_call_test)
  (modules chsns_hle_call_test)
+ (libraries msx))
+
+(test
+ (name page0_own_code_vector_test)
+ (modules page0_own_code_vector_test)
  (libraries msx))
 
 (test
@@ -84,6 +164,21 @@
  (libraries msx))
 
 (test
+ (name enaslt_untouched_vector_test)
+ (modules enaslt_untouched_vector_test)
+ (libraries msx))
+
+(test
+ (name ram_power_on_test)
+ (modules ram_power_on_test)
+ (libraries msx))
+
+(test
+ (name slot_rdslt_wrslt_test)
+ (modules slot_rdslt_wrslt_test)
+ (libraries msx))
+
+(test
  (name core_identity_test)
  (modules core_identity_test)
  (libraries core_digest msx_core_identity))
@@ -99,7 +194,168 @@
  (libraries msx))
 
 (test
+ (name rom_db_test)
+ (modules rom_db_test)
+ (libraries msx))
+
+(test
+ (name ym2413_test)
+ (modules ym2413_test)
+ (deps ym2413/events.txt ym2413/nukeykt.txt)
+ (libraries ym2413core))
+
+(test
+ (name z80_timing_test)
+ (modules z80_timing_test)
+ (libraries z80core))
+
+(test
+ (name frame_clock_test)
+ (modules frame_clock_test)
+ (libraries msx))
+
+(test
+ (name pal_frame_test)
+ (modules pal_frame_test)
+ (libraries msx))
+
+(test
+ (name vdp_reg_test)
+ (modules vdp_reg_test)
+ (libraries vdpcore))
+
+(test
+ (name vdp_s2_retrace_test)
+ (modules vdp_s2_retrace_test)
+ (libraries vdpcore))
+
+(test
+ (name vdp_port_latch_test)
+ (modules vdp_port_latch_test)
+ (libraries msx))
+
+(test
+ (name z80_write_order_test)
+ (modules z80_write_order_test)
+ (libraries z80core))
+
+(test
  (name core_purity_test)
  (modules core_purity_test)
  (deps
   (glob_files %{project_root}/lib/*.ml)))
+
+(test
+ (name printer_port_test)
+ (modules printer_port_test)
+ (libraries msx))
+
+(test
+ (name cassette_test)
+ (modules cassette_test)
+ (libraries msx save_formats))
+
+(test
+ (name rtc_port_test)
+ (modules rtc_port_test)
+ (libraries msx))
+
+(test
+ (name text2_test)
+ (modules text2_test)
+ (libraries vdpcore))
+
+(test
+ (name psg_test)
+ (modules psg_test)
+ (deps psg/events.txt psg/openmsx.txt)
+ (libraries msx))
+
+(test
+ (name lfsr_test)
+ (modules lfsr_test)
+ (libraries lfsr))
+
+(test
+ (name msx_sound_test)
+ (modules msx_sound_test)
+ (deps ym2413/events.txt ym2413/nukeykt.txt)
+ (libraries msx))
+
+(test
+ (name msx_music_test)
+ (modules msx_music_test)
+ (libraries msx save_formats))
+
+(test
+ (name scc_test)
+ (modules scc_test)
+ (libraries msx save_formats))
+
+(test
+ (name pac_test)
+ (modules pac_test)
+ (libraries msx save_formats))
+
+(test
+ (name fmpac_test)
+ (modules fmpac_test)
+ (libraries msx save_formats))
+
+(test
+ (name disk_rom_slot_test)
+ (modules disk_rom_slot_test)
+ (libraries msx save_formats))
+
+(test
+ (name opl_test)
+ (modules opl_test)
+ (deps y8950/events.txt y8950/openmsx.txt)
+ (libraries oplcore))
+
+(test
+ (name y8950_test)
+ (modules y8950_test)
+ (libraries msx save_formats))
+
+(test
+ (name y8950_adpcm_test)
+ (modules y8950_adpcm_test)
+ (deps y8950/adpcm_events.txt y8950/adpcm_openmsx.txt)
+ (libraries msx))
+
+(test
+ (name y8950_adpcm_machine_test)
+ (modules y8950_adpcm_machine_test)
+ (libraries msx save_formats))
+
+(test
+ (name msx_audio_bios_test)
+ (modules msx_audio_bios_test)
+ (libraries msx save_formats))
+
+(test
+ (name opl3_test)
+ (modules opl3_test opl3_ymfm_reference)
+ (libraries oplcore))
+
+(test
+ (name moonsound_test)
+ (modules moonsound_test)
+ (libraries msx save_formats))
+
+(library
+ (name save_formats)
+ (modules save_formats)
+ (libraries state_codec))
+
+(test
+ (name moonsound_wave_test)
+ (modules moonsound_wave_test)
+ (libraries msx))
+
+(test
+ (name boot_ram_cart_test)
+ (modules boot_ram_cart_test)
+ (action
+  (run %{test} %{exe:../bin/boot.exe})))

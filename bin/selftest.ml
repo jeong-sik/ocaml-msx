@@ -30,11 +30,11 @@ let bdos () =
 let () =
   cpu :=
     Some
-      (Z80.create ~read:mem_read ~write:mem_write
-         ~port_in:(fun _ ->
+      (Z80.create ~m1_wait:0 ~read:mem_read ~write:mem_write
+         ~port_in:(fun ~at:_ _ ->
            bdos ();
            0xff)
-         ~port_out:(fun _ _ -> finished := true));
+         ~port_out:(fun ~at:_ _ _ -> finished := true));
   let z = match !cpu with Some z -> z | None -> assert false in
   (* 종료 신호 *)
   Bytes.set mem 0x00 '\xd3';
@@ -68,9 +68,9 @@ let () =
   let prog2 = [ 0x21; 0x34; 0x12; 0x7e; 0x3c; 0xc3; 0x00; 0x00 ] in
   List.iteri (fun i b -> Bytes.set mem (0x100 + i) (Char.chr b)) prog2;
   let cpu2 =
-    Z80.create ~read:mem_read ~write:mem_write
-      ~port_in:(fun _ -> 0xff)
-      ~port_out:(fun _ _ -> finished := true)
+    Z80.create ~m1_wait:0 ~read:mem_read ~write:mem_write
+      ~port_in:(fun ~at:_ _ -> 0xff)
+      ~port_out:(fun ~at:_ _ _ -> finished := true)
   in
   Z80.set_pc cpu2 0x0100;
   let n2 = ref 0 in
