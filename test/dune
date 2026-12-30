@@ -354,3 +354,8 @@
  (modules boot_ram_cart_test)
  (action
   (run %{test} %{exe:../bin/boot.exe})))
+
+(test
+ (name vdp_vr_test)
+ (modules vdp_vr_test)
+ (libraries vdpcore))
