@@ -912,8 +912,11 @@ let render_lines t img ~w ~lo ~hi =
     let r = t.regs in
     if mode_s5 t || mode_bitmap_hi t then begin
       let layout = bitmap_layout t in
-      let page = if layout.planar then ((r.(2) lsr 6) land 1) * 256
-        else ((r.(2) lsr 5) land 3) * 256 in
+      (* R#2 비트 6-5 가 256줄짜리 페이지를 고른다. SCREEN7/8 은 한 줄이 두 배라
+         페이지가 둘뿐이고 비트 5 만 쓴다 — 1 페이지는 0x3F 다 (openMSX
+         SDLRasterizer 의 pageMaskOdd 가 평면 배치에서 비트 6 을 버린다). *)
+      let page_count = if layout.planar then 2 else 4 in
+      let page = ((r.(2) lsr 5) land (page_count - 1)) * 256 in
       for y = lo to hi - 1 do
         let vy = page + ((y + r.(23)) land 255) in
         for x = 0 to w - 1 do
