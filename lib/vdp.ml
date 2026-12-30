@@ -221,14 +221,6 @@ let pixels_per_byte t = (bitmap_layout t).pixels_per_byte
 let reg16 t lo hi = ((t.regs.(hi) land 1) lsl 8) lor t.regs.(lo)
 let reg_y t lo hi = ((t.regs.(hi) land 3) lsl 8) lor t.regs.(lo)
 
-(* SY·DY·NY 는 10비트다. 명령이 줄을 마칠 때마다 레지스터가 갱신되어, 다음
-   명령이 DY·NY 를 다시 쓰지 않으면 그 값에서 시작한다
-   (openMSX VDPCmdEngine::executeLmmv 등의 `DY += TY; --NY`). SX·DX·NX 는
-   명령이 바꾸지 않는다. *)
-let set_reg_y t lo hi v =
-  t.regs.(lo) <- v land 0xff;
-  t.regs.(hi) <- (t.regs.(hi) land lnot 3) lor ((v lsr 8) land 3)
-
 let physical_addr t a =
   let a = a land 0x1ffff in
   if (bitmap_layout t).planar then ((a land 1) lsl 16) lor (a lsr 1)
@@ -297,6 +289,14 @@ let srch t ~mxs ~arg ~sx ~sy =
       if x land width <> 0 then x else scan x
   in
   t.srch_x <- scan sx
+
+(* SY·DY·NY 는 10비트다. 명령이 줄을 마칠 때마다 레지스터가 갱신되어, 다음
+   명령이 DY·NY 를 다시 쓰지 않으면 그 값에서 시작한다
+   (openMSX VDPCmdEngine::executeLmmv 등의 `DY += TY; --NY`). SX·DX·NX 는
+   명령이 바꾸지 않는다. *)
+let set_reg_y t lo hi v =
+  t.regs.(lo) <- v land 0xff;
+  t.regs.(hi) <- (t.regs.(hi) land lnot 3) lor ((v lsr 8) land 3)
 
 (* LINE: NX 는 긴 변, NY 는 짧은 변이고 MAJ(ARG bit0)가 긴 변의 축(0 = X)이다.
    브레젠험 오차 ASX 로 긴 변을 한 칸씩 가며 NX + 1 개를 찍는다
