@@ -76,7 +76,7 @@
 (test
  (name mapper_test)
  (modules mapper_test)
- (libraries msx))
+ (libraries msx save_formats))
 
 (test
  (name palette_test)
