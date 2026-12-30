@@ -189,6 +189,11 @@
  (libraries msx))
 
 (test
+ (name fdc_write_test)
+ (modules fdc_write_test)
+ (libraries msx))
+
+(test
  (name rom_db_test)
  (modules rom_db_test)
  (libraries msx))
