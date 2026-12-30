@@ -158,6 +158,18 @@ let () =
   check "VR=0: sprite patterns read the low alias"
     (pixel t 16 0 = Vdp.palette_rgb t 15 && pixel t 17 0 <> Vdp.palette_rgb t 15);
 
+  (* The collision check reads the same bytes: two copies of that sprite on
+     one spot set S#0 bit 5 at the end of the frame. *)
+  let t = Vdp.create () in
+  reg t 1 0x40;
+  reg t 5 0x20;
+  reg t 6 0x10;
+  List.iteri (fun i v -> poke t (0x1000 + i) v)
+    [ 0xff; 16; 1; 15; 0xff; 16; 1; 15; 0xd0 ];
+  poke t 8 0x80;
+  ignore (Vdp.advance t ~cycles:(262 * 228));
+  check "VR=0: sprites collide on the low alias" (Vdp.io_read t ~port:0x99 land 0x20 <> 0);
+
   if !failures > 0 then begin
     Printf.eprintf "%d failure(s)\n%!" !failures;
     exit 1

@@ -25,6 +25,11 @@ let mapper_name : Msx.cart_mapper -> string = function
   (* A RAM cartridge has no ROM image, so the database never names it; this is
      only the label boot.exe prints. *)
   | Ram64 -> "ram64"
+  (* Neither are the sound cartridges, which have no ROM either. *)
+  | Scc_cart -> "scc-cart"
+  | Scc_plus Snatcher -> "scc+snatcher"
+  | Scc_plus Sd_snatcher -> "scc+sd-snatcher"
+  | Scc_plus Expanded -> "scc+expanded"
 
 let mapper_of_name = function
   | "plain" -> Some Msx.Flat
