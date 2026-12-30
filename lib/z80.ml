@@ -33,25 +33,38 @@ type t = {
   mutable halted : bool;
   mutable after_ei : bool;
   mutable t : int;
+  (* Wait states added to every M1 (opcode fetch) cycle. 0 is the bare Z80
+     the zexall and trace harnesses measure; an MSX inserts 1. *)
+  m1_wait : int;
   rb : int -> int;
   wb : int -> int -> unit;
-  pin : int -> int;
-  pout : int -> int -> unit;
+  pin : at:int -> int -> int;
+  pout : at:int -> int -> int -> unit;
 }
 
 let m8 x = x land 0xff
 let m16 x = x land 0xffff
 
-let create ~read ~write ~port_in ~port_out =
+(* Power-on values as openMSX CPUCore::doReset sets them. A real Z80 starts
+   with AF and SP at 0xFFFF and the other pairs undefined; openMSX fills those
+   and the alternate set with 0xFFFF too. PC, I, R, IM and the interrupt
+   flip-flops start at 0. Dragon Quest 2 (MSX1) reads DE' before it writes
+   it, so a zeroed DE' sends it down another path. *)
+let power_on_byte = 0xff
+let power_on_word = 0xffff
+
+let create ~m1_wait ~read ~write ~port_in ~port_out =
+  let v = power_on_byte in
   {
-    a = 0; f = 0; b = 0; c = 0; d = 0; e = 0; h = 0; l = 0;
-    a2 = 0; f2 = 0; b2 = 0; c2 = 0; d2 = 0; e2 = 0; h2 = 0; l2 = 0;
-    ix = 0; iy = 0; sp = 0xffff; pc = 0;
+    a = v; f = v; b = v; c = v; d = v; e = v; h = v; l = v;
+    a2 = v; f2 = v; b2 = v; c2 = v; d2 = v; e2 = v; h2 = v; l2 = v;
+    ix = power_on_word; iy = power_on_word; sp = power_on_word; pc = 0;
     i = 0; r = 0;
     iff1 = false; iff2 = false; im = 0;
     halted = false;
     after_ei = false;
     t = 0;
+    m1_wait;
     rb = read;
     wb = write;
     pin = port_in;
@@ -61,6 +74,7 @@ let create ~read ~write ~port_in ~port_out =
 let halted z = z.halted
 let set_pc z v = z.pc <- m16 v
 let t_states z = z.t
+let charge z n = z.t <- z.t + n
 let dump_pc z = z.pc
 let dump_a z = z.a
 let set_af z v = z.a <- (v lsr 8) land 0xff; z.f <- v land 0xff
@@ -83,6 +97,17 @@ let dump_sp z = z.sp
 let dt = ref 0
 let add_t n = dt := !dt + n
 
+(* The port cycle of each I/O instruction, counted from the instruction
+   start on a bare Z80. The table charges an instruction's cycles when it
+   ends, so [!dt] at the port holds just the M1 wait states so far. With one
+   wait per M1 these are openMSX Z80.hh CC_IN_A_N_2 = 5+3+1, CC_IN_R_C_1 =
+   5+5+1, CC_INI_1 = 5+6+1 and CC_OUTI_2 = 5+6+3+1. *)
+let io_n = 8 (* IN A,(n), OUT (n),A: M1 4, n 3, then the port *)
+let io_c = 9 (* IN r,(C), OUT (C),r: two M1s, then the port *)
+let io_ini = 10 (* INI and kin: two M1s, one more cycle, then the port *)
+let io_outi = 13 (* OUTI and kin: two M1s, one cycle, (HL) 3, the port *)
+let io_at bare = !dt + bare
+
 (* R 은 명령당 한 번만 오른다 (operand fetch 는 세지 않는다) —
    step 에서 증가. *)
 let fetch z =
@@ -101,13 +126,22 @@ let disp8 z =
   let d = imm8 z in
   if d >= 0x80 then d - 256 else d
 
-let rd16 z addr = (z.rb (m16 (addr + 1)) lsl 8) lor z.rb addr
+(* The low byte is read first (openMSX RD_WORD). The two reads are bound
+   in turn because OCaml leaves the operand order of [lor] unspecified. *)
+let rd16 z addr =
+  let lo = z.rb addr in
+  let hi = z.rb (m16 (addr + 1)) in
+  (hi lsl 8) lor lo
 
+(* The low byte goes to the lower address, but a push writes the high
+   byte first: SP-1, then SP-2 (openMSX CPUCore::PUSH, WR_WORD_rev). The
+   order shows when the stack lies on memory-mapped registers: Meikyu no
+   Tobira pushes a return address onto its ASCII16 bank register, and the
+   bank left selected is the low byte's. *)
 let push z v =
-  (* 하위 바이트가 낮은 주소에 — Z80 16비트 메모리 규약 (little-endian). *)
   z.sp <- m16 (z.sp - 2);
-  z.wb z.sp (v land 0xff);
-  z.wb (m16 (z.sp + 1)) (v lsr 8)
+  z.wb (m16 (z.sp + 1)) (v lsr 8);
+  z.wb z.sp (v land 0xff)
 
 let pop z =
   let lo = z.rb z.sp in
@@ -324,23 +358,38 @@ let daa z =
   z.f <- sz53 a1 lor parity a1 lor (f0 land 0x02)
          lor (if h_out then 0x10 else 0) lor (if !c_out then 1 else 0)
 
-(* INI/OUTI 계열: Z(내려간 B) 와 N 만 바뀐다. S/F5/F3/H/PV/C 불변 —
-   superzazu/z80.c 와 같은 선택, 그 코어로 zexall 을 통과했다. *)
-let io_block_flags z =
-  z.f <- (z.f land 0xfd) lor 0x02 lor (if z.b = 0 then 0x40 else 0)
+(* INI/IND/OUTI/OUTD and their repeats set every flag (openMSX CPUCore
+   BLOCK_IN / BLOCK_OUT): S, Z, F5 and F3 from the decremented B; N from bit
+   7 of the byte [v] moved; H and C when [k] -- the byte plus L after the
+   step (OUT), or plus C +/- 1 (IN) -- carries out of 8 bits; P/V the parity
+   of (k & 7) xor B. A Z left over from an earlier instruction is cleared. *)
+let io_block_flags z ~v ~k =
+  z.f <-
+    sz53 z.b lor ((v land 0x80) lsr 6) lor (if k > 0xff then 0x11 else 0)
+    lor parity ((k land 7) lxor z.b)
 
-let inc_r z = z.r <- (z.r land 0x80) lor ((z.r + 1) land 0x7f)
+(* One M1 cycle: R counts it and the machine's M1 wait state is charged.
+   R and the wait both follow M1, so an opcode, each prefix (CB, ED, DD,
+   FD) and a HALT repetition each count once; the displacement and the
+   final opcode of DD CB d op are plain reads (openMSX CPUCore incR). *)
+let inc_r z =
+  z.r <- (z.r land 0x80) lor ((z.r + 1) land 0x7f);
+  add_t z.m1_wait
 
 let rec exec z op p =
   match op with
-  (* 접두어는 dispatch 와 실제 실행에 각각 R 을 올린다 (2). *)
-  | 0xDD -> inc_r z; exec z (fetch z) IXp
-  | 0xFD -> inc_r z; exec z (fetch z) IYp
+  (* 접두어는 dispatch 와 실제 실행에 각각 R 을 올린다 (2). The prefix is
+     an M1 of its own, 4 T-states (openMSX CC_DD); the entries below count
+     from the opcode after it, so an opcode the prefix does not change
+     costs 4 more than plain. *)
+  | 0xDD -> inc_r z; add_t 4; exec z (fetch z) IXp
+  | 0xFD -> inc_r z; add_t 4; exec z (fetch z) IYp
   | 0xCB ->
-    (* DDCB/FDCB 은 [CB d op]: 변위를 먼저 읽고 opcode 가 나중. *)
-    inc_r z;
+    (* DDCB/FDCB 은 [CB d op]: 변위를 먼저 읽고 opcode 가 나중. 그 op 는
+       M1 이 아니라 메모리 읽기라 R 을 올리지 않는다: DD CB d op 의 R 은
+       2 다 (Sean Young, "The Undocumented Z80 Documented" 6.1). *)
     (match p with
-     | No -> cb_exec z (fetch z) No None
+     | No -> inc_r z; cb_exec z (fetch z) No None
      | IXp | IYp ->
        let a = m16 (idx_reg z p + disp8 z) in
        cb_exec z (fetch z) p (Some a))
@@ -381,7 +430,7 @@ and cb_exec z op p dd_addr =
     add_t
       (match p with
        | No -> if r = 6 then 12 else 8
-       | _ -> 20)
+       | _ -> 16)
   end
   else begin
     let v' =
@@ -396,7 +445,7 @@ and cb_exec z op p dd_addr =
     add_t
       (match p with
        | No -> if r = 6 then 15 else 8
-       | _ -> 23)
+       | _ -> 19)
   end
 
 and ed_exec z op =
@@ -404,14 +453,14 @@ and ed_exec z op =
   match op with
   | 0x40 | 0x48 | 0x50 | 0x58 | 0x60 | 0x68 | 0x70 | 0x78 ->
     (* IN r,(C) — 0x70 은 IN F,(C): 플래그만 갱신. *)
-    let v = z.pin ((z.b lsl 8) lor z.c) in
-    (* F3/F5 와 C 는 불변 — S/Z/PV/H/N 만 갱신. *)
-    z.f <- (z.f land 0x29) lor (v land 0x80) lor (if v = 0 then 0x40 else 0)
-           lor parity v;
+    let v = z.pin ~at:(io_at io_c) ((z.b lsl 8) lor z.c) in
+    (* C stays; S, Z, X, Y and P/V come from the byte read, H and N clear
+       (openMSX CPUCore::in_R_c on a Z80: (F & C) | ZSPXY[res]). *)
+    z.f <- (z.f land 0x01) lor sz53 v lor parity v;
     if y <> 6 then rset z y v No;
     add_t 12
   | 0x41 | 0x49 | 0x51 | 0x59 | 0x61 | 0x69 | 0x71 | 0x79 ->
-    z.pout ((z.b lsl 8) lor z.c)
+    z.pout ~at:(io_at io_c) ((z.b lsl 8) lor z.c)
       (if op = 0x71 then 0 else rget z y No);
     add_t 12
   | 0x42 | 0x52 | 0x62 | 0x72 ->
@@ -452,16 +501,13 @@ and ed_exec z op =
   | 0x5E -> z.im <- 2; add_t 8
   | 0x47 -> z.i <- z.a; add_t 9
   | 0x4F -> z.r <- z.a; add_t 9
-  | 0x57 ->
-    (* F3/F5/C 불변. *)
-    z.f <- (z.f land 0x29) lor (z.i land 0x80) lor (if z.i = 0 then 0x40 else 0)
-           lor (if z.iff2 then 0x04 else 0);
-    z.a <- z.i;
-    add_t 9
-  | 0x5F ->
-    z.f <- (z.f land 0x29) lor (z.r land 0x80) lor (if z.r = 0 then 0x40 else 0)
-           lor (if z.iff2 then 0x04 else 0);
-    z.a <- z.r;
+  | 0x57 | 0x5F ->
+    (* LD A,I / LD A,R: C stays; S, Z, X and Y come from the value moved,
+       P/V is IFF2, H and N clear (openMSX CPUCore::ld_a_IR on a Z80:
+       (F & C) | ZSXY[A]). Keeping X and Y from the old F is the R800. *)
+    let v = if op = 0x57 then z.i else z.r in
+    z.f <- (z.f land 0x01) lor sz53 v lor (if z.iff2 then 0x04 else 0);
+    z.a <- v;
     add_t 9
   | 0x67 | 0x6F ->
     let addr = hl16 z in
@@ -532,11 +578,11 @@ and ed_exec z op =
   | 0xA2 | 0xAA | 0xB2 | 0xBA ->
     let addr = hl16 z in
     let port = (z.b lsl 8) lor z.c in
-    let v = z.pin port in
+    let v = z.pin ~at:(io_at io_ini) port in
     z.wb addr v;
     z.b <- m8 (z.b - 1);
-    io_block_flags z;
     let dir = if op land 0x08 = 0 then 1 else -1 in
+    io_block_flags z ~v ~k:(v + m8 (z.c + dir));
     let hl' = m16 (addr + dir) in
     z.h <- hl' lsr 8;
     z.l <- hl' land 0xff;
@@ -549,12 +595,12 @@ and ed_exec z op =
     let port = (z.b lsl 8) lor z.c in
     let v = z.rb addr in
     z.b <- m8 (z.b - 1);
-    z.pout port v;
-    io_block_flags z;
+    z.pout ~at:(io_at io_outi) port v;
     let dir = if op land 0x08 = 0 then 1 else -1 in
     let hl' = m16 (addr + dir) in
     z.h <- hl' lsr 8;
     z.l <- hl' land 0xff;
+    io_block_flags z ~v ~k:(v + z.l);
     if op >= 0xB3 && z.b <> 0 then begin
       z.pc <- m16 (z.pc - 2);
       add_t 21
@@ -577,7 +623,7 @@ and main_exec z op p =
       add_t
         (match p with
          | No -> if y = 6 || w = 6 then 7 else 4
-         | _ -> if y = 6 || w = 6 then 19 else 4)
+         | _ -> if y = 6 || w = 6 then 15 else 4)
     end
   end
   else if x = 2 then begin
@@ -591,7 +637,7 @@ and main_exec z op p =
      | 5 -> alu_xor z v
      | 6 -> alu_or z v
      | _ -> alu_cp z v);
-    add_t (match p with No -> if w = 6 then 7 else 4 | _ -> if w = 6 then 19 else 4)
+    add_t (match p with No -> if w = 6 then 7 else 4 | _ -> if w = 6 then 15 else 4)
   end
   else
     match op with
@@ -614,16 +660,17 @@ and main_exec z op p =
       add_t 12
     | 0x20 | 0x28 | 0x30 | 0x38 ->
       let d = disp8 z in
+      (* Zilog: 12 (4,3,5) taken, 7 (4,3) not. *)
       if cond z (y - 4) then begin
         z.pc <- m16 (z.pc + d);
         add_t 12
-      end else add_t 8
+      end else add_t 7
     | 0x01 | 0x11 | 0x21 | 0x31 ->
       pset z (op lsr 4) (imm16 z) p;
-      add_t (if op = 0x21 && p <> No then 14 else 10)
+      add_t 10
     | 0x09 | 0x19 | 0x29 | 0x39 ->
       pset z 2 (add16 z (pget z 2 p) (pget z (op lsr 4) p) false) p;
-      add_t (if p <> No then 15 else 11)
+      add_t 11
     | 0x02 -> z.wb ((z.b lsl 8) lor z.c) z.a; add_t 7
     | 0x12 -> z.wb ((z.d lsl 8) lor z.e) z.a; add_t 7
     | 0x22 ->
@@ -631,7 +678,7 @@ and main_exec z op p =
       let v = pget z 2 p in
       z.wb a (v land 0xff);
       z.wb (m16 (a + 1)) (v lsr 8);
-      add_t (if p <> No then 20 else 16)
+      add_t 16
     | 0x32 ->
       let a = imm16 z in
       z.wb a z.a;
@@ -641,7 +688,7 @@ and main_exec z op p =
     | 0x2A ->
       let a = imm16 z in
       pset z 2 (rd16 z a) p;
-      add_t (if p <> No then 20 else 16)
+      add_t 16
     | 0x3A ->
       let a = imm16 z in
       z.a <- z.rb a;
@@ -649,11 +696,11 @@ and main_exec z op p =
     | 0x03 | 0x13 | 0x23 | 0x33 ->
       let i = op lsr 4 in
       pset z i (m16 (pget z i p + 1)) p;
-      add_t (if i = 2 && p <> No then 10 else 6)
+      add_t 6
     | 0x0B | 0x1B | 0x2B | 0x3B ->
       let i = op lsr 4 in
       pset z i (m16 (pget z i p - 1)) p;
-      add_t (if i = 2 && p <> No then 10 else 6)
+      add_t 6
     | 0x04 | 0x0C | 0x14 | 0x1C | 0x24 | 0x2C | 0x34 | 0x3C ->
       let read_v, write_v =
         match y, p with
@@ -669,7 +716,7 @@ and main_exec z op p =
       write_v nv;
       z.f <- nf;
       add_t
-        (if y = 6 then (if p <> No then 23 else 11) else 4)
+        (if y = 6 then (if p <> No then 19 else 11) else 4)
     | 0x05 | 0x0D | 0x15 | 0x1D | 0x25 | 0x2D | 0x35 | 0x3D ->
       let read_v, write_v =
         match y, p with
@@ -685,10 +732,10 @@ and main_exec z op p =
       write_v nv;
       z.f <- nf;
       add_t
-        (if y = 6 then (if p <> No then 23 else 11) else 4)
+        (if y = 6 then (if p <> No then 19 else 11) else 4)
     | 0x06 | 0x0E | 0x16 | 0x1E | 0x26 | 0x2E | 0x3E ->
       rset z y (imm8 z) p;
-      add_t (if p <> No then 10 else 7)
+      add_t 7
     | 0x36 ->
       (* LD (HL),n / LD (IX+d),n: 변위를 먼저 읹고 그 다음 데이터. *)
       (match p with
@@ -696,7 +743,7 @@ and main_exec z op p =
        | q ->
          let a = ea z q in
          z.wb a (imm8 z));
-      add_t (if p <> No then 19 else 10)
+      add_t (if p <> No then 15 else 10)
     | 0x07 | 0x0F | 0x17 | 0x1F ->
       (* S,Z,PV 불변. F3/F5 는 결과의 bit3/5 로, H=N=0, C=회전비트. *)
       let v, c = rot ((op lsr 3) land 3) z.a (z.f land 1) in
@@ -708,11 +755,13 @@ and main_exec z op p =
       z.a <- m8 (lnot z.a);
       z.f <- (z.f land 0xc5) lor 0x12 lor (z.a land 0x28);
       add_t 4
-    | 0x37 -> z.f <- (z.f land 0xc5) lor (z.a land 0x28) lor 1; add_t 4
+    (* SCF and CCF set X and Y from F or A and never clear them, as openMSX
+       CPUCore::scf/ccf do for an NMOS Z80: (F | A) & 0x28. *)
+    | 0x37 -> z.f <- (z.f land 0xc5) lor ((z.f lor z.a) land 0x28) lor 1; add_t 4
     | 0x3F ->
       (* CCF: 캐리를 토글하고, 옛 캐리가 1이었으면 H 를 세운다. *)
       let c = z.f land 1 in
-      z.f <- (z.f land 0xc4) lor (z.a land 0x28) lor (1 - c)
+      z.f <- (z.f land 0xc4) lor ((z.f lor z.a) land 0x28) lor (1 - c)
              lor (if c = 1 then 0x10 else 0);
       add_t 4
     | 0xC0 | 0xC8 | 0xD0 | 0xD8 | 0xE0 | 0xE8 | 0xF0 | 0xF8 ->
@@ -722,10 +771,10 @@ and main_exec z op p =
       end else add_t 5
     | 0xC1 | 0xD1 | 0xE1 ->
       pset z ((op lsr 4) land 3) (pop z) p;
-      add_t (if op = 0xE1 && p <> No then 14 else 10)
+      add_t 10
     | 0xC5 | 0xD5 | 0xE5 ->
       push z (pget z ((op lsr 4) land 3) p);
-      add_t (if op = 0xE5 && p <> No then 15 else 11)
+      add_t 11
     (* AF 는 pget/pset 의 짝이 아니다 — 전용. *)
     | 0xF1 ->
       let v = pop z in
@@ -765,11 +814,11 @@ and main_exec z op p =
       end else add_t 10
     | 0xD3 ->
       let port = imm8 z in
-      z.pout port z.a;
+      z.pout ~at:(io_at io_n) port z.a;
       add_t 11
     | 0xDB ->
       let port = imm8 z in
-      z.a <- z.pin port;
+      z.a <- z.pin ~at:(io_at io_n) port;
       add_t 11
     | 0xD9 ->
       let t = z.b in z.b <- z.b2; z.b2 <- t;
@@ -782,11 +831,12 @@ and main_exec z op p =
     | 0xE3 ->
       let spv = rd16 z z.sp in
       let v = pget z 2 p in
-      z.wb z.sp (v land 0xff);
+      (* High byte first, like a push (openMSX ex_xsp_SS, WR_WORD_rev). *)
       z.wb (m16 (z.sp + 1)) (v lsr 8);
+      z.wb z.sp (v land 0xff);
       pset z 2 spv p;
-      add_t (if p <> No then 23 else 19)
-    | 0xE9 -> z.pc <- pget z 2 p; add_t (if p <> No then 14 else 4)
+      add_t 19
+    | 0xE9 -> z.pc <- pget z 2 p; add_t 4
     | 0xEB ->
       let de = (z.d lsl 8) lor z.e and hl = hl16 z in
       z.d <- hl lsr 8;
@@ -801,7 +851,7 @@ and main_exec z op p =
     z.iff2 <- true;
     z.after_ei <- true;
     add_t 4
-    | 0xF9 -> z.sp <- pget z 2 p; add_t (if p <> No then 10 else 6)
+    | 0xF9 -> z.sp <- pget z 2 p; add_t 6
     | 0xC7 | 0xCF | 0xD7 | 0xDF | 0xE7 | 0xEF | 0xF7 | 0xFF ->
       push z z.pc;
       z.pc <- op land 0x38;
@@ -810,27 +860,41 @@ and main_exec z op p =
 
 let step z =
   dt := 0;
-  if z.halted then begin z.t <- z.t + 4; 4 end
+  inc_r z;
+  if z.halted then
+    (* HALT 는 NOP 을 되풀이한다: M1 마다 R 이 오른다 (openMSX advanceHalt). *)
+    add_t 4
   else begin
-    z.r <- (z.r land 0x80) lor ((z.r + 1) land 0x7f);
     let op = fetch z in
     exec z op No;
     (* 이 명령이 EI 였으면 그 명령 자체는 INT 를 못 받는다 —
        다음 step 에서 플래그를 소비한다. *)
-    if not (op = 0xFB) then z.after_ei <- false;
-    z.t <- z.t + !dt;
-    !dt
-  end
+    if not (op = 0xFB) then z.after_ei <- false
+  end;
+  z.t <- z.t + !dt;
+  !dt
+
+(* Interrupt acknowledge, wait states included (openMSX Z80.hh CC_IRQ0,
+   CC_IRQ1 = 7+3+3, CC_IRQ2 = 7+3+3+3+3). IM 0 runs the RST 38h an idle
+   bus (0xFF) supplies. *)
+let irq_cycles_rst = 13
+let irq_cycles_vector = 19
 
 let interrupt z =
-  (* HALT 는 인터럽트가 아니어도 깨어난다 (VBlank 대기 루프). *)
-  z.halted <- false;
-  if (not z.iff1) || z.after_ei then false
+  (* A refused interrupt leaves a HALT halted: only an accepted one (or NMI,
+     reset) ends it, so DI; HALT stops the CPU (Zilog; openMSX CPUCore
+     takes the IRQ only with IFF1 set and not right after EI). *)
+  if (not z.iff1) || z.after_ei then 0
   else begin
-    (match z.im with
+    z.halted <- false;
+    (* The acknowledge cycle is an M1: R counts it. *)
+    z.r <- (z.r land 0x80) lor ((z.r + 1) land 0x7f);
+    let cycles =
+    match z.im with
      | 0 | 1 ->
        push z z.pc;
-       z.pc <- 0x38
+       z.pc <- 0x38;
+       irq_cycles_rst
      | _ ->
        (* IM2: 벡터 테이블에서 핸들러 주소를 읽는다 — I<<8 | 데이터 버스
           (아무것도 올리지 않으면 0xFF). 실기 Z80 은 그 주소의 word 를
@@ -841,10 +905,13 @@ let interrupt z =
        let lo = z.rb vec in
        let hi = z.rb (m16 (vec + 1)) in
        push z z.pc;
-       z.pc <- (hi lsl 8) lor lo);
+       z.pc <- (hi lsl 8) lor lo;
+       irq_cycles_vector
+    in
     z.iff1 <- false;
     z.iff2 <- false;
-    true
+    z.t <- z.t + cycles;
+    cycles
   end
 
 let write_state w z =

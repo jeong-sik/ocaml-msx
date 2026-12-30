@@ -10,30 +10,46 @@
 type t
 
 val create :
+  m1_wait:int ->
   read:(int -> int) ->
   write:(int -> int -> unit) ->
-  port_in:(int -> int) ->
-  port_out:(int -> int -> unit) ->
+  port_in:(at:int -> int -> int) ->
+  port_out:(at:int -> int -> int -> unit) ->
   t
+(** [m1_wait] 은 M1(명령 바이트 읽기) 사이클마다 붙는 대기 상태 수다.
+    0 은 맨 Z80 이고, MSX 는 1 을 넣는다 (openMSX Z80.hh
+    WAIT_CYCLES). 접두 바이트(CB·ED·DD·FD)도 M1 이다.
+
+    포트 콜백의 [at] 은 명령 시작부터 포트에 닿는 사이클까지의 수다
+    (대기 포함). [m1_wait] 이 1 이면 IN A,(n)·OUT (n),A 는 9,
+    IN r,(C)·OUT (C),r 는 11, INI 계열은 12, OUTI 계열은 15 다
+    (openMSX CPUCore READ_PORT/WRITE_PORT). 늘 그 명령의 T-state 보다
+    작다. *)
 
 val step : t -> int
-(** 한 명령을 실행하고 그 명령이 쓴 T-state 를 반환. HALT 상태면 아무
-    것도 하지 않고 4 를 반환한다. *)
+(** 한 명령을 실행하고 그 명령이 쓴 T-state 를 반환. HALT 상태면 명령을
+    실행하지 않고 NOP 한 번(4 + [m1_wait])만큼 시간을 쓴다. R 은 M1 마다
+    오른다. *)
 
 val set_pc : t -> int -> unit
 (** 하네스가 TPA 시작(0x100)을 강제하는 자리. 이미지 헤더의 JP 를 믿지
     않는다 — CP/M 계약은 로드 주소가 시작 주소다. *)
 
-val interrupt : t -> bool
-(** INT 라인이 활성일 때 호출. IM1 이면 RST 38h 로 점프하고 IFF 를
-    끈다. [false] 는 인터럽트를 받지 않았음 (IFF1 꺼짐·EI 직후 지연) —
-    호출자는 라인을 유지해 다시 시도할 수 있다. HALT 중이면 깨운다.
-    NMI 는 아직 없다. *)
+val interrupt : t -> int
+(** INT 라인이 활성일 때 호출. IM0·IM1 이면 RST 38h 로, IM2 면 벡터
+    테이블이 가리키는 곳으로 가고 IFF 를 끈다. 접수에 쓴 T-state 를
+    반환한다(IM0·IM1 13, IM2 19). 0 은 인터럽트를 받지 않았음 (IFF1
+    꺼짐·EI 직후 지연) — 호출자는 라인을 유지해 다시 시도할 수 있다.
+    HALT 중이면 깨운다. NMI 는 아직 없다. *)
 
 val halted : t -> bool
 
 val t_states : t -> int
 (** 생성 이후 누적 T-state. *)
+
+val charge : t -> int -> unit
+(** [charge z n] 은 CPU 대신 호스트가 돈 코드(가로챈 BIOS 호출)의 시간
+    [n] 을 [t_states] 에 더한다. 레지스터와 메모리는 건드리지 않는다. *)
 
 val dump_pc : t -> int
 (** 현재 PC. 하네스 판정용. *)
