@@ -345,6 +345,7 @@ let () =
   set_reg t 0 0x0a;
   set_reg t 1 0x60;
   set_reg t 2 0x1f;
+  set_reg t 8 0x08;  (* VR, as the BIOS leaves it: the banks need 128K *)
   sprite_regs t;
   solid8 t 0;
   sat_w t 0 100 50 0;
