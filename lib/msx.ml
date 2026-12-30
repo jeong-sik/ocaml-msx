@@ -137,7 +137,9 @@ let ram_cart_bytes = 0x10000
 
 (* WD279x 근사 상태. 즉시-완료 모델: 명령을 받으면 상태 읽기 한 번 안에
    seek/read 준비를 끝낸다 — 실기 타이밍의 근사이고, 로더가 상태 비트를
-   폴링하는 한 관측상 같다. [buf] 는 READ SECTOR 가 채운 섹터 한 개. *)
+   폴링하는 한 관측상 같다. [buf] 는 섹터 한 개: READ SECTOR 는 이미지에서
+   채워 [pos] 로 내보내고, WRITE SECTOR 는 CPU 가 보낸 바이트로 채운 뒤
+   마지막 바이트에서 이미지에 쓴다. *)
 type fdc_state = {
   mutable cmd : int;         (** 마지막 명령 바이트 — 상태 산출용 *)
   mutable track : int;       (** 트랙 레지스터 *)
@@ -149,7 +151,7 @@ type fdc_state = {
   mutable busy : bool;
   mutable drq : bool;
   mutable intr : bool;
-  buf : Bytes.t;             (** READ SECTOR 버퍼, 512 *)
+  buf : Bytes.t;             (** 섹터 버퍼, 512 (READ·WRITE SECTOR) *)
   mutable pos : int;
   mutable side_reg : int;   (** Philips 0x7FFC: bit0 = side *)
   mutable drive_reg : int;  (** Philips 0x7FFD: bits0-1 drive, bit7 motor *)
@@ -286,15 +288,6 @@ type t = {
 
 let rom_or_empty = function "" -> Bytes.make 0x4000 '\000' | s -> Bytes.of_string s
 
-(* Which 8KB segment a MegaROM shows in window [w] (0..3, one per 8KB of
-   0x4000-0xBFFF). The 8KB mappers read the register straight; ASCII16 splits a
-   16KB bank into its two 8KB halves. *)
-let cart_seg8 m w =
-  match m.cart_mapper with
-  | Konami | Konami_scc | Ascii8 | Ascii8_sram | Neo8 -> m.cart_banks.(w)
-  | Ascii16 | Neo16 -> (m.cart_banks.(w lsr 1) lsl 1) lor (w land 1)
-  | Flat | Ram64 | Scc_cart | Scc_plus _ -> w
-
 (* The window (0..3) a MegaROM shows at CPU address [a] of its slot, or [None]
    where the cart leaves the bus empty. 0x4000-0xBFFF is windows 0-3 for every
    mapper. Konami mirrors windows 0-1 at 0x0000 and 2-3 at 0xC000, Konami SCC
@@ -322,6 +315,33 @@ let neo_bank_write m reg a v =
   let old = m.cart_banks.(reg) in
   m.cart_banks.(reg) <-
     (if a land 1 = 0 then (old land 0x3f00) lor v else (old land 0xff) lor ((v land 0x3f) lsl 8))
+
+let cart_block_size = function Ascii16 -> 0x4000 | _ -> 0x2000
+
+let cart_rom_read m w off =
+  let length = Bytes.length m.cart in
+  match m.cart_mapper with
+  | Neo8 ->
+    Char.code (Bytes.get m.cart ((m.cart_banks.(w) * 0x2000 + off) mod length))
+  | Neo16 ->
+    let within = (w land 1) * 0x2000 + off in
+    Char.code (Bytes.get m.cart ((m.cart_banks.(w lsr 1) * 0x4000 + within) mod length))
+  | mapper ->
+    let size = cart_block_size mapper in
+    let blocks = (length + size - 1) / size in
+    let bank, within =
+      if mapper = Ascii16 then (m.cart_banks.(w lsr 1), (w land 1) * 0x2000 + off)
+      else (m.cart_banks.(w), off)
+    in
+    (* RomBlocks masks an out-of-range bank and leaves unmapped bytes high. *)
+    let mask = if mapper = Konami then 31 else blocks - 1 in
+    let block = if bank < blocks then bank else bank land mask in
+    let offset = block * size + within in
+    if block < blocks && offset < length then Char.code (Bytes.get m.cart offset)
+    else 0xff
+
+(* Koei maps SRAM in windows 0, 2 and 3 (openMSX sramPages = 0x34). *)
+let koei_sram_window w = w <> 1
 
 (* A write into the cart window selects a bank. Each mapper decodes the target
    address differently; a write that hits no register is ignored (ROM is not
@@ -471,20 +491,103 @@ let set_fdc_trace on = fdc_trace := on
 let ppi_trace = ref false
 let set_ppi_trace on = ppi_trace := on
 
+(* How the image's sectors lie on the disk. The image is plain sector data
+   in logical order; the drive sees tracks, sides and sector numbers. *)
+type disk_geometry = { sides : int; sectors_per_track : int }
+
+let dd_sectors_per_track = 9
+let ds_dd_sectors = 1440 (* 720KB *)
+let ss_dd_sectors = 720 (* 360KB *)
+let media_8_sectors = 0x02 (* media byte bit 1: 8 sectors per track *)
+let media_lowest = 0xf8 (* media bytes run 0xF8-0xFF *)
+let bpb_sectors_per_track = 0x18
+let bpb_sides = 0x1a
+let jmp_near = 0xe9
+let jmp_short = 0xeb
+let media_two_sides = 0x01 (* media byte bit 0: two sides *)
+
+(* The geometry openMSX gives a .dsk image (SectorBasedDisk::detectGeometry
+   and Disk::detectGeometry):
+   - a 720KB image is two sides of 9 sectors, whatever its boot sector says;
+   - else a boot sector starting with a JMP (0xE9/0xEB) gives sectors per
+     track at 0x18 and sides at 0x1A (16-bit little endian), unless one of
+     them is 0 or above 255;
+   - else a FAT media byte (sector 1, byte 0) of 0xF8-0xFF gives 8 or 9
+     sectors (bit 1) and one or two sides (bit 0);
+   - else 9 sectors, and one side for a 360KB image, two for any other.
+   It is read from the current bytes on every access, so a restored machine
+   sees the geometry the saved one saw. openMSX reads it once per inserted
+   disk: the two differ only when software rewrites the boot sector or FAT
+   of an image that is not 720KB. *)
+let disk_geometry disk ~sector_size =
+  let sectors = Bytes.length disk / sector_size in
+  let byte i = Char.code (Bytes.get disk i) in
+  let word i = byte i lor (byte (i + 1) lsl 8) in
+  let fallback =
+    { sectors_per_track = dd_sectors_per_track;
+      sides = (if sectors = ss_dd_sectors then 1 else 2) }
+  in
+  let valid n = n >= 1 && n <= 255 in
+  if sectors = ds_dd_sectors then { sides = 2; sectors_per_track = dd_sectors_per_track }
+  else if sectors < 1 then fallback
+  else if byte 0 = jmp_near || byte 0 = jmp_short then begin
+    let sectors_per_track = word bpb_sectors_per_track and sides = word bpb_sides in
+    if valid sectors_per_track && valid sides then { sides; sectors_per_track }
+    else fallback
+  end
+  else if sectors < 2 then fallback
+  else begin
+    let media = byte sector_size in
+    if media >= media_lowest then
+      { sectors_per_track =
+          (if media land media_8_sectors <> 0 then 8 else dd_sectors_per_track);
+        sides = (if media land media_two_sides <> 0 then 2 else 1) }
+    else fallback
+  end
+
+(* The logical sector the track, side and sector registers name (openMSX
+   Disk::physToLog). Side 1 of a one-sided image counts on into the next
+   track, as openMSX does; software that reads such a disk by its media
+   byte never selects side 1. *)
+let fdc_logical_sector m =
+  let f = m.fdc in
+  let g = disk_geometry m.disk ~sector_size:(Bytes.length f.buf) in
+  (g.sectors_per_track * (f.side + (g.sides * f.track))) + (f.sector - 1)
+
+(* Image offset of that sector, or None when the disk has no such sector.
+   A track holds sectors 1 to sectors-per-track: sector 0 would give offset
+   -512, which Bytes.blit rejects with an exception, and the sector after
+   the last would land on the next side, letting a multi-sector write run
+   on across the whole image. openMSX builds a whole track from the image
+   and leaves it empty when any of its sectors is missing, so a track cut
+   short by the end of the image has no sectors at all. *)
+let fdc_sector_offset m =
+  let f = m.fdc in
+  let size = Bytes.length f.buf in
+  if Bytes.length m.disk < size then None
+  else begin
+    let g = disk_geometry m.disk ~sector_size:size in
+    let logical = fdc_logical_sector m in
+    let last_on_track = logical + (g.sectors_per_track - f.sector) in
+    if f.sector >= 1 && f.sector <= g.sectors_per_track
+       && (last_on_track + 1) * size <= Bytes.length m.disk
+    then Some (logical * size)
+    else None
+  end
+
 let fdc_load_sector m =
   let f = m.fdc in
   if Bytes.length m.disk = 0 then f.drq <- false
   else begin
-    let logical = ((f.track * 2) + f.side) * 9 + (f.sector - 1) in
-    let off = logical * 512 in
-    if off + 512 > Bytes.length m.disk then begin
+    let logical = fdc_logical_sector m in
+    match fdc_sector_offset m with
+    | None ->
       if !fdc_trace then
-        Printf.eprintf "FDC readsec MISS t=%d side=%d sec=%d -> logical %d (off %d, len %d)\n%!"
-          f.track f.side f.sector logical off (Bytes.length m.disk);
+        Printf.eprintf "FDC readsec MISS t=%d side=%d sec=%d -> logical %d (len %d)\n%!"
+          f.track f.side f.sector logical (Bytes.length m.disk);
       f.drq <- false
-    end
-    else begin
-      Bytes.blit m.disk off f.buf 0 512;
+    | Some off ->
+      Bytes.blit m.disk off f.buf 0 (Bytes.length f.buf);
       if !fdc_trace then
         Printf.eprintf "FDC readsec t=%d side=%d sec=%d -> logical %d (off %d) buf0=%02x drive=%d motor=%b\n%!"
           f.track f.side f.sector logical off (Char.code (Bytes.get f.buf 0))
@@ -492,8 +595,55 @@ let fdc_load_sector m =
       f.pos <- 0;
       f.drq <- true;
       f.busy <- true
-    end
   end
+
+(* WRITE SECTOR is 0xA0, or 0xB0 with the multi-sector flag; READ SECTOR is
+   0x80/0x90. Bit 5 tells them apart (openMSX WD2793 tests cmd & 0xE0). *)
+let fdc_writing f = f.cmd land 0xe0 = 0xa0
+let fdc_multi_sector = 0x10
+
+(* End of a Type II command: BUSY and DRQ drop, INTRQ rises (openMSX
+   WD2793::endCmd). *)
+let fdc_end_command f =
+  f.busy <- false;
+  f.drq <- false;
+  f.intr <- true
+
+(* WRITE SECTOR takes the sector through the data register, one byte per
+   DRQ, and stores it in the image after the last byte. The chip asks for
+   the first byte once the sector header passes under the head; this model
+   has no rotation, so DRQ is up as soon as the command is taken. A sector
+   the image does not have ends the command without writing. The chip would
+   also report RECORD NOT FOUND (status bit 4); that bit is not modelled. *)
+let fdc_start_write m =
+  let f = m.fdc in
+  match fdc_sector_offset m with
+  | None -> fdc_end_command f
+  | Some _ ->
+    f.pos <- 0;
+    f.drq <- true;
+    f.busy <- true
+
+(* One byte written to the data register while WRITE SECTOR holds DRQ. The
+   offset is looked up again at the last byte: the registers name the
+   sector, and only a full sector reaches the image. With the multi-sector
+   flag the chip moves to the next sector number and keeps going until the
+   track has no such sector (openMSX WD2793::postWriteSector). *)
+let fdc_take_byte m v =
+  let f = m.fdc in
+  let size = Bytes.length f.buf in
+  Bytes.set f.buf f.pos (Char.chr v);
+  if f.pos < size - 1 then f.pos <- f.pos + 1
+  else
+    match fdc_sector_offset m with
+    | None -> fdc_end_command f
+    | Some off ->
+      Bytes.blit f.buf 0 m.disk off size;
+      if f.cmd land fdc_multi_sector = 0 then fdc_end_command f
+      else begin
+        f.sector <- (f.sector + 1) land 0xff;
+        fdc_start_write m
+      end
 
 let fdc_write m port v =
   let f = m.fdc in
@@ -514,13 +664,16 @@ let fdc_write m port v =
                            변형)은 실 디스크 ROM 0x783F 의 되돌리기 스텝이 쓴다. *)
        | 0x60 | 0x70 -> f.track <- max 0 (f.track - 1); f.step_out <- true;
          f.intr <- true (* STEP OUT — 0 에서 멈춘다 *)
-       | 0x80 | 0x90 | 0xA0 | 0xB0 -> fdc_load_sector m (* READ SECTOR *)
+       | 0x80 | 0x90 -> fdc_load_sector m (* READ SECTOR *)
+       | 0xA0 | 0xB0 -> fdc_start_write m (* WRITE SECTOR *)
        | 0xC0 -> f.intr <- true (* READ ADDRESS — 최소 *)
        | 0xD0 -> f.busy <- false; f.intr <- true (* FORCE INTERRUPT *)
        | _ -> f.intr <- true)
   | 0xD1 -> f.track <- v land 0xff
   | 0xD2 -> f.sector <- v land 0xff
-  | 0xD3 -> f.data <- v land 0xff
+  | 0xD3 ->
+      f.data <- v land 0xff;
+      if fdc_writing f && f.drq then fdc_take_byte m f.data
   | 0xD4 ->
       (* 시스템 컨트롤: bit1 side, bit3 motor (배선은 로더 로그로 맞춘다). *)
       fdc_note m 1 0xD4 v;
@@ -543,6 +696,11 @@ let fdc_read m port =
       st
   | 0xD1 -> f.track
   | 0xD2 -> f.sector
+  | 0xD3 when fdc_writing f ->
+      (* During a write the data register holds the last byte the CPU
+         sent; reading it moves nothing (openMSX WD2793::getDataReg pumps
+         only for read commands). *)
+      f.data
   | 0xD3 ->
       let b = Char.code (Bytes.get f.buf f.pos) in
       if f.pos < 2 && !fdc_trace then
@@ -832,7 +990,7 @@ let mem_read m addr =
        slot 2 (see load_cartridge). *)
     let bank = m.cart_banks.(w) in
     if
-      m.cart_mapper = Ascii8_sram && m.cart_sram_bit <> 0
+      koei_sram_window w && m.cart_mapper = Ascii8_sram && m.cart_sram_bit <> 0
       && bank land m.cart_sram_bit <> 0 && Bytes.length m.cart_sram > 0
     then begin
       (* A Koei cart maps its battery RAM into a window whose bank has the SRAM
@@ -841,11 +999,7 @@ let mem_read m addr =
       let off = ((bank land (pages - 1)) * 0x2000) + (a land 0x1fff) in
       Char.code (Bytes.get m.cart_sram off)
     end
-    else begin
-      let seg = cart_seg8 m w in
-      let off = (seg * 0x2000) + (a land 0x1fff) in
-      Char.code (Bytes.get m.cart (off mod Bytes.length m.cart))
-    end
+    else cart_rom_read m w (a land 0x1fff)
     | None ->
   begin
     let off = a land 0x3fff in
@@ -975,7 +1129,7 @@ let mem_write m addr v =
   then begin
     let w = (a lsr 13) - 2 in
     if
-      a >= 0x8000 && m.cart_mapper = Ascii8_sram && m.cart_sram_bit <> 0
+      koei_sram_window w && m.cart_mapper = Ascii8_sram && m.cart_sram_bit <> 0
       && m.cart_banks.(w) land m.cart_sram_bit <> 0 && Bytes.length m.cart_sram > 0
     then begin
       (* A store into a window mapped to battery RAM lands in the SRAM. *)
@@ -1336,8 +1490,10 @@ let create_with ~msx_music ~machine =
   let music_rom = music_rom_of_string ~msx_music music in
   let ram_kb = max 64 machine.ram_kb in
   let m_ref : t option ref = ref None in
-  let read a = match !m_ref with Some m -> mem_read m a | None -> 0xff in
-  let write a v =
+  (* No memory-mapped device here keeps time, so the access cycle is not
+     needed yet. *)
+  let read ~at:_ a = match !m_ref with Some m -> mem_read m a | None -> 0xff in
+  let write ~at:_ a v =
     match !m_ref with
     | Some m ->
       mem_write m a v;
@@ -1453,21 +1609,16 @@ let load_cartridge ?mapper t rom =
    | Some _ | None -> set_cart t (Bytes.of_string rom));
   t.cart_mapper <- (match mapper with Some m -> m | None -> guess_mapper rom);
   t.scc_plus_mode <- 0;
-  (* Reset the banks linear so a MegaROM boots: segment 0 at 0x4000 holds the
-     "AB" header and INIT vector, and the running code sets the selectable banks
-     before it relies on them. A NEO cart resets every region to block 0
-     (openMSX RomNeo8 / RomNeo16 reset). *)
+  (* ASCII and NEO windows reset to block 0. Konami and the SCC carts map
+     blocks 0-3. *)
   (match t.cart_mapper with
-   | Neo8 | Neo16 -> Array.fill t.cart_banks 0 (Array.length t.cart_banks) 0
-   | _ -> Array.iteri (fun i _ -> t.cart_banks.(i) <- i) t.cart_banks);
-  (* A Koei cart gets 32KB of battery RAM (covers KoeiSRAM8 and KoeiSRAM32); the
-     SRAM-select bit is the first bit above the ROM's segment range. *)
+   | Ascii8 | Ascii8_sram | Ascii16 | Neo8 | Neo16 ->
+     Array.fill t.cart_banks 0 (Array.length t.cart_banks) 0
+   | Flat | Ram64 | Konami | Konami_scc | Scc_cart | Scc_plus _ ->
+     Array.iteri (fun i _ -> t.cart_banks.(i) <- i) t.cart_banks);
   (match t.cart_mapper with
    | Ascii8_sram ->
-     let nseg = (String.length rom + 0x1fff) / 0x2000 in
-     let bit = ref 1 in
-     while !bit < nseg do bit := !bit lsl 1 done;
-     t.cart_sram_bit <- !bit;
+     t.cart_sram_bit <- (Bytes.length t.cart + 0x1fff) / 0x2000;
      t.cart_sram <- Bytes.make 0x8000 '\000'
    | _ ->
      t.cart_sram_bit <- 0;
