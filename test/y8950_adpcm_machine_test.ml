@@ -18,9 +18,9 @@ let adpcm_block = (18 * 8) + 1 + 8 + Y8950_adpcm.ram_size
 (* After it, what later formats append (Save_formats): no Moonsound. *)
 let after_adpcm = Save_formats.after 15
 
-let header = String.length "OCAML-MSX\000" + 1 + 16
-let payload s = String.sub s header (String.length s - header)
-let wrap ~version p = Printf.sprintf "OCAML-MSX\000%c" (Char.chr version) ^ Digest.string p ^ p
+(* The checks below forge formats 1-18, whose payload is one run of fields. *)
+let payload = Save_formats.v18_payload
+let wrap = Save_formats.wrap
 
 (* --- in a machine *)
 
@@ -106,7 +106,7 @@ let in_machine () =
   (* a forged ADPCM block: its address mask, its memory's size *)
   let p = payload s in
   let block = String.length p - after_adpcm - adpcm_block in
-  let wrap = wrap ~version:State_codec.format in
+  let wrap = wrap ~version:State_codec.last_positional in
   let error state = match Msx.restore ~state with Ok _ -> "restored" | Error e -> e in
   let mask = Bytes.of_string p in
   Bytes.set_int64_be mask (block + (3 * 8)) 0x20000L;
@@ -199,7 +199,7 @@ let format_14 () =
     let q = payload (Msx.serialize r) in
     let w = State_codec.writer () in
     Y8950_adpcm.write_state w (Y8950_adpcm.create ());
-    let fresh = payload (State_codec.finish w) in
+    let fresh = Save_formats.payload (State_codec.finish w) in
     check "format 14 with an MSX-AUDIO: the Y8950 as saved"
       (String.sub q 0 y8950_end = String.sub p 0 y8950_end);
     check "and its ADPCM unit at reset" (String.sub q y8950_end (String.length q - y8950_end - after_adpcm) = fresh)

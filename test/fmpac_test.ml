@@ -291,12 +291,14 @@ let rules () =
   check (Printf.sprintf "sound off: FM-PAC writes allocate nothing (%.0f vs %.0f words)" small large)
     (large = small)
 
-let header = 27
 (* The checks below forge format 12 states, which end before what later
    formats append (Save_formats). *)
 let after_v12 = Save_formats.after 12
-let payload s = String.sub s header (String.length s - header - after_v12)
-let wrap v p = Printf.sprintf "OCAML-MSX\000%c" (Char.chr v) ^ Digest.string p ^ p
+let payload s =
+  let p = Save_formats.v18_payload s in
+  String.sub p 0 (String.length p - after_v12)
+
+let wrap version p = Save_formats.wrap ~version p
 
 let saves () =
   let t, f = with_fmpac () in

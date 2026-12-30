@@ -2940,47 +2940,120 @@ let interface_hle = 1
 let interface_real = 2
 let interface_cart = 3
 
-let serialize t =
-  let w = State_codec.writer () in
-  (* RAM/media first so restore can create correctly bound CPU callbacks. *)
-  List.iter (State_codec.put_bytes w)
-    [t.ram; t.main_rom; t.logo_rom; t.sub_rom; t.cart; t.cart_sram; t.disk];
-  State_codec.put_int w (mapper_code t.cart_mapper);
-  State_codec.put_int_array w (Array.sub t.cart_banks 0 4);
+(* --- Saved state --------------------------------------------------------
+
+   A state is named sections (State_section). [write_section] and
+   [read_section] name every section, so one that is added is written and
+   read or the build stops. The readers named after what they read are
+   shared with [restore_positional], whose formats 1-18 are frozen: a
+   layout that changes takes a new section and a new reader. *)
+
+let write_memory t w =
+  List.iter (State_codec.put_bytes w) [ t.ram; t.main_rom; t.logo_rom; t.sub_rom ];
   State_codec.put_int_array w t.mapper;
-  State_codec.put_int_array w t.psg;
-  Array.iter (State_codec.put_bool w) t.keys;
-  State_codec.put_int w t.frames;
-  State_codec.put_int w t.cart_sram_bit;
-  State_codec.put_int w t.disk_dma;
-  State_codec.put_int w t.rtc_reg;
-  Rtc.write_registers w t.rtc;
-  State_codec.put_int w t.con_esc;
-  State_codec.put_int w t.ppi_a;
-  State_codec.put_int w t.ppi_c;
-  State_codec.put_int w t.slot3_sel;
-  (* Formats 2-12 set this when a real interface ROM rode in the cart
-     buffer; format 13 saves the interface at its end and keeps 0 here. *)
-  State_codec.put_int w 0;
-  State_codec.put_int w (if t.fdc.disk_changed then 1 else 0);
-  State_codec.put_int w t.psg_latch;
-  State_codec.put_int w t.joy1;
-  State_codec.put_int w (List.length t.rst30_pending);
-  List.iter
-    (fun { return_pc; saved_ppi_a; saved_slot3 = _ } ->
-      State_codec.put_int w return_pc;
-      State_codec.put_int w saved_ppi_a)
-    t.rst30_pending;
-  let files = Hashtbl.to_seq t.bdos_files |> List.of_seq |> List.sort (fun (a,_) (b,_) -> compare a b) in
-  State_codec.put_int w (List.length files);
-  List.iter (fun (fcb, (data, pos)) ->
-    State_codec.put_int w fcb; State_codec.put_bytes w data; State_codec.put_int w pos) files;
-  (* v3: the WD2793-visible drive state (ocaml-msx #46). Without it a restored
-     machine redrives cold — motor off, track register 0, and any in-flight
-     READ SECTOR (busy/drq/intr, the sector buffer and its pump position)
-     lost — so two machines differing only in drive state serialize to
-     identical bytes. *)
+  State_codec.put_int w t.slot3_sel
+
+(* A machine with the saved RAM and built-in ROMs, all else as at power-on *)
+let read_machine r =
+  let ram = State_codec.get_bytes r in
+  (* Current mapper exposes 6 bank bits, 16K each. *)
+  let ram_size = Bytes.length ram in
+  if ram_size < 65536 || ram_size > 64 * 16384 || ram_size mod 16384 <> 0 then
+    State_codec.fail "invalid RAM size";
+  let main = State_codec.get_bytes r in
+  let logo = State_codec.get_bytes r in
+  let sub = State_codec.get_bytes r in
+  let t = create ~machine:{ram_kb = ram_size / 1024; vram_kb = 128;
+      roms = List.map Bytes.to_string [main; logo; sub]} in
+  Bytes.blit ram 0 t.ram 0 ram_size;
+  t
+
+let read_mapper t r = State_codec.fill_int_array r ~min:0 ~max:63 t.mapper
+let read_slot3_sel t r = t.slot3_sel <- State_codec.get_int r ~min:0 ~max:255
+
+let read_memory r =
+  let t = read_machine r in
+  read_mapper t r;
+  read_slot3_sel t r;
+  t
+
+let write_cartridge t w =
+  State_codec.put_bytes w t.cart;
+  State_codec.put_bytes w t.cart_sram;
+  State_codec.put_int w (mapper_code t.cart_mapper);
+  State_codec.put_int_array w t.cart_banks;
+  State_codec.put_int w t.cart_sram_bit
+
+let read_cart_bytes t r =
+  set_cart t (State_codec.get_bytes r);
+  t.cart_sram <- State_codec.get_bytes r;
+  let sram_size = Bytes.length t.cart_sram in
+  if sram_size <> 0 && (sram_size mod 8192 <> 0 || sram_size land (sram_size - 1) <> 0) then
+    State_codec.fail "invalid cartridge SRAM size"
+
+let read_cart_mapper t r =
+  let code = State_codec.get_int r ~min:0 ~max:12 in
+  if code > max_mapper_code r then
+    State_codec.fail
+      (Printf.sprintf "cartridge mapper %d is not in format %d" code (State_codec.version r));
+  t.cart_mapper <- mapper_of_code code;
+  (match t.cart_mapper with
+   | Scc_plus kind ->
+     if Bytes.length t.cart <> Scc_plus.ram_size kind then
+       State_codec.fail "invalid SCC+ cartridge RAM size"
+   | Scc_cart -> if Bytes.length t.cart <> 0 then State_codec.fail "the SCC cartridge has no ROM"
+   | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Neo8 | Neo16 | Ram64 -> ());
+  if t.cart_mapper = Ram64 && Bytes.length t.cart <> ram_cart_bytes then
+    State_codec.fail "invalid RAM cartridge size"
+
+let read_cart_banks t r ~first ~last =
+  for i = first to last do t.cart_banks.(i) <- State_codec.get_int r ~min:0 ~max:neo_bank_max done
+
+let read_cart_sram_bit t r = t.cart_sram_bit <- State_codec.get_int r ~min:0 ~max:max_int
+
+let read_cartridge t r =
+  read_cart_bytes t r;
+  read_cart_mapper t r;
+  read_cart_banks t r ~first:0 ~last:(Array.length t.cart_banks - 1);
+  read_cart_sram_bit t r
+
+let write_disk t w =
+  State_codec.put_bytes w t.disk;
+  match t.disk_interface with
+  | No_interface -> State_codec.put_int w interface_none
+  | Hle_interface -> State_codec.put_int w interface_hle
+  | Real_interface rom ->
+    State_codec.put_int w interface_real;
+    State_codec.put_bytes w rom
+  | Cart_interface -> State_codec.put_int w interface_cart
+
+let read_disk_image t r = t.disk <- State_codec.get_bytes r
+
+let read_disk_interface t r =
+  t.disk_interface <-
+    (let tag = State_codec.get_int r ~min:0 ~max:max_int in
+     if tag = interface_none then No_interface
+     else if tag = interface_hle then Hle_interface
+     else if tag = interface_real then begin
+       let rom = State_codec.get_bytes r in
+       if Bytes.length rom <> disk_rom_size then State_codec.fail "invalid disk interface ROM size";
+       Real_interface rom
+     end
+     else if tag = interface_cart then Cart_interface
+     else State_codec.fail "invalid disk interface")
+
+let read_disk t r =
+  read_disk_image t r;
+  read_disk_interface t r
+
+(* The WD2793-visible drive state (ocaml-msx #46). Without it a restored
+   machine redrives cold — motor off, track register 0, and any in-flight
+   READ SECTOR (busy/drq/intr, the sector buffer and its pump position)
+   lost — so two machines differing only in drive state serialize to
+   identical bytes. *)
+let write_fdc t w =
   let f = t.fdc in
+  State_codec.put_bool w f.disk_changed;
   State_codec.put_int w f.cmd;
   State_codec.put_int w f.track;
   State_codec.put_int w f.sector;
@@ -2995,135 +3068,354 @@ let serialize t =
   State_codec.put_int w f.pos;
   State_codec.put_int w f.side_reg;
   State_codec.put_int w f.drive_reg;
-  State_codec.put_bool w f.intr_fired;
-  (* v4: the i8255 control word and the latches it can expose. *)
-  State_codec.put_int w t.ppi_ctrl;
-  State_codec.put_int w t.ppi_latch_a;
-  State_codec.put_int w t.ppi_b;
-  State_codec.put_int w t.ppi_row;
-  Z80.write_state w t.cpu;
+  State_codec.put_bool w f.intr_fired
+
+let read_drive t r =
+  let f = t.fdc in
+  f.cmd <- State_codec.get_int r ~min:0 ~max:255;
+  f.track <- State_codec.get_int r ~min:0 ~max:255;
+  f.sector <- State_codec.get_int r ~min:0 ~max:255;
+  f.data <- State_codec.get_int r ~min:0 ~max:255;
+  f.side <- State_codec.get_int r ~min:0 ~max:1;
+  f.motor <- State_codec.get_bool r;
+  f.step_out <- State_codec.get_bool r;
+  f.busy <- State_codec.get_bool r;
+  f.drq <- State_codec.get_bool r;
+  f.intr <- State_codec.get_bool r;
+  let buf = State_codec.get_bytes r in
+  if Bytes.length buf <> Bytes.length f.buf then
+    State_codec.fail "invalid FDC sector buffer size";
+  Bytes.blit buf 0 f.buf 0 (Bytes.length f.buf);
+  f.pos <- State_codec.get_int r ~min:0 ~max:(Bytes.length f.buf);
+  f.side_reg <- State_codec.get_int r ~min:0 ~max:255;
+  f.drive_reg <- State_codec.get_int r ~min:0 ~max:255;
+  f.intr_fired <- State_codec.get_bool r
+
+let read_fdc t r =
+  t.fdc.disk_changed <- State_codec.get_bool r;
+  read_drive t r
+
+let write_ppi t w =
+  Array.iter (State_codec.put_bool w) t.keys;
+  List.iter (State_codec.put_int w)
+    [ t.ppi_a; t.ppi_c; t.ppi_ctrl; t.ppi_latch_a; t.ppi_b; t.ppi_row; t.ppi_c_high ]
+
+let read_keys t r = Array.iteri (fun i _ -> t.keys.(i) <- State_codec.get_bool r) t.keys
+
+let read_ppi_ports t r =
+  t.ppi_a <- State_codec.get_int r ~min:0 ~max:255;
+  t.ppi_c <- State_codec.get_int r ~min:0 ~max:255
+
+(* The i8255 control word and the latches it can expose *)
+let read_ppi_control t r =
+  t.ppi_ctrl <- State_codec.get_int r ~min:ppi_set_mode ~max:255;
+  t.ppi_latch_a <- State_codec.get_int r ~min:0 ~max:255;
+  t.ppi_b <- State_codec.get_int r ~min:0 ~max:255;
+  t.ppi_row <- State_codec.get_int r ~min:0 ~max:15
+
+let read_ppi_c_high t r = t.ppi_c_high <- State_codec.get_int r ~min:0 ~max:15
+
+let read_ppi t r =
+  read_keys t r;
+  read_ppi_ports t r;
+  read_ppi_control t r;
+  read_ppi_c_high t r
+
+let write_psg t w =
+  State_codec.put_int_array w t.psg;
+  State_codec.put_int w t.psg_latch;
+  State_codec.put_int w t.joy1
+
+let read_psg_registers t r = State_codec.fill_int_array r ~min:0 ~max:255 t.psg
+
+let read_psg_latch_and_joystick t r =
+  t.psg_latch <- State_codec.get_int r ~min:0 ~max:255;
+  t.joy1 <- State_codec.get_int r ~min:0 ~max:255
+
+let read_psg t r =
+  read_psg_registers t r;
+  read_psg_latch_and_joystick t r
+
+let write_bdos t w =
+  State_codec.put_int w t.disk_dma;
+  State_codec.put_int w t.con_esc;
+  let files = Hashtbl.to_seq t.bdos_files |> List.of_seq |> List.sort (fun (a,_) (b,_) -> compare a b) in
+  State_codec.put_int w (List.length files);
+  List.iter (fun (fcb, (data, pos)) ->
+    State_codec.put_int w fcb; State_codec.put_bytes w data; State_codec.put_int w pos) files
+
+let read_disk_dma t r = t.disk_dma <- State_codec.get_int r ~min:0 ~max:65535
+let read_con_esc t r = t.con_esc <- State_codec.get_int r ~min:0 ~max:3
+
+let read_bdos_files t r =
+  let files = State_codec.get_int r ~min:0 ~max:65536 in
+  for _ = 1 to files do
+    let fcb = State_codec.get_int r ~min:0 ~max:65535 in
+    if Hashtbl.mem t.bdos_files fcb then State_codec.fail "duplicate saved FCB";
+    let data = State_codec.get_bytes r in
+    let pos = State_codec.get_int r ~min:0 ~max:max_int in
+    Hashtbl.add t.bdos_files fcb (data, pos)
+  done
+
+let read_bdos t r =
+  read_disk_dma t r;
+  read_con_esc t r;
+  read_bdos_files t r
+
+let write_slot_returns t w =
+  State_codec.put_int w (List.length t.rst30_pending);
+  List.iter
+    (fun { return_pc; saved_ppi_a; saved_slot3 } ->
+      State_codec.put_int w return_pc;
+      State_codec.put_int w saved_ppi_a;
+      State_codec.put_bool w (Option.is_some saved_slot3);
+      Option.iter (State_codec.put_int w) saved_slot3)
+    t.rst30_pending
+
+(* The primary slots of a pending return, its secondary slot register unset *)
+let read_primary_return r =
+  let return_pc = State_codec.get_int r ~min:0 ~max:65535 in
+  let saved_ppi_a = State_codec.get_int r ~min:0 ~max:255 in
+  { return_pc; saved_ppi_a; saved_slot3 = None }
+
+let read_secondary_return r p =
+  if State_codec.get_bool r then { p with saved_slot3 = Some (State_codec.get_int r ~min:0 ~max:255) }
+  else p
+
+let read_slot_returns t r =
+  (* two integers and a flag at least *)
+  let pending = State_codec.get_int r ~min:0 ~max:(State_codec.remaining r / 17) in
+  t.rst30_pending <-
+    List.init pending (fun _ ->
+      let p = read_primary_return r in
+      read_secondary_return r p)
+
+let write_vdp t w =
+  State_codec.put_int w t.frames;
   Vdp.write_state w t.vdp;
-  (* v5: the port C high pins, the cassette image and how far its tape has
-     moved. It follows the CPU state because the deck counts CPU cycles
-     from the restored time. *)
-  State_codec.put_int w t.ppi_c_high;
-  (match t.cassette with
-   | None -> State_codec.put_bool w false
-   | Some d ->
-     State_codec.put_bool w true;
-     State_codec.put_bytes w (Bytes.of_string (Cassette.cas (Cassette.tape d)));
-     State_codec.put_int w
-       (Cassette.position d ~cycle:(Z80.t_states t.cpu) ~motor:(cassette_motor t)));
-  (* v6: the RTC's test register, fraction of a second and last counted
-     tick. It follows the CPU state because the tick is a point on the CPU
-     clock and is checked against it on restore. *)
-  Rtc.write_clock w t.rtc;
-  (* v7: the NEO bank registers of the regions at 0x8000-0x9FFF and 0xA000-0xBFFF
-     ([cart_banks] 4 and 5; 0-3 sit in their v6 place), appended after
-     everything v6 had. *)
-  State_codec.put_int w t.cart_banks.(4);
-  State_codec.put_int w t.cart_banks.(5);
-  Vdp.write_search_state w t.vdp;
-  (* v9: MSX-MUSIC's YM2413 register file and address latch. *)
+  Vdp.write_search_state w t.vdp
+
+let read_frames t r = t.frames <- State_codec.get_int r ~min:0 ~max:max_int
+
+let read_vdp t r =
+  read_frames t r;
+  Vdp.read_state r t.vdp;
+  Vdp.read_search_state r t.vdp
+
+(* The cassette image and how far its tape has moved. The deck counts CPU
+   cycles from the restored time. *)
+let write_cassette t w =
+  State_codec.put_bool w (Option.is_some t.cassette);
+  Option.iter
+    (fun d ->
+      State_codec.put_bytes w (Bytes.of_string (Cassette.cas (Cassette.tape d)));
+      State_codec.put_int w
+        (Cassette.position d ~cycle:(Z80.t_states t.cpu) ~motor:(cassette_motor t)))
+    t.cassette
+
+let read_cassette t r =
+  if State_codec.get_bool r then begin
+    let tape =
+      match Cassette.of_cas (Bytes.to_string (State_codec.get_bytes r)) with
+      | Ok tape -> tape
+      | Error e -> State_codec.fail ("invalid saved cassette: " ^ e)
+    in
+    let position = State_codec.get_int r ~min:0 ~max:(Cassette.end_position tape) in
+    t.cassette <- Some (Cassette.resume tape ~position ~cycle:(Z80.t_states t.cpu))
+  end
+
+(* The clock's last counted tick is a point on the CPU clock, checked
+   against it on restore. *)
+let write_rtc t w =
+  State_codec.put_int w t.rtc_reg;
+  Rtc.write_registers w t.rtc;
+  Rtc.write_clock w t.rtc
+
+let read_rtc_latch t r = t.rtc_reg <- State_codec.get_int r ~min:0 ~max:255
+
+let read_rtc t r =
+  read_rtc_latch t r;
+  Rtc.read_registers r t.rtc;
+  Rtc.read_clock r t.rtc ~cycle:(Z80.t_states t.cpu)
+
+let write_msx_music t w =
   State_codec.put_int w t.opll_latch;
   State_codec.put_int_array w t.opll;
-  (* v10: whether MSX-MUSIC is built in, and its ROM. *)
   State_codec.put_bool w t.msx_music;
-  State_codec.put_bytes w t.music_rom;
-  (* v11: the SCC+ mode register and the SCC. *)
-  State_codec.put_int w t.scc_plus_mode;
-  Scc.write_state w t.scc;
-  (* v12: the cartridge in slot 1. *)
-  (match t.slot1 with
-   | Empty_slot1 -> State_codec.put_int w slot1_empty
-   | Pac_slot1 p ->
-     State_codec.put_int w slot1_pac;
-     Pac.write_state w p
-   | Fmpac_slot1 f ->
-     State_codec.put_int w slot1_fmpac;
-     Fmpac.write_state w f
-   | Msx_audio_slot1 b ->
-     State_codec.put_int w slot1_msx_audio;
-     Msx_audio_bios.write_state w b);
-  (* v13: the disk interface, and the secondary slot register each pending
-     return puts back. *)
-  (match t.disk_interface with
-   | No_interface -> State_codec.put_int w interface_none
-   | Hle_interface -> State_codec.put_int w interface_hle
-   | Real_interface rom ->
-     State_codec.put_int w interface_real;
-     State_codec.put_bytes w rom
-   | Cart_interface -> State_codec.put_int w interface_cart);
-  List.iter
-    (fun p ->
-      match p.saved_slot3 with
-      | None -> State_codec.put_bool w false
-      | Some s ->
-        State_codec.put_bool w true;
-        State_codec.put_int w s)
-    t.rst30_pending;
-  (* v14: the MSX-AUDIO's Y8950, when one is plugged. *)
-  (match t.y8950 with
-   | None -> State_codec.put_bool w false
-   | Some y ->
-     State_codec.put_bool w true;
-     Y8950.write_state w y);
-  (* v15: its ADPCM unit *)
-  Option.iter (Y8950.write_adpcm_state w) t.y8950;
-  (* v17: a Moonsound's FM part, when one is plugged; v18: its wave part *)
-  (match t.moonsound with
-   | None -> State_codec.put_bool w false
-   | Some s ->
-     State_codec.put_bool w true;
-     Moonsound.write_state w s);
-  State_codec.finish w
+  State_codec.put_bytes w t.music_rom
 
-let restore_with_reader reader state =
+let read_opll t r =
+  t.opll_latch <- State_codec.get_int r ~min:0 ~max:255;
+  State_codec.fill_int_array r ~min:0 ~max:255 t.opll
+
+let read_music_rom t r =
+  let msx_music = State_codec.get_bool r in
+  let rom = Bytes.to_string (State_codec.get_bytes r) in
+  if (not msx_music) && (t.opll_latch <> 0 || Array.exists (( <> ) 0) t.opll) then
+    State_codec.fail "invalid saved MSX-MUSIC: YM2413 writes without MSX-MUSIC";
+  t.msx_music <- msx_music;
+  t.music_rom <-
+    (try music_rom_of_string ~msx_music rom
+     with Invalid_argument e -> State_codec.fail ("invalid saved MSX-MUSIC: " ^ e))
+
+let read_msx_music t r =
+  read_opll t r;
+  read_music_rom t r
+
+let write_scc t w =
+  State_codec.put_int w t.scc_plus_mode;
+  Scc.write_state w t.scc
+
+(* The mode the cartridge powers its SCC up in *)
+let set_scc_power_up_mode t =
+  let mode : Scc.mode =
+    match t.cart_mapper with
+    | Scc_plus _ -> Compatible
+    | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Neo8 | Neo16 | Ram64
+    | Scc_cart -> Real
+  in
+  Scc.set_mode t.scc mode
+
+let read_scc t r =
+  set_scc_power_up_mode t;
+  t.scc_plus_mode <- State_codec.get_int r ~min:0 ~max:255;
+  (match t.cart_mapper with
+   | Scc_plus _ -> Scc.set_mode t.scc (Scc_plus.chip_mode t.scc_plus_mode)
+   | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Neo8 | Neo16 | Ram64
+   | Scc_cart ->
+     if t.scc_plus_mode <> 0 then State_codec.fail "SCC+ mode register without an SCC+ cartridge");
+  Scc.read_state r t.scc
+
+let write_slot1 t w =
+  match t.slot1 with
+  | Empty_slot1 -> State_codec.put_int w slot1_empty
+  | Pac_slot1 p ->
+    State_codec.put_int w slot1_pac;
+    Pac.write_state w p
+  | Fmpac_slot1 f ->
+    State_codec.put_int w slot1_fmpac;
+    Fmpac.write_state w f
+  | Msx_audio_slot1 b ->
+    State_codec.put_int w slot1_msx_audio;
+    Msx_audio_bios.write_state w b
+
+let read_slot1 t r =
+  t.slot1 <-
+    (let tag = State_codec.get_int r ~min:0 ~max:max_int in
+     if tag = slot1_empty then Empty_slot1
+     else if tag = slot1_pac then Pac_slot1 (Pac.read_state r)
+     else if tag = slot1_fmpac then Fmpac_slot1 (Fmpac.read_state r)
+     else if tag = slot1_msx_audio && State_codec.version r >= 16 then
+       Msx_audio_slot1 (Msx_audio_bios.read_state r)
+     else State_codec.fail "invalid slot 1 cartridge")
+
+let write_msx_audio t w =
+  State_codec.put_bool w (Option.is_some t.y8950);
+  Option.iter
+    (fun y ->
+      Y8950.write_state w y;
+      Y8950.write_adpcm_state w y)
+    t.y8950
+
+(* With its BIOS the MSX-AUDIO is the slot 1 cartridge, a Panasonic FS-CA1. *)
+let read_y8950 t r =
+  if State_codec.get_bool r then
+    t.y8950 <-
+      Some (Y8950.read_state r ~periphery:(if has_msx_audio_bios t then Panasonic else Music_module))
+
+let check_msx_audio t =
+  if has_msx_audio_bios t && Option.is_none t.y8950 then
+    State_codec.fail "MSX-AUDIO BIOS without its Y8950"
+
+let read_adpcm t r =
+  Option.iter (fun y -> Y8950.read_adpcm_state r y ~at:(Z80.t_states t.cpu)) t.y8950
+
+let read_msx_audio t r =
+  read_y8950 t r;
+  check_msx_audio t;
+  read_adpcm t r
+
+let write_moonsound t w =
+  State_codec.put_bool w (Option.is_some t.moonsound);
+  Option.iter (Moonsound.write_state w) t.moonsound
+
+let read_moonsound ~wave t r =
+  if State_codec.get_bool r then
+    t.moonsound <- Some (Moonsound.read_state r ~at:(Z80.t_states t.cpu) ~wave)
+
+let write_section t (section : State_section.t) w =
+  match section with
+  | Memory -> write_memory t w
+  | Cartridge -> write_cartridge t w
+  | Disk -> write_disk t w
+  | Fdc -> write_fdc t w
+  | Ppi -> write_ppi t w
+  | Psg -> write_psg t w
+  | Bdos -> write_bdos t w
+  | Slot_returns -> write_slot_returns t w
+  | Z80 -> Z80.write_state w t.cpu
+  | Vdp -> write_vdp t w
+  | Cassette -> write_cassette t w
+  | Rtc -> write_rtc t w
+  | Msx_music -> write_msx_music t w
+  | Scc -> write_scc t w
+  | Slot1 -> write_slot1 t w
+  | Msx_audio -> write_msx_audio t w
+  | Moonsound -> write_moonsound t w
+
+let serialize t = State_section.write (write_section t)
+
+let restore_sections ~state =
+  try
+    let contents = State_section.read (State_codec.reader state) in
+    let t = State_section.decode contents Memory read_memory in
+    let read_section (section : State_section.t) =
+      let read f = State_section.decode contents section (f t) in
+      match section with
+      | Memory -> () (* above: it makes the machine *)
+      | Cartridge -> read read_cartridge
+      | Disk -> read read_disk
+      | Fdc -> read read_fdc
+      | Ppi -> read read_ppi
+      | Psg -> read read_psg
+      | Bdos -> read read_bdos
+      | Slot_returns -> read read_slot_returns
+      | Z80 -> read (fun t r -> Z80.read_state r t.cpu)
+      | Vdp -> read read_vdp
+      | Cassette -> read read_cassette
+      | Rtc -> read read_rtc
+      | Msx_music -> read read_msx_music
+      | Scc -> read read_scc
+      | Slot1 -> read read_slot1
+      | Msx_audio -> read read_msx_audio
+      | Moonsound -> read (read_moonsound ~wave:true)
+    in
+    List.iter read_section (State_section.held contents);
+    Ok t
+  with State_codec.Invalid_state message -> Error message
+
+(* Formats 1-18: one run of fields, each format's after the one before. *)
+let restore_positional reader state =
   try
     let r = reader state in
-    let ram = State_codec.get_bytes r in
-    (* Current mapper exposes 6 bank bits, 16K each. *)
-    let ram_size = Bytes.length ram in
-    if ram_size < 65536 || ram_size > 64 * 16384 || ram_size mod 16384 <> 0 then
-      State_codec.fail "invalid RAM size";
-    let main = State_codec.get_bytes r in
-    let logo = State_codec.get_bytes r in
-    let sub = State_codec.get_bytes r in
-    let t = create ~machine:{ram_kb = ram_size / 1024; vram_kb = 128;
-        roms = List.map Bytes.to_string [main; logo; sub]} in
-    Bytes.blit ram 0 t.ram 0 ram_size;
-    set_cart t (State_codec.get_bytes r);
-    t.cart_sram <- State_codec.get_bytes r;
-    let sram_size = Bytes.length t.cart_sram in
-    if sram_size <> 0 && (sram_size mod 8192 <> 0 || sram_size land (sram_size - 1) <> 0) then
-      State_codec.fail "invalid cartridge SRAM size";
-    t.disk <- State_codec.get_bytes r;
-    let code = State_codec.get_int r ~min:0 ~max:12 in
-    if code > max_mapper_code r then
-      State_codec.fail
-        (Printf.sprintf "cartridge mapper %d is not in format %d" code (State_codec.version r));
-    t.cart_mapper <- mapper_of_code code;
-    (match t.cart_mapper with
-     | Scc_plus kind ->
-       if Bytes.length t.cart <> Scc_plus.ram_size kind then
-         State_codec.fail "invalid SCC+ cartridge RAM size"
-     | Scc_cart -> if Bytes.length t.cart <> 0 then State_codec.fail "the SCC cartridge has no ROM"
-     | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Neo8 | Neo16 | Ram64 -> ());
-    if t.cart_mapper = Ram64 && Bytes.length t.cart <> ram_cart_bytes then
-      State_codec.fail "invalid RAM cartridge size";
-    for i = 0 to 3 do t.cart_banks.(i) <- State_codec.get_int r ~min:0 ~max:neo_bank_max done;
-    State_codec.fill_int_array r ~min:0 ~max:63 t.mapper;
-    State_codec.fill_int_array r ~min:0 ~max:255 t.psg;
-    Array.iteri (fun i _ -> t.keys.(i) <- State_codec.get_bool r) t.keys;
-    t.frames <- State_codec.get_int r ~min:0 ~max:max_int;
-    t.cart_sram_bit <- State_codec.get_int r ~min:0 ~max:max_int;
-    t.disk_dma <- State_codec.get_int r ~min:0 ~max:65535;
-    t.rtc_reg <- State_codec.get_int r ~min:0 ~max:255;
+    let t = read_machine r in
+    read_cart_bytes t r;
+    read_disk_image t r;
+    read_cart_mapper t r;
+    read_cart_banks t r ~first:0 ~last:3;
+    read_mapper t r;
+    read_psg_registers t r;
+    read_keys t r;
+    read_frames t r;
+    read_cart_sram_bit t r;
+    read_disk_dma t r;
+    read_rtc_latch t r;
     if State_codec.version r >= 2 then Rtc.read_registers r t.rtc;
-    t.con_esc <- State_codec.get_int r ~min:0 ~max:3;
-    t.ppi_a <- State_codec.get_int r ~min:0 ~max:255;
-    t.ppi_c <- State_codec.get_int r ~min:0 ~max:255;
-    t.slot3_sel <- State_codec.get_int r ~min:0 ~max:255;
+    read_con_esc t r;
+    read_ppi_ports t r;
+    read_slot3_sel t r;
+    (* Formats 2-12 set a flag when a real interface ROM rode in the cart
+       buffer; format 13 saves the interface at its end and keeps 0 here. *)
     let rom_in_cart =
       State_codec.version r >= 2
       && begin
@@ -3133,140 +3425,48 @@ let restore_with_reader reader state =
         flag
       end
     in
-    t.psg_latch <- State_codec.get_int r ~min:0 ~max:255;
-    t.joy1 <- State_codec.get_int r ~min:0 ~max:255;
+    read_psg_latch_and_joystick t r;
     let pending = State_codec.get_int r ~min:0 ~max:(State_codec.remaining r / 16) in
-    t.rst30_pending <- List.init pending (fun _ ->
-      let return_pc = State_codec.get_int r ~min:0 ~max:65535 in
-      let saved_ppi_a = State_codec.get_int r ~min:0 ~max:255 in
-      { return_pc; saved_ppi_a; saved_slot3 = None });
-    let files = State_codec.get_int r ~min:0 ~max:65536 in
-    for _ = 1 to files do
-      let fcb = State_codec.get_int r ~min:0 ~max:65535 in
-      if Hashtbl.mem t.bdos_files fcb then State_codec.fail "duplicate saved FCB";
-      let data = State_codec.get_bytes r in
-      let pos = State_codec.get_int r ~min:0 ~max:max_int in
-      Hashtbl.add t.bdos_files fcb (data, pos)
-    done;
-    if State_codec.version r >= 3 then begin
-      let f = t.fdc in
-      f.cmd <- State_codec.get_int r ~min:0 ~max:255;
-      f.track <- State_codec.get_int r ~min:0 ~max:255;
-      f.sector <- State_codec.get_int r ~min:0 ~max:255;
-      f.data <- State_codec.get_int r ~min:0 ~max:255;
-      f.side <- State_codec.get_int r ~min:0 ~max:1;
-      f.motor <- State_codec.get_bool r;
-      f.step_out <- State_codec.get_bool r;
-      f.busy <- State_codec.get_bool r;
-      f.drq <- State_codec.get_bool r;
-      f.intr <- State_codec.get_bool r;
-      let buf = State_codec.get_bytes r in
-      if Bytes.length buf <> Bytes.length f.buf then
-        State_codec.fail "invalid FDC sector buffer size";
-      Bytes.blit buf 0 f.buf 0 (Bytes.length f.buf);
-      f.pos <- State_codec.get_int r ~min:0 ~max:(Bytes.length f.buf);
-      f.side_reg <- State_codec.get_int r ~min:0 ~max:255;
-      f.drive_reg <- State_codec.get_int r ~min:0 ~max:255;
-      f.intr_fired <- State_codec.get_bool r
-    end;
+    t.rst30_pending <- List.init pending (fun _ -> read_primary_return r);
+    read_bdos_files t r;
+    if State_codec.version r >= 3 then read_drive t r;
     (* Before v4 the PPI had no control word and always behaved as the
        BIOS's 0x82 sets it: port A and C outputs, port B the keyboard. *)
-    if State_codec.version r >= 4 then begin
-      t.ppi_ctrl <- State_codec.get_int r ~min:ppi_set_mode ~max:255;
-      t.ppi_latch_a <- State_codec.get_int r ~min:0 ~max:255;
-      t.ppi_b <- State_codec.get_int r ~min:0 ~max:255;
-      t.ppi_row <- State_codec.get_int r ~min:0 ~max:15
-    end else t.ppi_ctrl <- ppi_bios_mode;
+    if State_codec.version r >= 4 then read_ppi_control t r else t.ppi_ctrl <- ppi_bios_mode;
     Z80.read_state r t.cpu;
     Vdp.read_state r t.vdp;
     (* Before v5 nothing read the port C high pins. A state saved after the
        BIOS set up the PPI has them equal to the latch; one saved with port
        C high as an input may not, but such a state has no tape either. *)
-    t.ppi_c_high <-
-      (if State_codec.version r >= 5 then State_codec.get_int r ~min:0 ~max:15
-       else t.ppi_c lsr 4);
-    if State_codec.version r >= 5 && State_codec.get_bool r then begin
-      let tape =
-        match Cassette.of_cas (Bytes.to_string (State_codec.get_bytes r)) with
-        | Ok tape -> tape
-        | Error e -> State_codec.fail ("invalid saved cassette: " ^ e)
-      in
-      let position = State_codec.get_int r ~min:0 ~max:(Cassette.end_position tape) in
-      t.cassette <- Some (Cassette.resume tape ~position ~cycle:(Z80.t_states t.cpu))
-    end;
+    if State_codec.version r >= 5 then read_ppi_c_high t r else t.ppi_c_high <- t.ppi_c lsr 4;
+    if State_codec.version r >= 5 then read_cassette t r;
     let cycle = Z80.t_states t.cpu in
     (if State_codec.version r >= 6 then Rtc.read_clock r t.rtc ~cycle
      else Rtc.start_clock t.rtc ~cycle);
-    if State_codec.version r >= 7 then
-      for i = 4 to 5 do t.cart_banks.(i) <- State_codec.get_int r ~min:0 ~max:neo_bank_max done;
+    if State_codec.version r >= 7 then read_cart_banks t r ~first:4 ~last:5;
     if State_codec.version r >= 8 then Vdp.read_search_state r t.vdp;
-    if State_codec.version r >= 9 then begin
-      t.opll_latch <- State_codec.get_int r ~min:0 ~max:255;
-      State_codec.fill_int_array r ~min:0 ~max:255 t.opll
-    end;
+    if State_codec.version r >= 9 then read_opll t r;
     (* Before v10 the ports 0x7C/0x7D always reached the YM2413 and no
        MSX-MUSIC ROM was mounted: MSX-MUSIC built in, with no ROM. *)
-    if State_codec.version r >= 10 then begin
-      let msx_music = State_codec.get_bool r in
-      let rom = Bytes.to_string (State_codec.get_bytes r) in
-      if (not msx_music) && (t.opll_latch <> 0 || Array.exists (( <> ) 0) t.opll) then
-        State_codec.fail "invalid saved MSX-MUSIC: YM2413 writes without MSX-MUSIC";
-      t.msx_music <- msx_music;
-      t.music_rom <-
-        (try music_rom_of_string ~msx_music rom
-         with Invalid_argument e -> State_codec.fail ("invalid saved MSX-MUSIC: " ^ e))
-    end;
+    if State_codec.version r >= 10 then read_music_rom t r;
     (* Before v11 the SCC was not modelled: a Konami SCC cart's chip comes
        back at power-up. *)
-    let mode : Scc.mode =
-      match t.cart_mapper with
-      | Scc_plus _ -> Compatible
-      | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Neo8 | Neo16 | Ram64
-      | Scc_cart -> Real
-    in
-    Scc.set_mode t.scc mode;
-    if State_codec.version r >= 11 then begin
-      t.scc_plus_mode <- State_codec.get_int r ~min:0 ~max:255;
-      (match t.cart_mapper with
-       | Scc_plus _ -> Scc.set_mode t.scc (Scc_plus.chip_mode t.scc_plus_mode)
-       | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Neo8 | Neo16 | Ram64
-       | Scc_cart ->
-         if t.scc_plus_mode <> 0 then State_codec.fail "SCC+ mode register without an SCC+ cartridge");
-      Scc.read_state r t.scc
-    end
-    else Scc.power_up t.scc;
+    if State_codec.version r >= 11 then read_scc t r
+    else begin
+      set_scc_power_up_mode t;
+      Scc.power_up t.scc
+    end;
     (* Before v12 nothing could sit in slot 1. *)
-    if State_codec.version r >= 12 then
-      t.slot1 <-
-        (let tag = State_codec.get_int r ~min:0 ~max:max_int in
-         if tag = slot1_empty then Empty_slot1
-         else if tag = slot1_pac then Pac_slot1 (Pac.read_state r)
-         else if tag = slot1_fmpac then Fmpac_slot1 (Fmpac.read_state r)
-         else if tag = slot1_msx_audio && State_codec.version r >= 16 then
-           Msx_audio_slot1 (Msx_audio_bios.read_state r)
-         else State_codec.fail "invalid slot 1 cartridge");
+    if State_codec.version r >= 12 then read_slot1 t r;
     if State_codec.version r >= 13 then begin
-      t.disk_interface <-
-        (let tag = State_codec.get_int r ~min:0 ~max:max_int in
-         if tag = interface_none then No_interface
-         else if tag = interface_hle then Hle_interface
-         else if tag = interface_real then begin
-           let rom = State_codec.get_bytes r in
-           if Bytes.length rom <> disk_rom_size then State_codec.fail "invalid disk interface ROM size";
-           Real_interface rom
-         end
-         else if tag = interface_cart then Cart_interface
-         else State_codec.fail "invalid disk interface");
-      let rec slot3_restores = function
+      read_disk_interface t r;
+      let rec secondary = function
         | [] -> []
         | p :: rest ->
-          let p =
-            if State_codec.get_bool r then { p with saved_slot3 = Some (State_codec.get_int r ~min:0 ~max:255) }
-            else p
-          in
-          p :: slot3_restores rest
+          let p = read_secondary_return r p in
+          p :: secondary rest
       in
-      t.rst30_pending <- slot3_restores t.rst30_pending
+      t.rst30_pending <- secondary t.rst30_pending
     end
     else if rom_in_cart then begin
       (* Formats 2-12 put a real interface ROM in the cart buffer and showed
@@ -3281,26 +3481,21 @@ let restore_with_reader reader state =
          are there the machine stays wired so. *)
       t.disk_interface <-
         (if Bytes.length t.disk > 0 && Bytes.length t.cart > 0 then Cart_interface else No_interface);
-    (* Before v14 no MSX-AUDIO could be plugged. With its BIOS (v16) it is
-       the slot 1 cartridge, a Panasonic FS-CA1. *)
-    let bios = has_msx_audio_bios t in
-    if State_codec.version r >= 14 && State_codec.get_bool r then
-      t.y8950 <- Some (Y8950.read_state r ~periphery:(if bios then Panasonic else Music_module));
-    if bios && Option.is_none t.y8950 then State_codec.fail "MSX-AUDIO BIOS without its Y8950";
+    (* Before v14 no MSX-AUDIO could be plugged. *)
+    if State_codec.version r >= 14 then read_y8950 t r;
+    check_msx_audio t;
     (* Before v15 the ADPCM unit was not saved: it never left its reset. *)
-    if State_codec.version r >= 15 then
-      Option.iter (fun y -> Y8950.read_adpcm_state r y ~at:(Z80.t_states t.cpu)) t.y8950;
+    if State_codec.version r >= 15 then read_adpcm t r;
     (* Before v17 no Moonsound could be plugged; before v18 its wave part
        was not saved. *)
-    if State_codec.version r >= 17 && State_codec.get_bool r then
-      t.moonsound <- Some (Moonsound.read_state r ~at:(Z80.t_states t.cpu) ~wave:(State_codec.version r >= 18));
+    if State_codec.version r >= 17 then read_moonsound ~wave:(State_codec.version r >= 18) t r;
     State_codec.end_of_input r;
     Ok t
   with State_codec.Invalid_state message -> Error message
 
 let restore_v1 ~state =
-  let current = restore_with_reader State_codec.reader_with_current_v1_layout state in
-  let legacy = restore_with_reader State_codec.reader state in
+  let current = restore_positional State_codec.reader_with_current_v1_layout state in
+  let legacy = restore_positional State_codec.reader state in
   match current, legacy with
   | Ok current, Ok legacy ->
       if serialize current = serialize legacy then Ok current
@@ -3318,7 +3513,8 @@ let restore ~state =
   with
   | Error message -> Error message
   | Ok 1 -> restore_v1 ~state
-  | Ok _ -> restore_with_reader State_codec.reader state
+  | Ok v when v <= State_codec.last_positional -> restore_positional State_codec.reader state
+  | Ok _ -> restore_sections ~state
 
 
 type display_mode = Vdp.display_mode =

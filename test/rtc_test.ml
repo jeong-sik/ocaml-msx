@@ -204,11 +204,10 @@ let () =
     (String.sub state 0 11 = "OCAML-MSX\000" ^ String.make 1 (Char.chr State_codec.format));
   Msx.step m ~frames:1;
   check "machine clock after 60 frames" (seconds m = 31);
-  let header_size = String.length "OCAML-MSX\000" + 1 + 16 in
-  (* what formats 7 on append (Save_formats) *)
-  let after_v6 = Save_formats.after 6 in
-  let payload = String.sub state header_size (String.length state - header_size - after_v6) in
-  let v6 = "OCAML-MSX\000\006" ^ Digest.string payload ^ payload in
+  let v18 = Save_formats.v18_payload state in
+  let v6 =
+    Save_formats.wrap ~version:6 (String.sub v18 0 (String.length v18 - Save_formats.after 6))
+  in
   List.iter
     (fun (version, state) ->
       match Msx.restore ~state with

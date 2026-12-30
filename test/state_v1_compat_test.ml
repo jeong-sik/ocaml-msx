@@ -13,24 +13,21 @@ let v1_state =
     done) runs;
   Buffer.contents b
 let check name cond = if not cond then failwith name
-let v1_envelope_with_current_layout state =
-  let magic_v2 = "OCAML-MSX\000\002" in
-  let payload_offset = String.length magic_v2 + 16 in
-  let payload = String.sub state payload_offset (String.length state - payload_offset) in
-  "OCAML-MSX\000\001" ^ Digest.string payload ^ payload
+let v1_envelope_with_v18_layout state =
+  Save_formats.wrap ~version:1 (Save_formats.v18_payload state)
 let () =
   let current = Msx.create ~machine:{ram_kb = 64; vram_kb = 128; roms = [""; ""; ""]} in
   Msx.load_disk current (String.make 512 '\000');
   let current_state = Msx.serialize current in
-  let current_as_v1 = v1_envelope_with_current_layout current_state in
+  let v18_as_v1 = v1_envelope_with_v18_layout current_state in
   check "re-enveloped fixture has a v1 envelope"
-    (String.sub current_as_v1 0 11 = "OCAML-MSX\000\001");
+    (String.sub v18_as_v1 0 11 = "OCAML-MSX\000\001");
   (* Since v3 (ocaml-msx #46) a v1 envelope can legally carry only the frozen
-     v1 layout; a current payload under a v1 envelope is corruption, and both
+     v1 layout; a later payload under a v1 envelope is corruption, and both
      decode branches of restore_v1 must reject it loudly instead of silently
      decoding a shifted machine. *)
-  check "v1 envelope carrying a current payload is rejected"
-    (match Msx.restore ~state:current_as_v1 with Error _ -> true | Ok _ -> false);
+  check "v1 envelope carrying a v18 payload is rejected"
+    (match Msx.restore ~state:v18_as_v1 with Error _ -> true | Ok _ -> false);
   check "fixture is a v1 envelope" (String.sub v1_state 0 11 = "OCAML-MSX\000\001");
   match Msx.restore ~state:v1_state with
   | Error e -> failwith ("v1 checkpoint must restore: " ^ e)

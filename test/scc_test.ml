@@ -680,25 +680,27 @@ let machine_rules ?(mapper = Msx.Konami_scc) () =
   check (Printf.sprintf "sound off: SCC writes allocate nothing (%.0f vs %.0f words)" small large)
     (large = small)
 
-let header = 10 + 1 + 16
-
-let reenvelope version payload =
-  "OCAML-MSX\000" ^ String.make 1 (Char.chr version) ^ Digest.string payload ^ payload
+let reenvelope version payload = Save_formats.wrap ~version payload
 
 (* What format 11 appends: the SCC+ mode register and the SCC; then what
    later formats append (Save_formats). *)
 let v11_bytes = Save_formats.appended 11
 let after_v11 = Save_formats.after 11
 
+let format_11_payload state =
+  let p = Save_formats.v18_payload state in
+  String.sub p 0 (String.length p - after_v11)
+
 let as_format_10 state =
-  reenvelope 10 (String.sub state header (String.length state - header - v11_bytes - after_v11))
+  let p = format_11_payload state in
+  reenvelope 10 (String.sub p 0 (String.length p - v11_bytes))
 
 let saves () =
   let restored state = match Msx.restore ~state with Ok t -> t | Error e -> failwith e in
   let t = program_machine busy in
   Msx.step t ~frames:5;
   let state = Msx.serialize t in
-  check "a format 11 state keeps the SCC" (Msx.serialize (restored state) = state);
+  check "a state keeps the SCC" (Msx.serialize (restored state) = state);
   let r = restored (as_format_10 state) in
   check "a format 10 state restores the SCC at power-up"
     (Msx.cart_mapper r = Msx.Konami_scc && rd r 0x9800 = 0xff && rd r 0x988f = 0xff);
@@ -717,13 +719,13 @@ let saves () =
     (Msx.serialize r = state && rd r 0x4000 = 0x5a
      && (mw r 0xb000 0x80; mw r 0xb880 0x22; rd r 0xb880 = 0x22));
   let forge state f =
-    let p = Bytes.of_string (String.sub state header (String.length state - header - after_v11)) in
+    let p = Bytes.of_string (format_11_payload state) in
     f p;
     Msx.restore ~state:(reenvelope 11 (Bytes.to_string p))
   in
   let plain = Msx.serialize (program_machine ~mapper:Msx.Scc_cart jr_self) in
   check "a format 12 state cut to format 11 restores" (Result.is_ok (forge plain ignore));
-  let mode_at = String.length plain - header - after_v11 - v11_bytes in
+  let mode_at = String.length (format_11_payload plain) - v11_bytes in
   check "an SCC+ mode register without an SCC+ cart is refused"
     (Result.is_error (forge plain (fun p -> Bytes.set_int64_be p mode_at 0x20L)));
   (* the SCC block ends with 5 anchor bytes and 5 latched levels; channel
@@ -741,10 +743,11 @@ let saves () =
      only there *)
   let snatcher = Msx.serialize (plus_cart Snatcher) in
   let code_at =
-    let a = Msx.serialize (plus_cart Sd_snatcher) in
-    let i = ref header in
-    while a.[!i] = snatcher.[!i] do incr i done;
-    !i - 7 - header
+    let a = format_11_payload (Msx.serialize (plus_cart Sd_snatcher)) in
+    let b = format_11_payload snatcher in
+    let i = ref 0 in
+    while a.[!i] = b.[!i] do incr i done;
+    !i - 7
   in
   let recode code = forge snatcher (fun p -> Bytes.set_int64_be p code_at code) in
   check "the mapper code is where the forging writes" (Result.is_ok (recode 11L));

@@ -207,19 +207,16 @@ let () =
   | Ok restored ->
     motor restored true;
     check "saved with the motor off" (levels restored 16 = original);
-    (* The tape position is followed only by the RTC clock (three ints of 8
-       bytes) and what formats 7 on append (Save_formats); a restore takes
-       it only up to the end of the tape. *)
+    (* In format 18 the tape position is followed only by the RTC clock
+       (three ints of 8 bytes) and what formats 7 on append (Save_formats);
+       a restore takes it only up to the end of the tape. *)
     let following_bytes = (3 * 8) + Save_formats.after 6 in
     let forge position =
-      let head = String.length "OCAML-MSX\000" + 1 in
-      let payload =
-        Bytes.of_string (String.sub state (head + 16) (String.length state - head - 16))
-      in
+      let payload = Bytes.of_string (Save_formats.v18_payload state) in
       Bytes.set_int64_be payload
         (Bytes.length payload - following_bytes - 8)
         (Int64.of_int position);
-      String.sub state 0 head ^ Digest.bytes payload ^ Bytes.to_string payload
+      Save_formats.wrap ~version:State_codec.last_positional (Bytes.to_string payload)
     in
     let end_ = Cassette.end_position (tape_exn binary) in
     check "a saved position at the end restores"

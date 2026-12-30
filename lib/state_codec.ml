@@ -1,7 +1,7 @@
 exception Invalid_state of string
 let fail message = raise (Invalid_state message)
 type writer = Buffer.t
-type reader = { input : string; mutable pos : int; version : int }
+type reader = { input : string; mutable pos : int; limit : int; version : int }
 (* v1: before ocaml-msx #38 (no rtc_mode/rtc_regs/cart_is_disk_rom/disk_changed).
    v2: ocaml-msx #38..#45 layout. v3: appends the WD2793 drive block
    (ocaml-msx #46). v4: appends the i8255 control word and latches. v5:
@@ -23,8 +23,10 @@ type reader = { input : string; mutable pos : int; version : int }
    latch, status, mask, NEW2 signal, busy time and two timers. v18
    follows that FM part with its wave part: latch, load time, 256
    registers, the 24 slots' headers, memory address, ROM and 640KB of
-   sample RAM. *)
-let format = 18
+   sample RAM. v19 is named sections (State_section): the layouts above are
+   frozen, and only read. *)
+let last_positional = 18
+let format = 19
 let magic_prefix = "OCAML-MSX\000"
 let magic_of version = magic_prefix ^ String.make 1 (Char.chr version)
 let magic = magic_of 2
@@ -35,6 +37,7 @@ let put_int w n =
   Buffer.add_bytes w b
 let put_bool w b = Buffer.add_char w (if b then '\001' else '\000')
 let put_bytes w b = put_int w (Bytes.length b); Buffer.add_bytes w b
+let put_writer w body = put_int w (Buffer.length body); Buffer.add_buffer w body
 let put_int_array w a = Array.iter (put_int w) a
 let finish w =
   let payload = Buffer.contents w in
@@ -54,12 +57,12 @@ let reader input =
   let payload = String.sub input start (String.length input - start) in
   if String.sub input (String.length magic) 16 <> Digest.string payload then
     fail "MSX state checksum mismatch";
-  { input; pos = start; version }
+  { input; pos = start; limit = String.length input; version }
 let version r = r.version
 let reader_with_current_v1_layout input =
   let r = reader input in
   if r.version = 1 then { r with version = 2 } else r
-let remaining r = String.length r.input - r.pos
+let remaining r = r.limit - r.pos
 let take r n =
   if n < 0 || n > remaining r then fail "truncated MSX state";
   let pos = r.pos in r.pos <- pos + n; pos
@@ -74,6 +77,10 @@ let get_bool r =
 let get_bytes r =
   let n = get_int r ~min:0 ~max:(remaining r) in
   let p = take r n in Bytes.of_string (String.sub r.input p n)
+let get_reader r =
+  let n = get_int r ~min:0 ~max:(remaining r) in
+  let pos = take r n in
+  { r with pos; limit = pos + n }
 let fill_int_array r ~min ~max a =
   Array.iteri (fun i _ -> a.(i) <- get_int r ~min ~max) a
 let end_of_input r = if remaining r <> 0 then fail "trailing data in MSX state"

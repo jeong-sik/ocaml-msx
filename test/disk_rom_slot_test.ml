@@ -131,9 +131,9 @@ let drvtbl_slot m =
   Msx.port_out m 0xa8 0xff;
   Msx.mem_write m 0xffff 0xaa;
   Msx.mem_read m 0xfb22
-let header = String.length "OCAML-MSX\000" + 1 + 16
-let payload s = String.sub s header (String.length s - header)
-let wrap v p = Printf.sprintf "OCAML-MSX\000%c" (Char.chr v) ^ Digest.string p ^ p
+(* The checks below forge formats 1-18, whose payload is one run of fields. *)
+let payload = Save_formats.v18_payload
+let wrap version p = Save_formats.wrap ~version p
 
 (* Format 13 appends the interface tag (8 bytes) and, per pending inter-slot
    return, a flag (1 byte while the return has no secondary slot to put
@@ -141,11 +141,13 @@ let wrap v p = Printf.sprintf "OCAML-MSX\000%c" (Char.chr v) ^ Digest.string p ^
    (Save_formats). A format 12 state is the same machine without them, so
    an older build's bytes are these cut. *)
 let after_v13 = Save_formats.after 13
-let current = State_codec.format
+let last_positional = State_codec.last_positional
 
-let as_format_12 ?(pending = 0) s =
+let format_12_payload ?(pending = 0) s =
   let p = payload s in
-  wrap 12 (String.sub p 0 (String.length p - 8 - pending - after_v13))
+  String.sub p 0 (String.length p - 8 - pending - after_v13)
+
+let as_format_12 ?pending s = wrap 12 (format_12_payload ?pending s)
 
 let restored state = match Msx.restore ~state with Ok t -> t | Error e -> failwith ("restore: " ^ e)
 let restore_error state = match Msx.restore ~state with Ok _ -> "restored" | Error e -> e
@@ -181,7 +183,7 @@ let real_rom () =
   let forged f =
     let b = Bytes.copy p in
     f b;
-    wrap current (Bytes.to_string b)
+    wrap last_positional (Bytes.to_string b)
   in
   check "the forging gives a state the build takes" (Result.is_ok (Msx.restore ~state:(forged ignore)));
   check "an unknown interface tag is refused"
@@ -189,7 +191,7 @@ let real_rom () =
   let short = Bytes.cat (Bytes.sub p 0 (rom_end - 1)) (Bytes.sub p rom_end after_v13) in
   Bytes.set_int64_be short len_at (Int64.of_int (rom_size - 1));
   check "a saved ROM of another size is refused"
-    (restore_error (wrap current (Bytes.to_string short)) = "invalid disk interface ROM size");
+    (restore_error (wrap last_positional (Bytes.to_string short)) = "invalid disk interface ROM size");
   (* a MegaROM keeps its mapper next to the interface ROM *)
   let k = machine () in
   Msx.load_cartridge ~mapper:Msx.Konami k konami_cart;
@@ -312,7 +314,7 @@ let legacy_stub () =
   check "format 12: and in 3-3, one FDC window in both"
     (Msx.mem_read r 0x4000 = Char.code 'A' && Msx.mem_read r side_reg = 1);
   let s = Msx.serialize r in
-  check "format 12 restored: format 13 keeps the wiring" (Msx.serialize (restored s) = s);
+  check "format 12 restored: the current format keeps the wiring" (Msx.serialize (restored s) = s);
   (match Msx.boot_disk r with
    | Error e -> check ("boot_disk: " ^ e) false
    | Ok () ->
@@ -379,7 +381,7 @@ let legacy_real_rom () =
   Msx.mem_write old 0xffff 0x9c;
   Msx.port_out old 0xa8 0xd7;
   Msx.port_out old 0xaa 0x5b;
-  let p = Bytes.of_string (payload (as_format_12 (Msx.serialize old))) in
+  let p = Bytes.of_string (format_12_payload (Msx.serialize old)) in
   let anchor = Bytes.create 32 in
   List.iteri (fun i v -> Bytes.set_int64_be anchor (8 * i) (Int64.of_int v)) [ 0xd7; 0x5b; 0x9c; 0 ];
   let anchor = Bytes.to_string anchor in
@@ -406,11 +408,11 @@ let legacy_real_rom () =
   in
   check "the stub in 3-3: the traps serve DSKIO" (dskio_result (stub_machine ()) = marker);
   check "the stub in 3-3: the traps serve RST 30h" (rst30_result (stub_machine ()) = 0x44);
-  (* format 13 and later keep 0 in the flag's place *)
+  (* formats 13-18 keep 0 in the flag's place *)
   let now = Bytes.of_string (payload (Msx.serialize old)) in
   Bytes.set_int64_be now flag_at 1L;
   check "format 13 refuses the old flag"
-    (restore_error (wrap current (Bytes.to_string now)) = "invalid disk interface")
+    (restore_error (wrap last_positional (Bytes.to_string now)) = "invalid disk interface")
 
 let () =
   real_rom ();

@@ -7,15 +7,10 @@
     Sound is the PSG, the key click, MSX-MUSIC's YM2413 (ports 0x7C/0x7D),
     a slot 1 FM-PAC's YM2413, a slot 2 cartridge's Konami SCC, an
     MSX-AUDIO's Y8950 (FM part and ADPCM) and a Moonsound's YMF278B (FM
-    part, an OPL3, and wave part) as PCM, on request: {!start_audio}. Versioned save states include CPU, VDP,
-    memory, mounted media, the WD2793 drive state (format v3, ocaml-msx
-    #46), the i8255 PPI control word and latches (format v4), the YM2413
-    registers (format v9), whether MSX-MUSIC is built in and its ROM
-    (format v10), the SCC (format v11), the PAC or FM-PAC in slot 1 (format
-    v12), the disk interface in slot 3-3 (format v13), the MSX-AUDIO's Y8950
-    (format v14) with its ADPCM unit (format v15), the MSX-AUDIO BIOS in
-    slot 1 (format v16), the Moonsound's FM part (format v17) and its wave
-    part (format v18) and device state; file IO belongs to callers. *)
+    part, an OPL3, and wave part) as PCM, on request: {!start_audio}. A save
+    state is the whole machine, mounted media included, as named sections
+    ({!State_section}); the older formats 1-18 are read too. File IO
+    belongs to callers. *)
 
 type key =
   | Up

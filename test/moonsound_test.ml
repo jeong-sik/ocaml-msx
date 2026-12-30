@@ -191,9 +191,9 @@ let ports () =
     check "the restored machine interrupts as the original"
       (Msx.mem_read r 0x8000 = Msx.mem_read t 0x8000 && Msx.serialize r = Msx.serialize t)
 
-let header = String.length "OCAML-MSX\000" + 1 + 16
-let payload s = String.sub s header (String.length s - header)
-let wrap ~version p = Printf.sprintf "OCAML-MSX\000%c" (Char.chr version) ^ Digest.string p ^ p
+(* The checks below forge formats 1-18, whose payload is one run of fields. *)
+let payload = Save_formats.v18_payload
+let wrap = Save_formats.wrap
 let error state = match Msx.restore ~state with Ok _ -> "restored" | Error e -> e
 
 (* The Moonsound block at the end of a state: 512 registers with their
@@ -219,7 +219,7 @@ let save () =
   let forged off v =
     let b = Bytes.of_string p in
     Bytes.set_int64_be b (at + off) (Int64.of_int v);
-    error (wrap ~version:State_codec.format (Bytes.to_string b))
+    error (wrap ~version:State_codec.last_positional (Bytes.to_string b))
   in
   let latch = 8 + 512 and status = 8 + 512 + 8 and mask = 8 + 512 + 16 in
   check "the forging keeps a state the build takes" (forged mask 0x20 = "restored");
@@ -238,7 +238,7 @@ let save () =
   let b = Bytes.of_string p in
   Bytes.set_uint8 b (at + pending) 1;
   check "a pending NEW2 bit never signalled is refused"
-    (error (wrap ~version:State_codec.format (Bytes.to_string b)) = "invalid Moonsound NEW2 signal")
+    (error (wrap ~version:State_codec.last_positional (Bytes.to_string b)) = "invalid Moonsound NEW2 signal")
 
 (* --- sound *)
 

@@ -36,9 +36,14 @@ def ram(path):
     digest_end = len(prefix) + 1 + 16
     payload = state[digest_end:]
     assert state[digest_end - 16:digest_end] == hashlib.md5(payload).digest(), "saved state checksum"
-    size = struct.unpack_from(">q", payload)[0]
+    # The first section is the memory, and the RAM comes first in it.
+    name = b"memory"
+    start = struct.pack(">q", len(name)) + name
+    assert payload.startswith(start), "first saved section"
+    size_at = len(start) + 8
+    size = struct.unpack_from(">q", payload, size_at)[0]
     assert size == 512 * 1024, "synthetic machine RAM size"
-    return payload[8:8 + size]
+    return payload[size_at + 8:size_at + 8 + size]
 
 
 def main():
