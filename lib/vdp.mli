@@ -1,12 +1,10 @@
-(** V9938 — TMS9918 호환 표면(TEXT1/TEXT2/MULTICOLOR/G1/G2/G3) + SCREEN5-8
-    비트맵 렌더,
-    레지스터·VRAM 래치, 팔레트, VBlank·라인 인터럽트.
-    명령 엔진은 SCREEN5-8 에서만 돈다: STOP, POINT, PSET, SRCH, LINE, 블록
-    명령(LMMV/HMMV/HMMM/YMMM/LMMM), CPU 동기 전송(LMMC/HMMC 는 R#44 쓰기,
-    LMCM 은 S#7 읽기). 전송이 아닌 명령은 CMR 쓰기 안에서 끝나고, 명령이
-    바꾼 SX/SY/DX/DY/NX/NY 는 레지스터에 되쓰지 않는다.
-    스프라이트 모드 1·2 는 {!Vdp_sprite} 가 그리고, [advance] 가 표시 라인마다
-    S#0 의 5S/9S·충돌 비트와 S#3-S#6 충돌 좌표를 갱신한다. *)
+(** V9938 — TMS9918 호환 표면(텍스트/G1/G2) + 비트맵 렌더(G4~G7), 스프라이트,
+    블록 명령(LMMV/HMMV/HMMM/YMMM/LMMM), POINT/SRCH/LINE, CPU 동기 전송
+    (LMMC/HMMC/LMCM), 레지스터·VRAM 래치, 팔레트, VBlank·라인 인터럽트.
+    명령 엔진은 표시가 비워 둔 VRAM 슬롯({!Vdp_slots})마다 한 번씩 읽거나 쓴다.
+    끝날 때까지 CE 가 서 있고, 그 사이 CPU 는 덜 끝난 VRAM 을 본다. CPU 의 VRAM
+    접근은 엔진의 슬롯을 하나 가져간다. CPU 동기 전송은 CPU 의 속도로 가고 TR 은
+    항상 준비 상태다. *)
 
 type t
 
@@ -17,36 +15,40 @@ val io_write : t -> port:int -> int -> unit
     인덱스 / 0x9B 팔레트 데이터. *)
 
 val io_read : t -> port:int -> int
-(** 0x98 VRAM 읽기(버퍼) / 0x99 R#15 가 고른 상태 레지스터. S#0 을 읽으면
-    VBlank 비트와 인터럽트 요청이 지워진다. S#2 는 CE·TR·BD, S#7 은 COL
-    (POINT·LMCM 의 점; 읽으면 LMCM 이 다음 점을 꺼낸다), S#8/S#9 는 ASX
-    (SRCH 가 멈춘 X), S#9 를 읽으면 BD 가 지워진다. S#2 의 HR 은 줄
-    경계(오른쪽 테두리)부터 52 사이클(텍스트 모드 68) 동안 1, VR 은
-    VBlank 부터 첫 표시 줄 바로 윗줄의 48 사이클째까지 1, EO 는 프레임마다
-    뒤집힌다. *)
+(** 0x98 VRAM 읽기(버퍼) / 0x99 status0 — 읽으면 VBlank 비트와
+    인터럽트 요청이 지워진다. *)
+
+val interrupt_accepted : t -> unit
+(** CPU 가 VBlank 인터럽트를 받은 시점에 상태 레지스터 선택(R#15)을 0 으로
+    되돌린다. 받지 못한 VBlank(DI 구간)는 선택을 건드리지 않는다. *)
 
 val advance : t -> cycles:int -> bool
-(** 경과 T-state 만큼 스캔라인을 진행한다. 표시 라인을 벗어날 때마다 그
-    순간의 레지스터·팔레트·VRAM 으로 그 라인을 그린다. 라인
-    (R#19 - R#23) mod 256 을 벗어날 때 IE1 이면 라인 인터럽트, VBlank
-    시작(라인 192/212)에서 프레임을 확정하고 수직 인터럽트를 건다. 둘 중
-    하나가 걸리면 [true]. 한 프레임은 262 줄이고, 줄 카운터가 0 으로
-    돌아갈 때 R#9 bit 1 이 켜져 있으면 그다음 프레임부터 313 줄(PAL)이다. *)
+(** 경과 T-state 만큼 스캔라인을 진행한다. VBlank 시작(라인 192)과 줄
+    인터럽트(IE1 이 켜졌을 때 R#19 - R#23 줄의 214 사이클, 글자 모드는 203)
+    에서 반환값이 [true] 가 되고 인터럽트 요청이 걸린다 — 호출자는 Z80 에
+    INT 를 걸고, 스크린 표시 기간 동안엔 이 신호가 유지된다. 표시 줄마다 그
+    줄의 표시가 시작되는 사이클(43, 글자 모드 49)에 레지스터와 팔레트를 잡아
+    둔다 — {!frame_rgb} 가 줄마다 그 값으로 그린다. *)
+
+val is_pal : t -> bool
+(** 지금 프레임이 PAL(313줄, R#9 bit1)인가. 프레임이 시작될 때 R#9 의 값을
+    읽어 두므로 프레임 중간에 R#9 를 바꿔도 다음 프레임부터 바뀐다. *)
+
+val cycles_to_frame_end : t -> int
+(** 지금 프레임이 끝날 때까지 남은 사이클. *)
 
 val int_active : t -> bool
 (** 인터럽트 라인 상태 — IE 가 켜져 있고 status0 비트7 이 서 있는 동안. *)
 
 val frame_dims : t -> int * int
-(** Size of the frame the last VBlank published: native width (TEXT2 and
-    SCREEN6/7: 512, the other modes 256) and R#9 LN height (192/212) in
-    every mode. A fresh VDP shows a black 256×192 frame. *)
+(** TEXT2 and SCREEN6/7 are 512 wide and the other modes 256. R#9 LN selects
+    192 or 212 lines in all of them. *)
 
 val frame_rgb : t -> string
-(** The frame the last VBlank published, {!frame_dims} RGB (row-major,
-    R,G,B). Each line holds what was scanned out for it, so changes made
-    mid-frame (scroll, palette, mode) show from the line they reached.
-    A line drawn at the other width is doubled or halved to the frame's.
-    BLANK(R1 bit6) 이 꺼진 라인은 검다. *)
+(** 현재 VRAM 을 {!frame_dims} RGB (row-major, 채널 R,G,B) 로 렌더.
+    레지스터와 팔레트는 줄마다 {!advance} 가 잡아 둔 값이다(한 번도 잡히지
+    않았으면 지금 값). 모드와 크기는 첫 줄의 값을 따른다. 상태를 복원하면
+    모든 줄이 지금 값이다. BLANK(R1 bit6) 꺼짐이면 검은 화면. *)
 
 val vram : t -> Bytes.t
 (** VRAM 원본 — 하네스 검사용. *)
@@ -91,7 +93,8 @@ val display_mode : t -> display_mode
 val display_mode_to_string : display_mode -> string
 
 val vram_read : t -> int -> int
-(** VRAM 한 바이트 (주소는 17비트로 감싼다) — 관측자용. *)
+(** VRAM 셀 한 바이트 (주소는 17비트로 감싼다) — 관측자용. R#8 VR=0 의
+    주소 마스크와 G6/G7 평면 배치를 거치지 않은 물리 셀이다. *)
 
 (** Internal state codec; read only into a fresh unpublished VDP.
     Debug write history and global diagnostic counters are not execution state. *)
@@ -99,7 +102,23 @@ val write_state : State_codec.writer -> t -> unit
 
 val read_state : State_codec.reader -> t -> unit
 
+(** Where the R#13 blink is and which field shows. {!write_state} does not hold
+    it: a VDP read without it is at the start of the blink's ON period. *)
 val write_blink : State_codec.writer -> t -> unit
-(** R#13 blinking (save format v10), written after the sound chips. *)
 
 val read_blink : State_codec.reader -> t -> unit
+
+val write_search_state : State_codec.writer -> t -> unit
+val read_search_state : State_codec.reader -> t -> unit
+
+(** The command the engine runs and how far it is. {!write_state} does not hold
+    it. Read it after {!read_state}, which gives the clock it is checked
+    against. *)
+val write_engine : State_codec.writer -> t -> unit
+
+val read_engine : State_codec.reader -> t -> unit
+
+(** The section that builds with an averaged command time saved in its place.
+    They wrote a command's whole result when it started, so nothing of it is
+    left to run. *)
+val read_finished_command : State_codec.reader -> t -> unit
