@@ -9,7 +9,7 @@
    켜짐/꺼짐 네 조건에서 쟀다.
 
    기대 시간은 줄을 하나씩 걸으며 그 줄의 상태로 비용을 고르는 별도 시뮬레이터
-   [expected_cycles] 로 낸다(부동소수점). 구현은 정수 1000분 단위로 같은 일을
+   [expected_cycles] 로 낸다(부동소수점). 구현은 정수로 같은 일을
    하므로 둘이 1% 안에서 맞아야 한다. 이 시뮬레이터가 시작 위상(활성 줄 끝에서
    시작, VBlank 에서 시작)과 명령 도중 R#1·R#8 을 바꾸는 경우를 가려낸다.
 
@@ -229,8 +229,12 @@ let () =
     ignore (Vdp.advance t ~cycles:at);
     let w = State_codec.writer () in
     Vdp.write_state w t;
+    Vdp.write_command_time w t;
     let restored = Vdp.create () in
-    Vdp.read_state (State_codec.reader (State_codec.finish w)) restored;
+    let r = State_codec.reader (State_codec.finish w) in
+    Vdp.read_state r restored;
+    Vdp.read_command_time r restored;
+    State_codec.end_of_input r;
     check (Printf.sprintf "a VDP restored after %d cycles still holds CE" at) (ce restored);
     let rec until_idle v n = if not (ce v) then n else begin ignore (Vdp.advance v ~cycles:1); until_idle v (n + 1) end in
     let a = until_idle t 0 and b = until_idle restored 0 in

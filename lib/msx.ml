@@ -2,9 +2,8 @@
    슬롯0 = main ROM 32KB(페이지0·1) + logo ROM 16KB(페이지2)
    슬롯3-0 = sub ROM 16KB, 슬롯3-2 = RAM 매퍼(512KB)
    PPI A(0xA8) 가 페이지→슬롯을, 0xFFFF 가 슬롯3 의 2차를 고른다.
-   포트: VDP 0x98-0x9B, PPI 0xA8-0xAB, PSG 0xA0-0xA2, 매퍼 0xFC-0xFF. *)
-
-let cycles_per_frame = 262 * 228
+   포트: VDP 0x98-0x9B, PPI 0xA8-0xAB, PSG 0xA0-0xA2, 매퍼 0xFC-0xFF,
+   MSX-MUSIC(YM2413) 0x7C-0x7D. *)
 
 (* RAM 매퍼 포트(0xFC-0xFF) 쓰기 — 세그먼트 스왑 관찰용. 페이지별 쓰기 수. *)
 let mapper_writes : int array = Array.make 4 0
@@ -84,17 +83,63 @@ type machine = { ram_kb : int; vram_kb : int; roms : string list }
    segments per window and swaps them when the running code writes a bank
    register. [Flat] is a plain ROM of up to 64KB with no banking. The four here are
    the common ones (openMSX RomKonami / RomKonamiSCC / RomAscii8 / RomAscii16);
-   the SCC sound chip is not modelled, only its banking. [Ram64] is no ROM at
+   a Konami SCC cart also carries the SCC sound chip ([scc]). [Scc_cart] is
+   openMSX's empty Konami SCC cartridge (extension "scc"): the SCC mapper with
+   no ROM. [Scc_plus] is Konami's SCC+ sound cartridge: RAM in [cart], its
+   mapper registers in [cart_banks] and its mode register in
+   [scc_plus_mode] (see Scc_plus). [Neo8] and [Neo16] are
+   the NEO flash carts' mappers (openMSX RomNeo8 / RomNeo16): 16-bit bank
+   registers over 8KB / 16KB windows, so a ROM can be megabytes long. [Ram64] is no ROM at
    all: 64KB of RAM over the whole slot (openMSX's ram64k extension), held in
    [cart] so a save keeps its contents. *)
-type cart_mapper = Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Ram64
+type cart_mapper =
+  | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Neo8 | Neo16 | Ram64
+  | Scc_cart | Scc_plus of Scc_plus.kind
+
+(* Cartridge slot 1. The NMS 8250's is empty; a PAC or an FM-PAC answers in
+   its page 1 (openMSX puts the "pac" and "fmpac" extensions in slot 1 when
+   slot 2 holds a cart). *)
+type slot1 =
+  | Empty_slot1
+  | Pac_slot1 of Pac.t
+  | Fmpac_slot1 of Fmpac.t
+  | Msx_audio_slot1 of Msx_audio_bios.t
+
+(* Where the disk interface sits. An NMS 8250 has it inside, in slot 3-3:
+   its ROM in page 1, the WD2793 register window in every page. Slot 2 is
+   then free for a game or a sound cartridge next to a disk game. *)
+type disk_interface =
+  | No_interface
+      (* No interface ROM shows: no disk, or the warm-up replay before
+         [boot_disk] mounts one. *)
+  | Hle_interface
+      (* The stub ROM ([hle_interface_rom]) in 3-3, whose entries the disk
+         traps serve. *)
+  | Real_interface of Bytes.t
+      (* The caller's 16KB ROM in 3-3; its own code drives the WD2793
+         model, and the traps stand back. *)
+  | Cart_interface
+      (* How formats 1-12 wired the stub: in the slot 2 cartridge buffer,
+         showing in slot 2 and in 3-3 page 1, the window in both, the
+         traps serving page 1 entries in slots 1 and 2. Only a restored
+         state of those formats with a disk and a slot 2 buffer is wired
+         so: its program found the interface there and keeps the slot ids
+         it read. *)
+
+(* A return address the RST 30h, CALSLT and BIOS-vector traps wait for,
+   and the slot selection they put back there: the primary slot register,
+   and the secondary one when the call changed it (an expanded slot 3
+   target), as the BIOS CALSLT does. *)
+type pending_return = { return_pc : int; saved_ppi_a : int; saved_slot3 : int option }
 
 (* The RAM cartridge covers all four 16KB pages of its slot. *)
 let ram_cart_bytes = 0x10000
 
 (* WD279x 근사 상태. 즉시-완료 모델: 명령을 받으면 상태 읽기 한 번 안에
    seek/read 준비를 끝낸다 — 실기 타이밍의 근사이고, 로더가 상태 비트를
-   폴링하는 한 관측상 같다. [buf] 는 READ SECTOR 가 채운 섹터 한 개. *)
+   폴링하는 한 관측상 같다. [buf] 는 섹터 한 개: READ SECTOR 는 이미지에서
+   채워 [pos] 로 내보내고, WRITE SECTOR 는 CPU 가 보낸 바이트로 채운 뒤
+   마지막 바이트에서 이미지에 쓴다. *)
 type fdc_state = {
   mutable cmd : int;         (** 마지막 명령 바이트 — 상태 산출용 *)
   mutable track : int;       (** 트랙 레지스터 *)
@@ -106,7 +151,7 @@ type fdc_state = {
   mutable busy : bool;
   mutable drq : bool;
   mutable intr : bool;
-  buf : Bytes.t;             (** READ SECTOR 버퍼, 512 *)
+  buf : Bytes.t;             (** 섹터 버퍼, 512 (READ·WRITE SECTOR) *)
   mutable pos : int;
   mutable side_reg : int;   (** Philips 0x7FFC: bit0 = side *)
   mutable drive_reg : int;  (** Philips 0x7FFD: bits0-1 drive, bit7 motor *)
@@ -135,9 +180,16 @@ type t = {
       (** 8KB page (0-7) where a [Flat] cart's first byte sits. Derived from
       [cart] by [plain_rom_first_page]; [set_cart] keeps the two together. *)
   mutable cart_mapper : cart_mapper;
+  mutable slot1 : slot1;
+  scc : Scc.t;
+      (** The SCC of the cartridge in slot 2, when its mapper has one
+          ([Konami_scc], [Scc_cart], [Scc_plus]); at power-up otherwise. *)
+  mutable scc_plus_mode : int;  (** the SCC+ cartridge's mode register; 0 for others *)
   cart_banks : int array;
-      (** four 8KB bank registers. Konami/SCC/ASCII8 use all four (one per 8KB
-          window); ASCII16 uses [.(0)]/[.(1)] as 16KB banks. *)
+      (** bank registers. Konami/SCC/ASCII8 use [.(0)..(3)], one per 8KB window
+          of 0x4000-0xBFFF; ASCII16 uses [.(0)]/[.(1)] as 16KB banks. NEO8 uses
+          [.(0)..(5)], one per 8KB region of 0x0000-0xBFFF, NEO16 [.(0)..(2)]
+          per 16KB region; a NEO register holds 14 bits. *)
   mutable cart_sram : Bytes.t;
       (** battery RAM for an [Ascii8_sram] (Koei) cart: a bank whose value has
           [cart_sram_bit] set reads/writes here instead of ROM. Empty otherwise. *)
@@ -163,24 +215,15 @@ type t = {
   mutable con_esc : int;
       (** VT52 escape-sequence state for the BDOS console: 0=plain, 1=after
           ESC, 2=after "ESC Y" (row byte next), 3=column byte next. *)
-  mutable rst30_pending : (int * int) list;
-      (** RST 30h 인터슬롯의 복귀 대기: (복귀 PC, 저장한 ppi_a) 최근 것 먼저.
-          워밍업 재생 경로(page0 = RAM)에서 디스크 로더가 쓰는 벡터를
-          트램페린이 대신 서기 위한 상태. *)
-  mutable hle_disk : bool;
-      (** 인터페이스 ROM 이 HLE(RET 채움)이면 true — disk_trap 이 BIOS 엔트리를
-          OCaml 로 서빙한다. 실ROM(cbios_disk.rom)을 심으면 false: ROM 코드가
-          직접 돌고 트랩은 물러난다. *)
-  mutable cart_is_disk_rom : bool;
-      (** [cart] 가 게임 카트리지가 아니라 슬롯3-3 의 디스크 인터페이스 ROM 이다
-          — 실ROM 부트(--disk-real)의 배선. 실기 NMS8250 은 이때 카트리지 슬롯
-          (2) 이 비어 있고(전 페이지 빈 버스), FDC 레지스터 창도 오직 3-3 뷰에만
-          존재한다. 이 플래그가 없으면(레거시 rm2 HLE 경로) 인터페이스 ROM 이
-          카트로 slot 2 에 올라가고 창도 slot 2 뷰에 보인다 — 실ROM 커널이
-          SP=0x7FFF(MSX-DOS TPA 관례)로 돌 때 스택 푸시가 slot 2 뷰의 창에
-          떨어져(푸시 → 모터 레지스터, 팝 → DSKCHG) 인터슬롯 프리미티브가 자기
-          컨텍스트를 부수고 무한 루프한다(실측: 0x02C0-0x02E3 프리미티브가
-          0x7FFD/0x7FFF 를 8만 번 긁음). *)
+  mutable rst30_pending : pending_return list;
+      (** RST 30h 인터슬롯의 복귀 대기, 최근 것 먼저. 워밍업 재생 경로(page0 =
+          RAM)에서 디스크 로더가 쓰는 벡터를 트램페린이 대신 서기 위한 상태. *)
+  mutable disk_interface : disk_interface;
+      (** The disk interface's slot and ROM ({!type-disk_interface}). Its
+          own slot keeps the WD2793 window out of slot 2: a real ROM kernel
+          running with SP=0x7FFF (the MSX-DOS TPA habit) once pushed into a
+          window seen through slot 2 (push -> motor register, pop ->
+          DSKCHG) and looped 80,000 times in 0x02C0-0x02E3. *)
   mutable fdc : fdc_state;
       (** WD279x 컨트롤러 근사: 명령/상태, 트랙·섹터 레지스터, 섹터 버퍼.
           포트 0xD0-0xD4 로 로더가 직접 말을 건다. *)
@@ -210,6 +253,32 @@ type t = {
   keys : bool array;  (** key_rows × 8, 눌림=true *)
   psg : int array;
   mutable psg_latch : int;
+  mutable msx_music : bool;
+      (** MSX-MUSIC is built in: its YM2413 takes ports 0x7C/0x7D and its
+          ROM ([music_rom]) sits in slot 3-1, page 1. Set by {!create};
+          {!restore} sets it to what the state says. *)
+  mutable music_rom : Bytes.t;
+      (** The MSX-MUSIC ROM, the fourth of [machine.roms]: empty when none
+          was given, and then slot 3-1 reads as an empty bus. *)
+  opll : int array;
+      (** MSX-MUSIC's YM2413 registers 0x00-0x3F as written through ports
+          0x7C/0x7D, at their {!Ym2413.canonical} index. The ports are
+          write-only: nothing the CPU reads depends on these. All 0 while
+          [msx_music] is false: nothing reaches them. *)
+  mutable opll_latch : int;  (** the register number port 0x7C last took *)
+  mutable y8950 : Y8950.t option;
+      (** An MSX-AUDIO cartridge's Y8950, when one is plugged
+          ({!insert_msx_audio}). Without the BIOS it answers on 0xC0/0xC1
+          alone, in no slot, as openMSX's ROM-less "audio" extension; with
+          the BIOS in slot 1, on 0xC0-0xC3 as 0x7FFF turns them on
+          ({!msx_audio_port}). *)
+  mutable moonsound : Moonsound.t option;
+      (** A Moonsound's YMF278B, FM part on ports 0xC4-0xC7 and wave part
+          on 0x7E/0x7F, when one is plugged ({!insert_moonsound}). It
+          takes no slot. *)
+  mutable audio : Msx_audio.t option;
+      (** The sound observer {!start_audio} attaches. Not machine state:
+          {!serialize} leaves it out, and nothing the machine does reads it. *)
   mutable joy1 : int;  (** 조이스틱 1 입력 6비트, active low — 빈 포트 0x3F *)
   mutable cassette : Cassette.deck option;
       (** The tape in the cassette deck. The motor is PPI port C bit 4, so
@@ -219,20 +288,13 @@ type t = {
 
 let rom_or_empty = function "" -> Bytes.make 0x4000 '\000' | s -> Bytes.of_string s
 
-(* Which 8KB segment a MegaROM shows in window [w] (0..3, one per 8KB of
-   0x4000-0xBFFF). The 8KB mappers read the register straight; ASCII16 splits a
-   16KB bank into its two 8KB halves. *)
-let cart_seg8 m w =
-  match m.cart_mapper with
-  | Konami | Konami_scc | Ascii8 | Ascii8_sram -> m.cart_banks.(w)
-  | Ascii16 -> (m.cart_banks.(w lsr 1) lsl 1) lor (w land 1)
-  | Flat | Ram64 -> w
-
 (* The window (0..3) a MegaROM shows at CPU address [a] of its slot, or [None]
    where the cart leaves the bus empty. 0x4000-0xBFFF is windows 0-3 for every
    mapper. Konami mirrors windows 0-1 at 0x0000 and 2-3 at 0xC000, Konami SCC
    the other way round (openMSX RomKonami / RomKonamiSCC bankSwitch); the
-   ASCII mappers leave both pages unmapped. A [Flat] cart has no window. *)
+   ASCII mappers leave both pages unmapped. NEO carts have six 8KB regions over
+   0x0000-0xBFFF, so for them the window is the region (0..5) and 0xC000-0xFFFF
+   stays empty (openMSX RomNeo8 / RomNeo16 reset). A [Flat] cart has no window. *)
 let cart_window m a =
   let page8 = a lsr 13 in
   let inside = page8 >= 2 && page8 < 6 in
@@ -242,14 +304,51 @@ let cart_window m a =
   | Konami_scc ->
     Some (if page8 < 2 then page8 + 2 else if inside then page8 - 2 else page8 - 6)
   | Ascii8 | Ascii16 | Ascii8_sram -> if inside then Some (page8 - 2) else None
-  | Flat | Ram64 -> None
+  | Neo8 | Neo16 -> if page8 < 6 then Some page8 else None
+  | Flat | Ram64 | Scc_cart | Scc_plus _ -> None
+
+(* A NEO register is 14 bits wide: an even address writes its low byte, an odd
+   one the high six bits. *)
+let neo_bank_max = 0x3fff
+
+let neo_bank_write m reg a v =
+  let old = m.cart_banks.(reg) in
+  m.cart_banks.(reg) <-
+    (if a land 1 = 0 then (old land 0x3f00) lor v else (old land 0xff) lor ((v land 0x3f) lsl 8))
+
+let cart_block_size = function Ascii16 -> 0x4000 | _ -> 0x2000
+
+let cart_rom_read m w off =
+  let length = Bytes.length m.cart in
+  match m.cart_mapper with
+  | Neo8 ->
+    Char.code (Bytes.get m.cart ((m.cart_banks.(w) * 0x2000 + off) mod length))
+  | Neo16 ->
+    let within = (w land 1) * 0x2000 + off in
+    Char.code (Bytes.get m.cart ((m.cart_banks.(w lsr 1) * 0x4000 + within) mod length))
+  | mapper ->
+    let size = cart_block_size mapper in
+    let blocks = (length + size - 1) / size in
+    let bank, within =
+      if mapper = Ascii16 then (m.cart_banks.(w lsr 1), (w land 1) * 0x2000 + off)
+      else (m.cart_banks.(w), off)
+    in
+    (* RomBlocks masks an out-of-range bank and leaves unmapped bytes high. *)
+    let mask = if mapper = Konami then 31 else blocks - 1 in
+    let block = if bank < blocks then bank else bank land mask in
+    let offset = block * size + within in
+    if block < blocks && offset < length then Char.code (Bytes.get m.cart offset)
+    else 0xff
+
+(* Koei maps SRAM in windows 0, 2 and 3 (openMSX sramPages = 0x34). *)
+let koei_sram_window w = w <> 1
 
 (* A write into the cart window selects a bank. Each mapper decodes the target
    address differently; a write that hits no register is ignored (ROM is not
    RAM). Segment values are masked to the ROM size at read time. *)
 let cart_bank_write m a v =
   match m.cart_mapper with
-  | Flat | Ram64 -> ()
+  | Flat | Ram64 | Scc_plus _ -> ()
   | Konami ->
     (* 0x4000-0x5FFF fixed to segment 0; the upper three windows select. *)
     (match a land 0xe000 with
@@ -257,7 +356,7 @@ let cart_bank_write m a v =
      | 0x8000 -> m.cart_banks.(2) <- v
      | 0xa000 -> m.cart_banks.(3) <- v
      | _ -> ())
-  | Konami_scc ->
+  | Konami_scc | Scc_cart ->
     (* Register at 0x5000/0x7000/0x9000/0xB000: (a land 0x1800) = 0x1000. *)
     if a land 0x1800 = 0x1000 then m.cart_banks.((a lsr 13) - 2) <- v
   | Ascii8 | Ascii8_sram ->
@@ -272,6 +371,17 @@ let cart_bank_write m a v =
      | 0x6000 -> m.cart_banks.(0) <- v
      | 0x7000 -> m.cart_banks.(1) <- v
      | _ -> ())
+  | Neo8 ->
+    (* The register of region r is decoded from A11-A13 alone (openMSX
+       RomNeo8::writeMem): A11-A13 = r + 2, so 0x5000 for 0x0000, 0x5800 for
+       0x2000, 0x6000 for 0x4000 ... 0x7800 for 0xA000, repeated every 0x4000. *)
+    let bbb = (a lsr 11) land 7 in
+    if bbb >= 2 then neo_bank_write m (bbb - 2) a v
+  | Neo16 ->
+    (* 16KB regions: 0x5000 for 0x0000, 0x6000 for 0x4000, 0x7000 for 0x8000
+       (openMSX RomNeo16::writeMem), repeated every 0x4000. *)
+    let bbb = (a lsr 11) land 7 in
+    if bbb >= 2 && bbb land 1 = 0 then neo_bank_write m ((bbb lsr 1) - 1) a v
 
 (* Guess a mapper from the ROM by looking at where its code writes bank
    registers ([ld (nn),a]). A ROM under 64KB is plain, and so is a 64KB one
@@ -381,20 +491,103 @@ let set_fdc_trace on = fdc_trace := on
 let ppi_trace = ref false
 let set_ppi_trace on = ppi_trace := on
 
+(* How the image's sectors lie on the disk. The image is plain sector data
+   in logical order; the drive sees tracks, sides and sector numbers. *)
+type disk_geometry = { sides : int; sectors_per_track : int }
+
+let dd_sectors_per_track = 9
+let ds_dd_sectors = 1440 (* 720KB *)
+let ss_dd_sectors = 720 (* 360KB *)
+let media_8_sectors = 0x02 (* media byte bit 1: 8 sectors per track *)
+let media_lowest = 0xf8 (* media bytes run 0xF8-0xFF *)
+let bpb_sectors_per_track = 0x18
+let bpb_sides = 0x1a
+let jmp_near = 0xe9
+let jmp_short = 0xeb
+let media_two_sides = 0x01 (* media byte bit 0: two sides *)
+
+(* The geometry openMSX gives a .dsk image (SectorBasedDisk::detectGeometry
+   and Disk::detectGeometry):
+   - a 720KB image is two sides of 9 sectors, whatever its boot sector says;
+   - else a boot sector starting with a JMP (0xE9/0xEB) gives sectors per
+     track at 0x18 and sides at 0x1A (16-bit little endian), unless one of
+     them is 0 or above 255;
+   - else a FAT media byte (sector 1, byte 0) of 0xF8-0xFF gives 8 or 9
+     sectors (bit 1) and one or two sides (bit 0);
+   - else 9 sectors, and one side for a 360KB image, two for any other.
+   It is read from the current bytes on every access, so a restored machine
+   sees the geometry the saved one saw. openMSX reads it once per inserted
+   disk: the two differ only when software rewrites the boot sector or FAT
+   of an image that is not 720KB. *)
+let disk_geometry disk ~sector_size =
+  let sectors = Bytes.length disk / sector_size in
+  let byte i = Char.code (Bytes.get disk i) in
+  let word i = byte i lor (byte (i + 1) lsl 8) in
+  let fallback =
+    { sectors_per_track = dd_sectors_per_track;
+      sides = (if sectors = ss_dd_sectors then 1 else 2) }
+  in
+  let valid n = n >= 1 && n <= 255 in
+  if sectors = ds_dd_sectors then { sides = 2; sectors_per_track = dd_sectors_per_track }
+  else if sectors < 1 then fallback
+  else if byte 0 = jmp_near || byte 0 = jmp_short then begin
+    let sectors_per_track = word bpb_sectors_per_track and sides = word bpb_sides in
+    if valid sectors_per_track && valid sides then { sides; sectors_per_track }
+    else fallback
+  end
+  else if sectors < 2 then fallback
+  else begin
+    let media = byte sector_size in
+    if media >= media_lowest then
+      { sectors_per_track =
+          (if media land media_8_sectors <> 0 then 8 else dd_sectors_per_track);
+        sides = (if media land media_two_sides <> 0 then 2 else 1) }
+    else fallback
+  end
+
+(* The logical sector the track, side and sector registers name (openMSX
+   Disk::physToLog). Side 1 of a one-sided image counts on into the next
+   track, as openMSX does; software that reads such a disk by its media
+   byte never selects side 1. *)
+let fdc_logical_sector m =
+  let f = m.fdc in
+  let g = disk_geometry m.disk ~sector_size:(Bytes.length f.buf) in
+  (g.sectors_per_track * (f.side + (g.sides * f.track))) + (f.sector - 1)
+
+(* Image offset of that sector, or None when the disk has no such sector.
+   A track holds sectors 1 to sectors-per-track: sector 0 would give offset
+   -512, which Bytes.blit rejects with an exception, and the sector after
+   the last would land on the next side, letting a multi-sector write run
+   on across the whole image. openMSX builds a whole track from the image
+   and leaves it empty when any of its sectors is missing, so a track cut
+   short by the end of the image has no sectors at all. *)
+let fdc_sector_offset m =
+  let f = m.fdc in
+  let size = Bytes.length f.buf in
+  if Bytes.length m.disk < size then None
+  else begin
+    let g = disk_geometry m.disk ~sector_size:size in
+    let logical = fdc_logical_sector m in
+    let last_on_track = logical + (g.sectors_per_track - f.sector) in
+    if f.sector >= 1 && f.sector <= g.sectors_per_track
+       && (last_on_track + 1) * size <= Bytes.length m.disk
+    then Some (logical * size)
+    else None
+  end
+
 let fdc_load_sector m =
   let f = m.fdc in
   if Bytes.length m.disk = 0 then f.drq <- false
   else begin
-    let logical = ((f.track * 2) + f.side) * 9 + (f.sector - 1) in
-    let off = logical * 512 in
-    if off + 512 > Bytes.length m.disk then begin
+    let logical = fdc_logical_sector m in
+    match fdc_sector_offset m with
+    | None ->
       if !fdc_trace then
-        Printf.eprintf "FDC readsec MISS t=%d side=%d sec=%d -> logical %d (off %d, len %d)\n%!"
-          f.track f.side f.sector logical off (Bytes.length m.disk);
+        Printf.eprintf "FDC readsec MISS t=%d side=%d sec=%d -> logical %d (len %d)\n%!"
+          f.track f.side f.sector logical (Bytes.length m.disk);
       f.drq <- false
-    end
-    else begin
-      Bytes.blit m.disk off f.buf 0 512;
+    | Some off ->
+      Bytes.blit m.disk off f.buf 0 (Bytes.length f.buf);
       if !fdc_trace then
         Printf.eprintf "FDC readsec t=%d side=%d sec=%d -> logical %d (off %d) buf0=%02x drive=%d motor=%b\n%!"
           f.track f.side f.sector logical off (Char.code (Bytes.get f.buf 0))
@@ -402,8 +595,55 @@ let fdc_load_sector m =
       f.pos <- 0;
       f.drq <- true;
       f.busy <- true
-    end
   end
+
+(* WRITE SECTOR is 0xA0, or 0xB0 with the multi-sector flag; READ SECTOR is
+   0x80/0x90. Bit 5 tells them apart (openMSX WD2793 tests cmd & 0xE0). *)
+let fdc_writing f = f.cmd land 0xe0 = 0xa0
+let fdc_multi_sector = 0x10
+
+(* End of a Type II command: BUSY and DRQ drop, INTRQ rises (openMSX
+   WD2793::endCmd). *)
+let fdc_end_command f =
+  f.busy <- false;
+  f.drq <- false;
+  f.intr <- true
+
+(* WRITE SECTOR takes the sector through the data register, one byte per
+   DRQ, and stores it in the image after the last byte. The chip asks for
+   the first byte once the sector header passes under the head; this model
+   has no rotation, so DRQ is up as soon as the command is taken. A sector
+   the image does not have ends the command without writing. The chip would
+   also report RECORD NOT FOUND (status bit 4); that bit is not modelled. *)
+let fdc_start_write m =
+  let f = m.fdc in
+  match fdc_sector_offset m with
+  | None -> fdc_end_command f
+  | Some _ ->
+    f.pos <- 0;
+    f.drq <- true;
+    f.busy <- true
+
+(* One byte written to the data register while WRITE SECTOR holds DRQ. The
+   offset is looked up again at the last byte: the registers name the
+   sector, and only a full sector reaches the image. With the multi-sector
+   flag the chip moves to the next sector number and keeps going until the
+   track has no such sector (openMSX WD2793::postWriteSector). *)
+let fdc_take_byte m v =
+  let f = m.fdc in
+  let size = Bytes.length f.buf in
+  Bytes.set f.buf f.pos (Char.chr v);
+  if f.pos < size - 1 then f.pos <- f.pos + 1
+  else
+    match fdc_sector_offset m with
+    | None -> fdc_end_command f
+    | Some off ->
+      Bytes.blit f.buf 0 m.disk off size;
+      if f.cmd land fdc_multi_sector = 0 then fdc_end_command f
+      else begin
+        f.sector <- (f.sector + 1) land 0xff;
+        fdc_start_write m
+      end
 
 let fdc_write m port v =
   let f = m.fdc in
@@ -424,13 +664,16 @@ let fdc_write m port v =
                            변형)은 실 디스크 ROM 0x783F 의 되돌리기 스텝이 쓴다. *)
        | 0x60 | 0x70 -> f.track <- max 0 (f.track - 1); f.step_out <- true;
          f.intr <- true (* STEP OUT — 0 에서 멈춘다 *)
-       | 0x80 | 0x90 | 0xA0 | 0xB0 -> fdc_load_sector m (* READ SECTOR *)
+       | 0x80 | 0x90 -> fdc_load_sector m (* READ SECTOR *)
+       | 0xA0 | 0xB0 -> fdc_start_write m (* WRITE SECTOR *)
        | 0xC0 -> f.intr <- true (* READ ADDRESS — 최소 *)
        | 0xD0 -> f.busy <- false; f.intr <- true (* FORCE INTERRUPT *)
        | _ -> f.intr <- true)
   | 0xD1 -> f.track <- v land 0xff
   | 0xD2 -> f.sector <- v land 0xff
-  | 0xD3 -> f.data <- v land 0xff
+  | 0xD3 ->
+      f.data <- v land 0xff;
+      if fdc_writing f && f.drq then fdc_take_byte m f.data
   | 0xD4 ->
       (* 시스템 컨트롤: bit1 side, bit3 motor (배선은 로더 로그로 맞춘다). *)
       fdc_note m 1 0xD4 v;
@@ -453,6 +696,11 @@ let fdc_read m port =
       st
   | 0xD1 -> f.track
   | 0xD2 -> f.sector
+  | 0xD3 when fdc_writing f ->
+      (* During a write the data register holds the last byte the CPU
+         sent; reading it moves nothing (openMSX WD2793::getDataReg pumps
+         only for read commands). *)
+      f.data
   | 0xD3 ->
       let b = Char.code (Bytes.get f.buf f.pos) in
       if f.pos < 2 && !fdc_trace then
@@ -539,6 +787,140 @@ let ram_offset m page off =
   let seg = m.mapper.(page) in
   (if seg < n then seg else seg land (n - 1)) * 0x4000 + off
 
+(* The SCC weights in 1/63 PSG level units per SCC level unit: openMSX gives
+   the SCC an amplification of 1/128 (SCC.cc) against the PSG's 1.0 at
+   volume 21000 (C-BIOS_MSX2+.xml), a PSG channel at volume 15 is 4096 here,
+   and the volume is the cartridge's: 9000 for a ROM cartridge
+   (HardwareConfig::createRomConfig), 11500 for the empty SCC cartridge
+   (extensions/scc.xml), 13000 for the SCC+ cartridges
+   (extensions/Konami_Snatcher_Sound_Cartridge.xml). 4096 x 63 x V / 128 /
+   21000 = 0.096 V. *)
+let scc_weight_rom = 864
+let scc_weight_empty_cart = 1104
+let scc_weight_plus = 1248
+
+let scc_weight = function
+  | Konami_scc -> Some scc_weight_rom
+  | Scc_cart -> Some scc_weight_empty_cart
+  | Scc_plus _ -> Some scc_weight_plus
+  | Flat | Konami | Ascii8 | Ascii16 | Ascii8_sram | Neo8 | Neo16 | Ram64 -> None
+
+(* The T-state of a memory access: the instruction's first. The Z80 core
+   gives memory callbacks no cycle within the instruction, so an SCC access
+   lands up to an instruction's length early. *)
+let mem_cycle m = Z80.t_states m.cpu
+
+(* A Konami SCC mapper opens its SCC at 0x9800-0x9FFF while bank 3's
+   register, written at 0x9000-0x97FF, has its low six bits set
+   (RomKonamiSCC::writeMem: the same write sets both). *)
+let konami_scc_window m a =
+  a >= 0x9800 && a < 0xa000 && m.cart_banks.(2) land 0x3f = 0x3f
+
+(* The sound observer mixes up to [at] before the SCC's registers change. *)
+let scc_changes m ~at =
+  match m.audio with None -> () | Some a -> Msx_audio.scc_write a ~at
+
+(* What slot 2 reads when its cart has an SCC, or -1 to leave the read to
+   the MegaROM path. *)
+let scc_cart_read m a =
+  match m.cart_mapper with
+  | Konami_scc -> if konami_scc_window m a then Scc.read m.scc ~at:(mem_cycle m) a else -1
+  | Scc_cart -> if konami_scc_window m a then Scc.read m.scc ~at:(mem_cycle m) a else 0xff
+  | Scc_plus kind ->
+    Scc_plus.read kind ~ram:m.cart ~banks:m.cart_banks ~mode:m.scc_plus_mode m.scc
+      ~at:(mem_cycle m) a
+  | Flat | Konami | Ascii8 | Ascii16 | Ascii8_sram | Neo8 | Neo16 | Ram64 -> -1
+
+(* A write slot 2's SCC cart takes; false leaves it to the bank registers.
+   RomKonamiSCC ignores writes below 0x5000 and from 0xC000; the SCC window
+   comes before the bank registers. *)
+let scc_cart_write m a v =
+  match m.cart_mapper with
+  | Konami_scc | Scc_cart ->
+    if konami_scc_window m a then begin
+      let at = mem_cycle m in
+      scc_changes m ~at;
+      Scc.write m.scc ~at a v;
+      true
+    end
+    else false
+  | Scc_plus kind ->
+    let at = mem_cycle m in
+    scc_changes m ~at;
+    m.scc_plus_mode <-
+      Scc_plus.write kind ~ram:m.cart ~banks:m.cart_banks ~mode:m.scc_plus_mode m.scc ~at a v;
+    true
+  | Flat | Konami | Ascii8 | Ascii16 | Ascii8_sram | Neo8 | Neo16 | Ram64 -> false
+
+(* An FM-PAC YM2413 data write (0x7FF5, or port 0x7D while enabled): the
+   register the latch names, when it names one, takes [v] after the mix has
+   caught up to [at]. *)
+let fmpac_data m f ~at v =
+  let latch = Fmpac.latch f in
+  if latch < Ym2413.registers then begin
+    let r = Ym2413.canonical latch in
+    (match m.audio with None -> () | Some a -> Msx_audio.fmpac_write a ~at r v);
+    Fmpac.set_register f r v
+  end
+
+(* A PAC or an FM-PAC answers in page 1 only; the MSX-AUDIO BIOS in all
+   four pages. *)
+let slot1_read m page a =
+  match m.slot1 with
+  | Empty_slot1 -> 0xff
+  | Pac_slot1 p -> if page = 1 then Pac.read p a else 0xff
+  | Fmpac_slot1 f -> if page = 1 then Fmpac.read f a else 0xff
+  | Msx_audio_slot1 b -> Msx_audio_bios.read b a
+
+let slot1_write m page a v =
+  match m.slot1 with
+  | Empty_slot1 -> ()
+  | Pac_slot1 p -> if page = 1 then Pac.write p a v
+  | Fmpac_slot1 f ->
+    if page = 1 then
+      if Fmpac.is_data a then fmpac_data m f ~at:(mem_cycle m) v else Fmpac.write f a v
+  | Msx_audio_slot1 b -> Msx_audio_bios.write b a v
+
+let disk_rom_size = 0x4000
+let disk_init_entry = 0x4100 (* the "AB" INIT vector; C-BIOS CALLSLTs here *)
+
+(* The stub interface ROM: "AB" and the INIT vector, every other byte a
+   RET. The traps serve its entries before their RETs run. *)
+let hle_interface_rom =
+  let rom = Bytes.make disk_rom_size '\xc9' in
+  Bytes.set rom 0 'A';
+  Bytes.set rom 1 'B';
+  Bytes.set rom 2 (Char.chr (disk_init_entry land 0xff));
+  Bytes.set rom 3 (Char.chr ((disk_init_entry lsr 8) land 0xff));
+  rom
+
+(* The interface ROM page 1 of slot 3-3 shows while a disk is loaded. *)
+let interface_rom m =
+  if Bytes.length m.disk = 0 then None
+  else
+    match m.disk_interface with
+    | No_interface -> None
+    | Hle_interface -> Some hle_interface_rom
+    | Real_interface rom -> Some rom
+    | Cart_interface -> if Bytes.length m.cart >= disk_rom_size then Some m.cart else None
+
+let real_interface m =
+  match m.disk_interface with
+  | Real_interface _ -> true
+  | No_interface | Hle_interface | Cart_interface -> false
+
+(* Whether the WD2793 window 0x3FF8-0x3FFF of [page] shows through [slot]:
+   in 3-3, the interface's own slot, while its ROM shows; for a restored
+   format 12 or older state also in slot 2, the buffer its ROM rides in. *)
+let fdc_window m ~slot ~page =
+  match interface_rom m with
+  | None -> false
+  | Some _ -> (
+    let in_33 = slot = 3 && slot3_sub m page = 3 in
+    match m.disk_interface with
+    | Cart_interface -> in_33 || slot = 2
+    | No_interface | Hle_interface | Real_interface _ -> in_33)
+
 let mem_read m addr =
   let a = addr land 0xffff in
   let page = a lsr 14 in
@@ -549,21 +931,18 @@ let mem_read m addr =
     | 2 -> (m.ppi_a lsr 4) land 3
     | _ -> (m.ppi_a lsr 6) land 3
   in
+  let scc = if slot = 2 then scc_cart_read m a else -1 in
   if a = 0xffff && slot = 3 then lnot m.slot3_sel land 0xff
+  else if slot = 1 then slot1_read m page a
   else if slot = 2 && m.cart_mapper = Ram64 then Char.code (Bytes.get m.cart a)
-  else if
-    a land 0x3ff8 = 0x3ff8
-    && ((slot = 2 && not m.cart_is_disk_rom && Bytes.length m.cart >= 0x4000)
-        || (slot = 3 && slot3_sub m page = 3 && Bytes.length m.cart >= 0x4000))
-    && Bytes.length m.disk > 0
-  then
+  else if scc >= 0 then scc
+  else if a land 0x3ff8 = 0x3ff8 && fdc_window m ~slot ~page then
     (* NMS8250 의 WD2793 은 I/O 포트가 아니라 메모리 매핑: 인터페이스 슬롯의
        페이지마다 0x3FF8-0x3FFF 창(=0x7FF8-0x7FFF 미러)에 상태/트랙/섹터/데이터
        레지스터가 보인다(openMSX 설정 문서: "FDC registers are visible in all
        4 pages"). 실 디스크 ROM(0x782B 폴링 루프)은 이 창으로만 칩을 다룬다.
        +0..3 = WD279x 포트 0xD0..0xD3, 0x7FFC = 사이드/모터 시스템 레지스터.
-       인터페이스 슬롯은 서브2(레거시 rm2 배선)와 서브3(정본 NMS8250 배치,
-       hardwareconfig rom_visibility 참조) 양쪽에서 보인다. *)
+       어느 슬롯에서 보이는지는 [fdc_window] 가 정한다. *)
     (match a land 7 with
      | 0 | 1 | 2 | 3 -> fdc_read m ((a land 7) + 0xd0)
      | 4 ->
@@ -611,7 +990,7 @@ let mem_read m addr =
        slot 2 (see load_cartridge). *)
     let bank = m.cart_banks.(w) in
     if
-      m.cart_mapper = Ascii8_sram && m.cart_sram_bit <> 0
+      koei_sram_window w && m.cart_mapper = Ascii8_sram && m.cart_sram_bit <> 0
       && bank land m.cart_sram_bit <> 0 && Bytes.length m.cart_sram > 0
     then begin
       (* A Koei cart maps its battery RAM into a window whose bank has the SRAM
@@ -620,11 +999,7 @@ let mem_read m addr =
       let off = ((bank land (pages - 1)) * 0x2000) + (a land 0x1fff) in
       Char.code (Bytes.get m.cart_sram off)
     end
-    else begin
-      let seg = cart_seg8 m w in
-      let off = (seg * 0x2000) + (a land 0x1fff) in
-      Char.code (Bytes.get m.cart (off mod Bytes.length m.cart))
-    end
+    else cart_rom_read m w (a land 0x1fff)
     | None ->
   begin
     let off = a land 0x3fff in
@@ -646,9 +1021,10 @@ let mem_read m addr =
              오인한다. 슬롯2 의 page0 폴백(main ROM) 과는 다르다 — 그쪽은 카트
              없는 C-BIOS 부트가 쓰는 경로다. *)
           (Bytes.make 0 '\000', 0)
-        | 2, _ when m.cart_is_disk_rom ->
-          (* 실ROM 부트의 디스크 인터페이스는 3-3 에만 있다. 카트리지 슬롯은
-             실기처럼 비어 있다 — 전 페이지 빈 버스. *)
+        | 2, _ when Bytes.length m.cart = 0 && real_interface m ->
+          (* 실ROM 부트(실기 BIOS)에서 빈 카트리지 슬롯은 실기처럼 전 페이지 빈
+             버스다. 아래 main ROM 폴백은 C-BIOS 부트의 것이라, 실 BIOS 의 슬롯
+             스캔이 슬롯 2 를 "뭔가 있는 슬롯"으로 오인하게 만든다. *)
           (Bytes.make 0 '\000', 0)
         | 2, _ when Bytes.length m.cart > 0 && m.cart_mapper = Flat ->
           (m.cart, plain_rom_offset m a)
@@ -684,16 +1060,25 @@ let mem_read m addr =
          인터페이스(ROM 은 page1 에만 보이고 FDC 레지스터 창은 전 페이지).
          이전 배치(3-0=RAM, 3-1=sub, 3-2=cart)는 워밍업 재생을 위해 섞은
          것이라 실 BIOS 의 RAM 검색(0x7D5D: 0xEF00 쓰고 되읽기)이 서브3 의
-         page2·3 을 RAM 으로 오인, EXPTBL(fcc8) 오염으로 이어졌다(실측). *)
+         page2·3 을 RAM 으로 오인, EXPTBL(fcc8) 오염으로 이어졌다(실측).
+         MSX-MUSIC 이 있으면 그 ROM 이 3-1 의 page 1 에 보인다 — openMSX
+         C-BIOS_MSX2+.xml 이 MSX-MUSIC 을 둔 자리(secondary slot 1, mem base
+         0x4000 size 0x4000)다. 나머지 page 는 빈 버스다. *)
       match slot3_sub m page with
       | 0 -> Char.code (Bytes.get m.sub_rom (off land 0x3fff))
-      | 1 -> 0xff
+      | 1 ->
+        let size = Bytes.length m.music_rom in
+        if page = 1 && m.msx_music && size > 0 then
+          (* A ROM smaller than the page repeats over it (openMSX
+             MSXMusicBase reads rom[address & (size - 1)]). *)
+          Char.code (Bytes.get m.music_rom (off land (size - 1)))
+        else 0xff
       | 2 ->
         Char.code (Bytes.get m.ram (ram_offset m page off))
-      | _ ->
-        if page = 1 && Bytes.length m.disk > 0 && Bytes.length m.cart >= 0x4000
-        then Char.code (Bytes.get m.cart (min off (Bytes.length m.cart - 1)))
-        else 0xff
+      | _ -> (
+        match interface_rom m with
+        | Some rom when page = 1 -> Char.code (Bytes.get rom (min off (Bytes.length rom - 1)))
+        | Some _ | None -> 0xff)
   end
 
 let mem_write m addr v =
@@ -707,13 +1092,10 @@ let mem_write m addr v =
     | _ -> (m.ppi_a lsr 6) land 3
   in
   if a = 0xffff && slot = 3 then m.slot3_sel <- v land 0xff
+  else if slot = 1 then slot1_write m page a v
   else if slot = 2 && m.cart_mapper = Ram64 then Bytes.set m.cart a (Char.chr (v land 0xff))
-  else if
-    a land 0x3ff8 = 0x3ff8
-    && ((slot = 2 && not m.cart_is_disk_rom && Bytes.length m.cart >= 0x4000)
-        || (slot = 3 && slot3_sub m page = 3 && Bytes.length m.cart >= 0x4000))
-    && Bytes.length m.disk > 0
-  then
+  else if slot = 2 && scc_cart_write m a v then ()
+  else if a land 0x3ff8 = 0x3ff8 && fdc_window m ~slot ~page then
     (* 메모리 매핑 FDC 창의 쓰기 면(읽기 면의 주석 참조): +0..3 = WD279x
        포트 0xD0-0xD3(명령/트랙/섹터/데이터), +4 = 사이드(bit0), +5 =
        드라이브(bits0-1)·모터(bit7) — 0xD4 포트 계열과는 비트 배치가 다르다
@@ -742,11 +1124,12 @@ let mem_write m addr v =
       | _ -> ()
     end
   else if
-    slot = 2 && a >= 0x4000 && a < 0xc000 && m.cart_mapper <> Flat
+    slot = 2 && m.cart_mapper <> Flat
+    && (a >= 0x4000 && a < 0xc000 || m.cart_mapper = Neo8 || m.cart_mapper = Neo16)
   then begin
     let w = (a lsr 13) - 2 in
     if
-      a >= 0x8000 && m.cart_mapper = Ascii8_sram && m.cart_sram_bit <> 0
+      koei_sram_window w && m.cart_mapper = Ascii8_sram && m.cart_sram_bit <> 0
       && m.cart_banks.(w) land m.cart_sram_bit <> 0 && Bytes.length m.cart_sram > 0
     then begin
       (* A store into a window mapped to battery RAM lands in the SRAM. *)
@@ -823,11 +1206,28 @@ let cassette_motor_bit = 0x1 (* of the port C high nibble *)
 let cassette_motor m = m.ppi_c_high land cassette_motor_bit = 0
 let cassette_input_bit = 0x80
 
+(* Port C bit 7 is the key click, a 1-bit sound source the MSX mixes with
+   the PSG (The MSX Red Book, ch. 1: "attenuated and mixed with the audio
+   output from the Programmable Sound Generator"; MSX2 Technical Handbook,
+   fig. 5.10). It follows the pins, as the motor does. Bit 5, the cassette
+   write signal, is not a sound source: it is "filtered and attenuated
+   before being taken to the cassette DIN socket as the MIC signal" (same
+   chapter), and openMSX MSXPPI::writeC1 hands it to the cassette port
+   alone.
+   At power-on the pins hold ones until the BIOS first drives port C
+   (C-BIOS: at 6.7 us), so the click starts high. openMSX starts its click
+   low and moves it only on an edge of the bit; the two agree from the
+   first time the bit is low. *)
+let key_click_bit = 0x8 (* of the port C high nibble *)
+let key_click m = m.ppi_c_high land key_click_bit <> 0
+
 (* The tape moves up to a port C write with the motor as it was. *)
+(* A match, not Option.iter: a closure here would allocate on every port C
+   write, and port C is the key click's sound source. *)
 let cassette_advance m =
-  Option.iter
-    (fun d -> Cassette.advance d ~cycle:(Z80.t_states m.cpu) ~motor:(cassette_motor m))
-    m.cassette
+  match m.cassette with
+  | None -> ()
+  | Some d -> Cassette.advance d ~cycle:(Z80.t_states m.cpu) ~motor:(cassette_motor m)
 
 (* With no tape the input reads 1: openMSX's comparator takes a sample >= 0
    as high, and an empty deck gives silence (0). *)
@@ -867,7 +1267,49 @@ let rtc_data_high = 0xf0
    plugged, so BUSY stays high: not ready. *)
 let printer_not_ready = 0x02
 
-let port_read m port =
+(* The Y8950 a port of 0xC0-0xC3 reaches, if any. Without the MSX-AUDIO
+   BIOS it answers at 0xC0 (status, latch) and 0xC1 (data), as openMSX's
+   "audio" extension. With the BIOS in slot 1 each pair answers only while
+   0x7FFF turns it on, 0xC2/0xC3 like 0xC0/0xC1 (openMSX
+   PanasonicAudioPeriphery::setIOPorts). *)
+let msx_audio_port m port =
+  match m.y8950 with
+  | None -> None
+  | Some y ->
+    let pair_c0 = port land 0xfe = 0xc0 in
+    let on =
+      match m.slot1 with
+      | Msx_audio_slot1 b -> if pair_c0 then Msx_audio_bios.c0_ports b else Msx_audio_bios.c2_ports b
+      | Empty_slot1 | Pac_slot1 _ | Fmpac_slot1 _ -> pair_c0
+    in
+    if on then Some y else None
+
+let msx_audio_read m ~at port =
+  match msx_audio_port m port with
+  | None -> 0xff
+  | Some y ->
+    let at = Z80.t_states m.cpu + at in
+    if port land 1 = 0 then Y8950.read_status y ~at else Y8950.read_data y ~at
+
+(* A Moonsound's FM part at 0xC4-0xC7: the even ports read the status,
+   the odd ones the selected register (openMSX YMF278B::readIO). *)
+let moonsound_read m ~at port =
+  match m.moonsound with
+  | None -> 0xff
+  | Some s -> if port land 1 = 0 then Moonsound.read_status s ~at:(Z80.t_states m.cpu + at) else Moonsound.read_data s
+
+(* Its wave part at 0x7E/0x7F: 0x7E reads FFh ("read latch, not
+   supported"), 0x7F the selected register. A read of R#6 moves the
+   memory address, in the sound's copy too. *)
+let moonsound_wave_port_read m ~at port =
+  match m.moonsound with
+  | None -> 0xff
+  | Some _ when port land 1 = 0 -> 0xff
+  | Some s ->
+    Option.iter (fun a -> Msx_audio.moonsound_wave_read a (Moonsound.wave_latch s)) m.audio;
+    Moonsound.wave_read s ~at:(Z80.t_states m.cpu + at)
+
+let port_read m ~at port =
   match port land 0xff with
   | 0x90 | 0x91 | 0x92 | 0x93 | 0x94 | 0x95 | 0x96 | 0x97 -> printer_not_ready
   | 0xB5 -> Rtc.read m.rtc ~cycle:(Z80.t_states m.cpu) m.rtc_reg lor rtc_data_high
@@ -893,9 +1335,22 @@ let port_read m port =
   | 0xFC | 0xFD | 0xFE | 0xFF ->
     m.mapper.(port land 3) lor (lnot (mapper_mask m) land 0xff)
   | 0xA2 -> psg_read m
+  | 0xC0 | 0xC1 | 0xC2 | 0xC3 -> msx_audio_read m ~at port
+  | 0xC4 | 0xC5 | 0xC6 | 0xC7 -> moonsound_read m ~at port
+  | 0x7E | 0x7F -> moonsound_wave_port_read m ~at port
   | _ -> 0xff
 
-let port_write m port v =
+(* The T-state of a port access [at] cycles into the instruction in
+   progress. *)
+let access_cycle m ~at = Z80.t_states m.cpu + at
+
+(* The key click takes the port C bit 7 pin's level from a port write on. *)
+let key_click_follows m ~at =
+  match m.audio with
+  | None -> ()
+  | Some a -> Msx_audio.click_write a ~at:(access_cycle m ~at) (key_click m)
+
+let port_write m ~at port v =
   let ppi_trace = !ppi_trace in
   (if ppi_trace && (port land 0xff) = 0xA8 then
      Printf.eprintf "a8 %02x @%04x iff=%b hl=%04x ret=%04x sl3=%02x m=%d,%d,%d,%d\n%!"
@@ -918,10 +1373,73 @@ let port_write m port v =
     else m.ppi_a <- v land 0xff
   | 0xA9 -> m.ppi_b <- v land 0xff
   (* Port C bit 4 runs the cassette motor; both ports can change it. *)
-  | 0xAA -> cassette_advance m; m.ppi_c <- v land 0xff; ppi_drive_c_high m
-  | 0xAB -> cassette_advance m; ppi_write_control m (v land 0xff)
+  | 0xAA ->
+    cassette_advance m;
+    m.ppi_c <- v land 0xff;
+    ppi_drive_c_high m;
+    key_click_follows m ~at
+  | 0xAB ->
+    cassette_advance m;
+    ppi_write_control m (v land 0xff);
+    key_click_follows m ~at
   | 0xA0 -> m.psg_latch <- v land 0xff
-  | 0xA1 -> if m.psg_latch < 16 then m.psg.(m.psg_latch) <- v land 0xff
+  | 0xA1 ->
+    if m.psg_latch < 16 then begin
+      (match m.audio with
+       | None -> ()
+       | Some a -> Msx_audio.psg_write a ~at:(access_cycle m ~at) m.psg_latch v);
+      m.psg.(m.psg_latch) <- v land 0xff
+    end
+  (* MSX-MUSIC's ports, and an FM-PAC's while 0x7FF6 bit 0 lets them reach
+     it: two chips, each with its own latch, as openMSX has them. Without
+     either, nothing listens there. *)
+  | 0x7C ->
+    if m.msx_music then m.opll_latch <- v land 0xff;
+    (match m.slot1 with
+     | Fmpac_slot1 f when Fmpac.ports_enabled f -> Fmpac.set_latch f v
+     | Fmpac_slot1 _ | Pac_slot1 _ | Empty_slot1 | Msx_audio_slot1 _ -> ())
+  | 0x7D ->
+    if m.msx_music && m.opll_latch < Ym2413.registers then begin
+      let r = Ym2413.canonical m.opll_latch in
+      (match m.audio with
+       | None -> ()
+       | Some a -> Msx_audio.opll_write a ~at:(access_cycle m ~at) r v);
+      m.opll.(r) <- v land 0xff
+    end;
+    (match m.slot1 with
+     | Fmpac_slot1 f when Fmpac.ports_enabled f -> fmpac_data m f ~at:(access_cycle m ~at) v
+     | Fmpac_slot1 _ | Pac_slot1 _ | Empty_slot1 | Msx_audio_slot1 _ -> ())
+  | 0xC0 | 0xC2 -> (match msx_audio_port m port with Some y -> Y8950.write_address y v | None -> ())
+  | 0xC1 | 0xC3 -> (
+    match msx_audio_port m port with
+    | None -> ()
+    | Some y ->
+      let at = access_cycle m ~at in
+      (match m.audio with
+       | None -> ()
+       | Some a -> Msx_audio.y8950_write a ~at (Y8950.latch y) v);
+      Y8950.write_data y ~at v)
+  | 0xC4 | 0xC6 -> (
+    match m.moonsound with
+    | Some s -> Moonsound.write_address s ~at:(access_cycle m ~at) ~second:(port land 0xff = 0xC6) v
+    | None -> ())
+  | 0xC5 | 0xC7 -> (
+    match m.moonsound with
+    | None -> ()
+    | Some s ->
+      let at = access_cycle m ~at in
+      (match m.audio with
+       | None -> ()
+       | Some a -> Msx_audio.moonsound_write a ~at (Moonsound.data_register s) v);
+      Moonsound.write_data s ~at v)
+  | 0x7E -> Option.iter (fun s -> Moonsound.wave_select s ~at:(access_cycle m ~at) v) m.moonsound
+  | 0x7F -> (
+    match m.moonsound with
+    | Some s when Moonsound.new2 s ->
+      let at = access_cycle m ~at in
+      Option.iter (fun a -> Msx_audio.moonsound_wave_write a ~at (Moonsound.wave_latch s) v) m.audio;
+      Moonsound.wave_write s ~at v
+    | Some _ | None -> ())
   | 0xFC | 0xFD | 0xFE | 0xFF ->
     mapper_writes.(port land 3) <- mapper_writes.(port land 3) + 1;
     m.mapper.(port land 3) <- v land mapper_mask m
@@ -951,14 +1469,31 @@ let vdp_catch_up m ~at =
    (00 FF)*128 (FF 00)*128 we filled before, and differently with zeros. *)
 let ram_power_on_byte = '\xff'
 
-let create ~machine =
+(* The MSX-MUSIC ROM sits in one 16KB page; a smaller one repeats over it,
+   which needs a power of two (openMSX MSXMusicBase refuses other sizes). *)
+let music_rom_max = 0x4000
+
+let music_rom_of_string ~msx_music rom =
+  let size = String.length rom in
+  if size = 0 then Bytes.empty
+  else if not msx_music then
+    invalid_arg "Msx.create: a machine without MSX-MUSIC takes no MSX-MUSIC ROM"
+  else if size > music_rom_max || size land (size - 1) <> 0 then
+    invalid_arg "Msx.create: the MSX-MUSIC ROM must be a power of two up to 16KB"
+  else Bytes.of_string rom
+
+let create_with ~msx_music ~machine =
   let main = match machine.roms with x :: _ -> x | [] -> "" in
   let logo = match machine.roms with _ :: x :: _ -> x | _ -> "" in
   let sub = match machine.roms with _ :: _ :: x :: _ -> x | _ -> "" in
+  let music = match machine.roms with _ :: _ :: _ :: x :: _ -> x | _ -> "" in
+  let music_rom = music_rom_of_string ~msx_music music in
   let ram_kb = max 64 machine.ram_kb in
   let m_ref : t option ref = ref None in
-  let read a = match !m_ref with Some m -> mem_read m a | None -> 0xff in
-  let write a v =
+  (* No memory-mapped device here keeps time, so the access cycle is not
+     needed yet. *)
+  let read ~at:_ a = match !m_ref with Some m -> mem_read m a | None -> 0xff in
+  let write ~at:_ a v =
     match !m_ref with
     | Some m ->
       mem_write m a v;
@@ -969,10 +1504,10 @@ let create ~machine =
           (!instr_count, a, v land 0xff, Z80.dump_pc m.cpu) :: !watch_mem_log
     | None -> () in
   let pin ~at p =
-    match !m_ref with Some m -> vdp_catch_up m ~at; port_read m p | None -> 0xff
+    match !m_ref with Some m -> vdp_catch_up m ~at; port_read m ~at p | None -> 0xff
   in
   let pout ~at p v =
-    match !m_ref with Some m -> vdp_catch_up m ~at; port_write m p v | None -> ()
+    match !m_ref with Some m -> vdp_catch_up m ~at; port_write m ~at p v | None -> ()
   in
   let m =
     {
@@ -988,7 +1523,10 @@ let create ~machine =
       cart = Bytes.make 0 '\000';
       cart_first_page = 0;
       cart_mapper = Flat;
-      cart_banks = [| 0; 1; 2; 3 |];
+      slot1 = Empty_slot1;
+      scc = Scc.create ~mode:Real;
+      scc_plus_mode = 0;
+      cart_banks = [| 0; 1; 2; 3; 4; 5 |];
       cart_sram = Bytes.make 0 '\000';
       cart_sram_bit = 0;
       disk = Bytes.make 0 '\000';
@@ -999,8 +1537,7 @@ let create ~machine =
       rtc = Rtc.create ();
       con_esc = 0;
       rst30_pending = [];
-      hle_disk = true;
-      cart_is_disk_rom = false;
+      disk_interface = No_interface;
       fdc = fdc_create ();
       ram = Bytes.make (ram_kb * 1024) ram_power_on_byte;
       mapper = Array.make 4 3;
@@ -1015,6 +1552,13 @@ let create ~machine =
       keys = Array.make (key_rows * 8) false;
       psg = Array.make 16 0;
       psg_latch = 0;
+      msx_music;
+      music_rom;
+      opll = Array.make Ym2413.registers 0;
+      opll_latch = 0;
+      y8950 = None;
+      moonsound = None;
+      audio = None;
       joy1 = joystick_idle;
       cassette = None;
       cpu_ref = m_ref;
@@ -1023,39 +1567,148 @@ let create ~machine =
   m_ref := Some m;
   m
 
+let create ~machine = create_with ~msx_music:true ~machine
+let msx_music t = t.msx_music
+
 let palette_entries t = Array.init 16 (Vdp.palette_rgb t.vdp)
 
 let name t = Printf.sprintf "MSX2/C-BIOS (%dKB RAM)" (Bytes.length t.ram / 1024)
 
+(* The sound observer follows the cartridge: a plugged cart's SCC is mixed
+   from the T-state it went in, a removed one no longer. *)
+let cart_changed t =
+  let at = Z80.t_states t.cpu in
+  let mode : Scc.mode =
+    match t.cart_mapper with
+    | Scc_plus _ -> Scc_plus.chip_mode t.scc_plus_mode
+    | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Neo8 | Neo16 | Ram64 | Scc_cart ->
+      Real
+  in
+  (match t.audio with None -> () | Some a -> Msx_audio.set_scc a ~at None);
+  Scc.set_mode t.scc mode;
+  Scc.power_up t.scc;
+  match t.audio, scc_weight t.cart_mapper with
+  | Some a, Some w -> Msx_audio.set_scc a ~at (Some (t.scc, w))
+  | Some _, None | None, _ -> ()
+
 let load_cartridge ?mapper t rom =
   if mapper = Some Ram64 then
     invalid_arg "Msx.load_cartridge: a RAM cartridge has no ROM; use insert_ram_cartridge";
-  set_cart t (Bytes.of_string rom);
+  (match mapper with
+   | Some Scc_cart -> if rom <> "" then invalid_arg "Msx.load_cartridge: the SCC cartridge has no ROM"
+   | Some (Scc_plus kind) ->
+     if String.length rom > Scc_plus.ram_size kind then
+       invalid_arg "Msx.load_cartridge: more bytes than the SCC+ cartridge's RAM"
+   | Some (Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Neo8 | Neo16 | Ram64) | None -> ());
+  (match mapper with
+   | Some (Scc_plus kind) ->
+     (* No ROM: RAM that powers up as 0xFF (openMSX), the given bytes in front. *)
+     let ram = Bytes.make (Scc_plus.ram_size kind) '\xff' in
+     Bytes.blit_string rom 0 ram 0 (String.length rom);
+     set_cart t ram
+   | Some _ | None -> set_cart t (Bytes.of_string rom));
   t.cart_mapper <- (match mapper with Some m -> m | None -> guess_mapper rom);
-  (* Reset the banks linear so a MegaROM boots: segment 0 at 0x4000 holds the
-     "AB" header and INIT vector, and the running code sets the selectable banks
-     before it relies on them. *)
-  t.cart_banks.(0) <- 0;
-  t.cart_banks.(1) <- 1;
-  t.cart_banks.(2) <- 2;
-  t.cart_banks.(3) <- 3;
-  (* A Koei cart gets 32KB of battery RAM (covers KoeiSRAM8 and KoeiSRAM32); the
-     SRAM-select bit is the first bit above the ROM's segment range. *)
+  t.scc_plus_mode <- 0;
+  (* ASCII and NEO windows reset to block 0. Konami and the SCC carts map
+     blocks 0-3. *)
+  (match t.cart_mapper with
+   | Ascii8 | Ascii8_sram | Ascii16 | Neo8 | Neo16 ->
+     Array.fill t.cart_banks 0 (Array.length t.cart_banks) 0
+   | Flat | Ram64 | Konami | Konami_scc | Scc_cart | Scc_plus _ ->
+     Array.iteri (fun i _ -> t.cart_banks.(i) <- i) t.cart_banks);
   (match t.cart_mapper with
    | Ascii8_sram ->
-     let nseg = (String.length rom + 0x1fff) / 0x2000 in
-     let bit = ref 1 in
-     while !bit < nseg do bit := !bit lsl 1 done;
-     t.cart_sram_bit <- !bit;
+     t.cart_sram_bit <- (Bytes.length t.cart + 0x1fff) / 0x2000;
      t.cart_sram <- Bytes.make 0x8000 '\000'
    | _ ->
      t.cart_sram_bit <- 0;
-     t.cart_sram <- Bytes.make 0 '\000')
+     t.cart_sram <- Bytes.make 0 '\000');
+  cart_changed t
 
 (* openMSX's ram64k extension (-extb ram64k): a plain MSXRam in primary slot 2,
    not expanded, covering 0x0000-0xFFFF. MSXRam::powerUp fills it with 0xFF.
    Unlike [load_cartridge] the slot selection stays as it is: nothing in a RAM
    cart asks to be booted, and the BIOS RAM search finds it on its own. *)
+(* The sound observer follows slot 1: an FM-PAC plugged is mixed from the
+   T-state it went in, one removed no longer. *)
+let fmpac_for_audio t =
+  match t.slot1 with
+  | Fmpac_slot1 f -> Some (Fmpac.registers f)
+  | Pac_slot1 _ | Empty_slot1 | Msx_audio_slot1 _ -> None
+
+(* What the sound observer starts an MSX-AUDIO from at T-state [at]: the
+   registers, a copy of the ADPCM unit and the cartridge kind. *)
+let y8950_for_audio t ~at =
+  Option.map
+    (fun y ->
+      { Msx_audio.registers = Y8950.register_file y; adpcm = Y8950.adpcm_at y ~at; periphery = Y8950.periphery y })
+    t.y8950
+
+(* The sound observer follows the cartridges: an FM-PAC or an MSX-AUDIO
+   plugged is mixed from the T-state it went in, one removed no longer. A
+   chip still plugged is left alone, so its notes play on. *)
+let slot1_changed t =
+  match t.audio with
+  | None -> ()
+  | Some a -> Msx_audio.set_fmpac a ~at:(Z80.t_states t.cpu) (fmpac_for_audio t)
+
+let msx_audio_changed t =
+  match t.audio with
+  | None -> ()
+  | Some a ->
+    let at = Z80.t_states t.cpu in
+    Msx_audio.set_y8950 a ~at (y8950_for_audio t ~at)
+
+let has_msx_audio_bios t =
+  match t.slot1 with Msx_audio_slot1 _ -> true | Empty_slot1 | Pac_slot1 _ | Fmpac_slot1 _ -> false
+
+(* The MSX-AUDIO with its BIOS is a slot 1 cartridge: whatever takes slot
+   1 takes it out, chip and all. *)
+let set_slot1 t s =
+  let audio_out = has_msx_audio_bios t in
+  if audio_out then t.y8950 <- None;
+  t.slot1 <- s;
+  slot1_changed t;
+  if audio_out then msx_audio_changed t
+
+let insert_pac t p = set_slot1 t (Pac_slot1 p)
+let insert_fmpac t f = set_slot1 t (Fmpac_slot1 f)
+let eject_slot1 t = set_slot1 t Empty_slot1
+let slot1 t = t.slot1
+
+let insert_msx_audio ?bios t =
+  (match bios with
+   | Some b -> set_slot1 t (Msx_audio_slot1 b)
+   | None -> if has_msx_audio_bios t then set_slot1 t Empty_slot1);
+  let periphery : Y8950.periphery = match bios with Some _ -> Panasonic | None -> Music_module in
+  t.y8950 <- Some (Y8950.create ~periphery ());
+  msx_audio_changed t
+
+let eject_msx_audio t =
+  if has_msx_audio_bios t then set_slot1 t Empty_slot1;
+  t.y8950 <- None;
+  msx_audio_changed t
+
+let msx_audio_inserted t = t.y8950 <> None
+
+let moonsound_for_audio s = { Msx_audio.fm = Moonsound.register_file s; wave = Moonsound.wave s }
+
+let moonsound_changed t =
+  match t.audio with
+  | None -> ()
+  | Some a ->
+    Msx_audio.set_moonsound a ~at:(Z80.t_states t.cpu) (Option.map moonsound_for_audio t.moonsound)
+
+let insert_moonsound ?rom t =
+  t.moonsound <- Some (Moonsound.create ?rom ());
+  moonsound_changed t
+
+let eject_moonsound t =
+  t.moonsound <- None;
+  moonsound_changed t
+
+let moonsound_inserted t = Option.is_some t.moonsound
+
 let insert_ram_cartridge t =
   t.cart <- Bytes.make ram_cart_bytes '\xff';
   t.cart_mapper <- Ram64;
@@ -1064,7 +1717,9 @@ let insert_ram_cartridge t =
   t.cart_banks.(2) <- 2;
   t.cart_banks.(3) <- 3;
   t.cart_sram_bit <- 0;
-  t.cart_sram <- Bytes.make 0 '\000'
+  t.cart_sram <- Bytes.make 0 '\000';
+  t.scc_plus_mode <- 0;
+  cart_changed t
 
 (* --- Disk interface (HLE) -------------------------------------------------
    A game disk boots through a disk interface ROM that rides in the cartridge
@@ -1075,7 +1730,6 @@ let insert_ram_cartridge t =
    transfer is the whole model. *)
 
 let disk_sector_bytes = 512
-let disk_init_entry = 0x4100 (* the "AB" INIT vector; C-BIOS CALLSLTs here *)
 let disk_dskio_entry = 0x4010 (* DSKIO; the standard disk BIOS jumptable offset *)
 let disk_inienv_entry = 0x4030 (* INIENV; the MSX-DOS kernel init calls this first *)
 let disk_bdos_entry = 0xf37d (* MSX DISK-BASIC system-call entry; C = function *)
@@ -1149,8 +1803,6 @@ let bdos_call_counts : int array = Array.make 256 0
    절차)을 실행하게 한다. 파일은 호출자가 읽는다. *)
 type disk_rom = Bytes.t
 
-let disk_rom_size = 0x4000
-
 let disk_rom_of_string rom =
   if String.length rom < disk_rom_size then
     Error (Printf.sprintf "disk ROM is %d bytes; it needs at least %d"
@@ -1165,14 +1817,6 @@ let disk_rom_of_string rom =
     end;
     Ok b
   end
-
-let disk_rom_bytes () =
-  let rom = Bytes.make 0x4000 '\xc9' (* every unentered byte is a RET *) in
-  Bytes.set rom 0 'A';
-  Bytes.set rom 1 'B';
-  Bytes.set rom 2 (Char.chr (disk_init_entry land 0xff));
-  Bytes.set rom 3 (Char.chr ((disk_init_entry lsr 8) land 0xff));
-  Bytes.to_string rom
 
 (* Move [count] 512-byte sectors between the disk image and RAM. [write] false
    reads disk -> RAM. Sectors past the image read as zero and drop on write, the
@@ -1297,43 +1941,37 @@ let load_disk ?(interface_rom = true) ?disk_rom t dsk =
   t.disk <- Bytes.of_string dsk;
   Hashtbl.reset t.bdos_files;
   t.disk_dma <- 0x0080;
-  (* The interface ROM occupies the cartridge slot; loading it the cart way puts
-     it in slot 2 page 1 with page 1 selected, so C-BIOS finds the "AB" header
-     and calls INIT -- the proven path a game cart takes. [~interface_rom:false]
-     is the warm-up replay path ({!boot_disk}): the ROM is NOT mounted at all
-     during the warm-up. A C-BIOS boot that finds the interface ROM -- through
-     slot 2 page 1 or the slot 3-2 sub view -- re-enters the sector boot every
-     boot cycle (observed), so a long warm-up then leaked game code: Sangokushi
-     II's loader was already polling at f~240 of a 720-frame warm-up, and the
+  (* The interface sits in slot 3-3, its own slot, so a cartridge in slot
+     2 stays plugged (an NMS 8250 with a Konami SCC cart and a game disk).
+     C-BIOS finds the stub's "AB" header there and calls INIT, as it finds
+     MSX-MUSIC's in 3-1. [~interface_rom:false] is the warm-up replay path
+     ({!boot_disk}): no ROM shows during the warm-up. A C-BIOS boot that
+     finds the interface ROM re-enters the sector boot every boot cycle
+     (observed), so a long warm-up then leaked game code: Sangokushi II's
+     loader was already polling at f~240 of a 720-frame warm-up, and the
      replay landed on that polluted state (pc=e1dc stall, 9/9 in the lane).
-     {!boot_disk} mounts the ROM at replay time, when a 2nd-stage loader that
-     walks EXPTBL looking for a disk interface (Rune Master's kernel) needs its
-     "AB" header findable. *)
-  (match disk_rom with
-   | Some real ->
-     (* 실ROM 은 슬롯3-3 의 원래 자리에만 둔다 — 실기 NMS8250 배선. [cart] 에
-         바이트를 얹되(3-3 page1 뷰가 여기를 읽는다) load_cartridge 를 부르지
-         않는다: 그 호출은 page1 을 카트 슬롯(2) 로 강제 배선해, BIOS 카트
-         스캔(C=0,1,2,3 순서)이 slot 2 의 그림자 복제본을 먼저 발견하게 만든
-         다. 그림자로 등록된 인터페이스를 통해 커널이 일하면 page1=slot2 뷰의
-         FDC 레지스터 창(레거시 배선)에 스택(0x7FF8-0x7FFF)이 겹쳐 무한 루프
-         한다(실측: 09-11, 0x02C0 프리미티브가 8만 회). HLE 트랩은 유지 — 부트
-         섹터 로드와 BIOS 엔트리는 트랩이, 나머지는 실ROM 코드가 맡는다. *)
-     set_cart t (Bytes.copy real);
-     t.cart_mapper <- Flat;
-     t.cart_banks.(0) <- 0;
-     t.cart_banks.(1) <- 1;
-     t.cart_banks.(2) <- 2;
-     t.cart_banks.(3) <- 3;
-     t.cart_is_disk_rom <- true;
-     (* 트랩은 물러난다(hle_disk 필드 계약 그대로). 실ROM 의 MSX-DOS 부트는
-         0xF37D 에 자기 엔트리를 RAM 에 심는데, 트랩이 그 주소를 대신 서빙하면
-         미구현 함수(C=0x91)에게 0xFF 를 돌려준 채 커널이 101 회 재시도하고
-         멈춘다(실측: 09-11). 부트 섹터 로드부터 DSKIO 까지 전부 실ROM 코드 가
-         맡는다 — FDC 모델이 그 프로토콜을 받는다. *)
-     t.hle_disk <- false
-   | None ->
-     if interface_rom then load_cartridge ~mapper:Flat t (disk_rom_bytes ()))
+     {!boot_disk} mounts the ROM at replay time, when a 2nd-stage loader
+     that walks EXPTBL looking for a disk interface (Rune Master's kernel)
+     needs its "AB" header findable.
+
+     A real ROM's own code drives the WD2793 model and the traps stand
+     back: its MSX-DOS boot plants its own entry at 0xF37D, and a trap
+     serving that address answered the unmade function C=0x91 with 0xFF;
+     the kernel retried 101 times and stopped (observed 09-11).
+
+     A machine restored from format 12 or older keeps the wiring its
+     program saw (see [Cart_interface]): the stub goes in the cart buffer.
+     A real ROM replaced that buffer then, so it empties it now. *)
+  match t.disk_interface, disk_rom with
+  | Cart_interface, None ->
+    if interface_rom then load_cartridge ~mapper:Flat t (Bytes.to_string hle_interface_rom)
+  | Cart_interface, Some real ->
+    load_cartridge ~mapper:Flat t "";
+    t.disk_interface <- Real_interface (Bytes.copy real)
+  | (No_interface | Hle_interface | Real_interface _), Some real ->
+    t.disk_interface <- Real_interface (Bytes.copy real)
+  | (No_interface | Hle_interface | Real_interface _), None ->
+    t.disk_interface <- (if interface_rom then Hle_interface else No_interface)
 
 let disk_image t =
   if Bytes.length t.disk = 0 then None else Some (Bytes.to_string t.disk)
@@ -1362,40 +2000,96 @@ let change_disk t image =
    sector, but a game's first stage then calls back into C-BIOS BIOS entries
    that reboot the machine (observed: Sangokushi II restarts at f~330); this
    replay is the path that reaches the title screen. *)
+(* The interface's slot id (0x80 | sub << 2 | primary): 3-3, or slot 2 for a
+   machine restored from format 12 or older. *)
+let interface_slot_id = 0x8f
+let interface_slot2_id = 0x02
+
+(* The replay's slot selection: pages 0, 2 and 3 on slot 3-2 (the RAM
+   mapper), page 1 on the interface. *)
+let replay_ppi = 0xff
+let replay_slot3 = 0xae
+let replay_ppi_slot2 = 0xfb
+let replay_slot3_slot2 = 0xaa
+let slttbl_slot3 = 0xfcc8
+
 let boot_disk t =
   if Bytes.length t.disk = 0 then Error "no disk loaded"
   else if Bytes.length t.disk < 512 then Error "boot sector unreadable"
   else begin
     (* 워밍업 동안 슬롯 뷰에 없던 인터페이스 ROM 을 재생 시점에 장착한다.
-       3-2 뷰의 문턱(>= 0x4000)과 같은 조건으로, 이미 올라온 ROM(interface_rom
-       경로, 실ROM 하이브리드)은 그대로 둔다. *)
-    if Bytes.length t.cart < 0x4000 then begin
-      set_cart t (Bytes.of_string (disk_rom_bytes ()));
-      t.cart_mapper <- Flat;
-      t.cart_banks.(0) <- 0;
-      t.cart_banks.(1) <- 1;
-      t.cart_banks.(2) <- 2;
-      t.cart_banks.(3) <- 3
-    end;
+       이미 올라온 ROM(interface_rom 경로, 실ROM)은 그대로 둔다. *)
+    let cart_buffer =
+      match t.disk_interface with
+      | No_interface ->
+        t.disk_interface <- Hle_interface;
+        false
+      | Hle_interface | Real_interface _ -> false
+      | Cart_interface ->
+        (* format 12 and older: the stub rides in the cart buffer unless a
+           ROM cart holds it; a sound cart's buffer is RAM or empty, never
+           a ROM to keep *)
+        let holds_rom =
+          match t.cart_mapper with
+          | Scc_cart | Scc_plus _ -> false
+          | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Neo8 | Neo16 | Ram64 ->
+            Bytes.length t.cart >= disk_rom_size
+        in
+        if not holds_rom then begin
+          set_cart t (Bytes.copy hle_interface_rom);
+          t.cart_mapper <- Flat;
+          t.cart_banks.(0) <- 0;
+          t.cart_banks.(1) <- 1;
+          t.cart_banks.(2) <- 2;
+          t.cart_banks.(3) <- 3;
+          t.scc_plus_mode <- 0;
+          cart_changed t
+        end;
+        true
+    in
     (* 배선 시드를 부트섹터 심기보다 먼저: transfer 의 쓰기는 현재 ppi·서브
        슬롯 뷰를 따라가므로, 호출자가 남긴 배선(예: page3 가 sub ROM 을 보는
        조합)에서 심으면 부트섹터가 사라진다(fat12_write_test 실측 — 서브0 이
        RAM 이던 예전 배선에선 우연히 성공). page0·2·3 = 슬롯3-서브2(RAM 매퍼),
-       page1 = 슬롯2(인터페이스 ROM) 의 재생 배선을 먼저 둔다. *)
-    t.ppi_a <- 0xfb;
-    (* page0-3 전부 슬롯3 인 ppi 에서 서브2 = RAM 매퍼(정본 NMS8250 배치 —
-       슬롯3 은 3-0=sub ROM, 3-2=RAM, 3-3=FDC). 실기의 디스크 ROM 부트는
-       EXPTBL(슬롯 확장)과 RAMAD0-3(RAM 이 사는 슬롯)을 채워 두는데 C-BIOS
-       워밍업은 그 기록을 남기지 않는다 — EXPTBL 을 훑는 2nd stage 커널(룬
-       마스터 II)이 드라이브를 못 찾아 슬롯 순회가 끝나지 않았다(실측).
-       RAMAD0-3 = RAM 슬롯의 식별자 0x80|(2<<2)|3 = 0x8B. *)
-    t.slot3_sel <- 0xaa;
+       page1 = 인터페이스(3-3, format 12 이하에서 복원한 기계는 슬롯 2) 의 재생
+       배선을 먼저 둔다 — 실기의 디스크 ROM 이 부트 섹터를 부를 때 page 1 은
+       그 ROM 이다. *)
+    t.ppi_a <- (if cart_buffer then replay_ppi_slot2 else replay_ppi);
+    (* 정본 NMS8250 배치 — 슬롯3 은 3-0=sub ROM, 3-2=RAM, 3-3=FDC. 실기의
+       디스크 ROM 부트는 EXPTBL(슬롯 확장)과 RAMAD0-3(RAM 이 사는 슬롯)을
+       채워 두는데 C-BIOS 워밍업은 그 기록을 남기지 않는다 — EXPTBL 을 훑는
+       2nd stage 커널(룬마스터 II)이 드라이브를 못 찾아 슬롯 순회가 끝나지
+       않았다(실측). RAMAD0-3 = RAM 슬롯의 식별자 0x80|(2<<2)|3 = 0x8B. *)
+    t.slot3_sel <- (if cart_buffer then replay_slot3_slot2 else replay_slot3);
     disk_transfer t ~write:false ~sector:0 ~count:1 ~addr:0xc000;
     mem_write t 0xfcc4 0x80;
     for i = 0 to 3 do
       mem_write t (0xfcc5 + i) 0x00;
       mem_write t (0xf340 + i) 0x8b
     done;
+    (* SLTTBL holds each expanded slot's secondary slot register as the BIOS
+       last wrote it; slot 3's is the one set above, page 1 on the
+       interface. *)
+    mem_write t slttbl_slot3 t.slot3_sel;
+    (* What a real disk ROM's INIT leaves for the BIOS, which the warm-up
+       replay skips (#147). Europa Sensen's boot sector needs both:
+       - DRVTBL (0xFB21): drive count, then the interface's slot id. It halts
+         on "Reset and hold CTRL!" unless the count is 1. This machine has one
+         floppy drive, behind the interface in slot 3-3.
+       - H.PHYD (0xFFA7), the BIOS's physical-disk-I/O hook: RST 30h, the slot
+         byte, the address of DSKIO in the interface ROM, RET. The boot sector
+         loads its program with CALL 0xFFA7 and the standard DSKIO registers.
+       A real ROM writes both itself. *)
+    (match t.disk_interface with
+     | Real_interface _ -> ()
+     | No_interface | Hle_interface | Cart_interface ->
+       let slot_id = if cart_buffer then interface_slot2_id else interface_slot_id in
+       let drvtbl = 0xfb21 and h_phyd = 0xffa7 in
+       mem_write t drvtbl 1;
+       mem_write t (drvtbl + 1) slot_id;
+       List.iteri
+         (fun i b -> mem_write t (h_phyd + i) b)
+         [ 0xf7; slot_id; disk_dskio_entry land 0xff; disk_dskio_entry lsr 8; 0xc9 ]);
     t.rst30_pending <- [];
     (* KEYBUF 에 스페이스 하나를 미리 넣어둔다 — 룬마스터 1 의 커널은
        워밍업 재생 구간(720 프레임) 안에서 CONIN 을 부르고(실측 ≈409) 빈
@@ -1496,6 +2190,15 @@ let disk_entry_pc = function
   | 0x4013 | 0x4016 | 0x4019 | 0x401c | 0x401f -> true
   | _ -> false
 
+(* True while the byte the CPU would fetch at [addr] is still a power-on fill
+   (0x00 or 0xFF), i.e. nothing was ever planted there. A program that owns
+   page 0 and runs its own code across a BIOS vector address (Europa Sensen's
+   bootstrap executes LD BC,0080 at 0x0156) is not calling the BIOS; its
+   bytes there are not a fill. *)
+let page0_byte_untouched t addr =
+  let b = mem_read t addr in
+  b = 0x00 || b = 0xff
+
 (* RST 30h 트램펄린 — 실기의 디스크 ROM 이 0x0030 에 깔아 두던 인터슬롯
    핸들러 대역. RST 30h 가 push 한 반환주소는 서술자(slot 1 + 주소 2)를
    가리킨다: 서술자를 읽고, 그 자리에 서술자 건너뛴 복귀 주소를 심은 뒤
@@ -1503,6 +2206,22 @@ let disk_entry_pc = function
    돌아오면 disk_trap 이 배선을 되돌린다. page0 이 RAM(워밍업 재생 경로)
    일 때만 건다 — C-BIOS 부팅 중(page0 = main ROM)의 자기 RST 30h 사용은
    ROM 코드가 직접 처리한다 (실측: 카트 INIT 호출). *)
+(* Puts [page] on the slot [slot] names for an inter-slot call returning to
+   [return_pc], and says what to put back there: the primary slot register,
+   and for an expanded slot 3 target also the secondary one, which the
+   call changes for that page (not for page 3, whose secondary register
+   sits in the page itself). *)
+let switch_page_slot t ~slot ~page ~return_pc =
+  let shift = page * 2 in
+  let pending = { return_pc; saved_ppi_a = t.ppi_a; saved_slot3 = None } in
+  t.ppi_a <- (t.ppi_a land (lnot (3 lsl shift) land 0xff)) lor ((slot land 3) lsl shift);
+  if slot land 0x80 <> 0 && slot land 3 = 3 && page <> 3 then begin
+    let saved = t.slot3_sel in
+    t.slot3_sel <- (t.slot3_sel land lnot (3 lsl shift)) lor (((slot lsr 2) land 3) lsl shift);
+    { pending with saved_slot3 = Some saved }
+  end
+  else pending
+
 let serve_rst30 t =
   let cpu = t.cpu in
   let sp = Z80.dump_sp cpu in
@@ -1515,12 +2234,35 @@ let serve_rst30 t =
   let slot = mem_read t desc in
   let addr = rd16 ((desc + 1) land 0xffff) in
   wr16 sp ((desc + 3) land 0xffff);
-  let page = addr lsr 14 in
-  let shift = page * 2 in
-  t.rst30_pending <- ((desc + 3) land 0xffff, t.ppi_a) :: t.rst30_pending;
-  t.ppi_a <-
-    (t.ppi_a land (lnot (3 lsl shift) land 0xff)) lor ((slot land 3) lsl shift);
+  t.rst30_pending <- switch_page_slot t ~slot ~page:(addr lsr 14) ~return_pc:((desc + 3) land 0xffff)
+                     :: t.rst30_pending;
   addr
+
+(* A slot id as RDSLT, WRSLT, CALSLT and ENASLT take it: bits 1..0 the primary
+   slot, and for an expanded slot 3 bit 7 set with bits 3..2 the sub-slot.
+   Slot 0 is not recognised: 0x00 is also what a stream read passes in A. *)
+let is_slot_id a = a >= 1 && (a land 0x80 <> 0 || a land 3 <> 0)
+
+(* Runs [f] with the page holding [addr] showing the slot [slot] names, then
+   puts the slot registers back. *)
+let with_slot_view t ~slot ~addr f =
+  let shift = ((addr lsr 14) land 3) * 2 in
+  let primary = slot land 3 and sub = (slot lsr 2) land 3 in
+  let saved_ppi = t.ppi_a and saved_sl3 = t.slot3_sel in
+  t.ppi_a <- (t.ppi_a land (lnot (3 lsl shift) land 0xff)) lor (primary lsl shift);
+  if primary = 3 then
+    t.slot3_sel <- (t.slot3_sel land lnot (3 lsl shift)) lor (sub lsl shift);
+  let r = f () in
+  t.ppi_a <- saved_ppi;
+  t.slot3_sel <- saved_sl3;
+  r
+
+(* Returns from a vector served in OCaml: pops the return address. *)
+let return_from_vector t =
+  let sp = Z80.dump_sp t.cpu in
+  let ret = mem_read t sp lor (mem_read t ((sp + 1) land 0xffff) lsl 8) in
+  Z80.set_sp t.cpu ((sp + 2) land 0xffff);
+  Z80.set_pc t.cpu ret
 
 (* CALSLT (BIOS 0x001C) served in OCaml for the warm-up replay, where page 0
    is RAM and the real BIOS entry is not visible. Contract per the C-BIOS
@@ -1531,43 +2273,97 @@ let serve_calslt t =
   let cpu = t.cpu in
   let slot = (Z80.dump_iy cpu lsr 8) land 0xff in
   let target = Z80.dump_ix cpu in
-  let page = target lsr 14 in
+  let sp = Z80.dump_sp cpu in
+  let ret = mem_read t sp lor (mem_read t ((sp + 1) land 0xffff) lsl 8) in
+  Z80.set_sp cpu ((sp + 2) land 0xffff);
+  (* An expanded slot 3 target also selects its sub-slot for the target's
+     page, the page's own 2-bit field of the 0xFFFF register (see
+     {!slot3_sub}), and the return puts it back. *)
+  t.rst30_pending <- switch_page_slot t ~slot ~page:(target lsr 14) ~return_pc:ret :: t.rst30_pending;
+  target
+
+(* ENASLT (BIOS 0x0024) served in OCaml for a caller of the warm-up replay
+   that expects the BIOS in page 0 (#147). A = slot id (0x80 | sub << 2 |
+   primary), H = an address in the page to switch. The primary slot is
+   written to that page's field of 0xA8 and, for an expanded slot 3, the
+   sub-slot to the page's field of 0xFFFF. Unlike an RST 30h call nothing is
+   restored on return: the slot change is ENASLT's whole effect. *)
+let serve_enaslt t =
+  let cpu = t.cpu in
+  let slot = Z80.dump_a cpu in
+  let page = (Z80.dump_hl cpu lsr 14) land 3 in
   let shift = page * 2 in
   let sp = Z80.dump_sp cpu in
   let ret = mem_read t sp lor (mem_read t ((sp + 1) land 0xffff) lsl 8) in
   Z80.set_sp cpu ((sp + 2) land 0xffff);
-  t.rst30_pending <- (ret, t.ppi_a) :: t.rst30_pending;
   t.ppi_a <-
     (t.ppi_a land (lnot (3 lsl shift) land 0xff)) lor ((slot land 3) lsl shift);
-  (* An expanded slot 3 target also selects its sub-slot for the target's
-     page — the page's own 2-bit field of the 0xFFFF register (see
-     {!slot3_sub}). The replay's CALSLT callers so far only target slot 0
-     (RSLREG), which leaves [slot3_sel] alone. *)
-  if slot land 0x80 <> 0 && (slot land 3) = 3 && page <> 3 then begin
-    let shift = page * 2 in
+  if slot land 0x80 <> 0 && slot land 3 = 3 && page <> 3 then
     t.slot3_sel <-
-      (t.slot3_sel land lnot (3 lsl shift)) lor (((slot lsr 2) land 3) lsl shift)
-  end;
-  target
+      (t.slot3_sel land lnot (3 lsl shift)) lor (((slot lsr 2) land 3) lsl shift);
+  ret
+
+(* The traps serve the disk BIOS unless a real interface ROM's own code
+   does. *)
+let traps_serve t =
+  match t.disk_interface with
+  | Real_interface _ -> false
+  | No_interface | Hle_interface | Cart_interface -> true
+
+(* Whether page 1 shows the stub, whose entries the page 1 traps serve: slot
+   3-3, or for a format 12 or older machine slots 1 and 2 as then. *)
+let stub_in_page1 t =
+  let slot = (t.ppi_a lsr 2) land 3 in
+  match t.disk_interface with
+  | Hle_interface -> slot = 3 && slot3_sub t 1 = 3
+  | Cart_interface -> slot = 1 || slot = 2
+  | No_interface | Real_interface _ -> false
 
 (* Serviced in the step loop before the opcode at [pc] runs. Returns true when
    [pc] is a disk BIOS entry the trap handled (moving the CPU state on). *)
 let disk_trap t pc =
   (match t.rst30_pending with
-   | (cont, saved) :: rest when pc = cont ->
+   | { return_pc; saved_ppi_a; saved_slot3 } :: rest when pc = return_pc ->
      (* 인터슬롯 대상이 복귀했다 — 슬롯 배선을 되돌리고 실행 계속. *)
      t.rst30_pending <- rest;
-     t.ppi_a <- saved
+     t.ppi_a <- saved_ppi_a;
+     Option.iter (fun s -> t.slot3_sel <- s) saved_slot3
    | _ -> ());
-  if Bytes.length t.disk = 0 || not t.hle_disk then false
+  if Bytes.length t.disk = 0 || not (traps_serve t) then false
   else if pc = disk_rst30_entry && t.ppi_a land 3 = 3 then begin
     Z80.set_pc t.cpu (serve_rst30 t);
+    true
+  end
+  else if pc = 0x0024 && t.ppi_a land 3 = 3 && mem_read t 0x0024 = 0xff then begin
+    (* ENASLT, only while nothing was ever planted at the vector. A kernel that
+       owns page 0 (Sangokushi II) writes its own routine there and runs it
+       (enaslt_ram_call_test); an untouched vector still holds the power-on
+       fill, a RST 38h that would recurse forever. Europa Sensen's loader
+       calls ENASLT(0, page 0) expecting the BIOS back in page 0. *)
+    Z80.set_pc t.cpu (serve_enaslt t);
     true
   end
   else if pc = 0x001c && t.ppi_a land 3 = 3 then begin
     (* CALSLT: only reachable through empty page-0 RAM (the warm-up replay),
        never from real BIOS -- there page 0 is ROM and 0x001C runs natively. *)
     Z80.set_pc t.cpu (serve_calslt t);
+    true
+  end
+  else if pc = 0x0014 && t.ppi_a land 3 = 3 && is_slot_id (Z80.dump_a t.cpu) then begin
+    (* WRSLT: A = slot id, HL = address, E = byte. Rune Master 1's slot scan
+       (c5ab, run before it loads its own kernel) tests every slot for RAM
+       by writing the complement of what it read and reading it back, through
+       CALL 0x000C / 0x0014. On the real machine page 0 is RAM then, and
+       those two vectors are RDSLT and WRSLT copies the disk ROM's DOS
+       kernel put there (openMSX: the writes at 0x0C and 0x14 come from
+       pc 0x5A91 in the disk ROM). Slot 3-2 passes the test at 0x0000,
+       0x1000, 0x2000 and 0x3000; the scan records it in c702..c705. A scan
+       that finds no RAM leaves the page-1 slot at 0 and the kernel leaves
+       for BASIC, which C-BIOS does not have: the boot restarts in a loop. *)
+    let slot = Z80.dump_a t.cpu and hl = Z80.dump_hl t.cpu in
+    let e = Z80.dump_de t.cpu land 0xff in
+    with_slot_view t ~slot ~addr:hl (fun () -> mem_write t hl e);
+    return_from_vector t;
     true
   end
   else if pc = 0x000c && t.ppi_a land 3 = 3 then begin
@@ -1590,67 +2386,16 @@ let disk_trap t pc =
        HL,BC / LD (0xC70A),HL -- and C709 is (re)computed per call from
        the caller's C (LD A,1 / CP C / JR C,+1 / LD A,C / LD (0xC709),A):
        1 when C>1, else C). Without the advance every call returns the
-       same byte, and the loader's slot probe -- a scan for four
-       consecutive complement pairs (byte2 = ~byte1, at c611) read through
-       raw CALL 0x000C -- can never match, so all 16 probes fail and the
-       kernel reboots in a ~270-frame loop (Rune Master 1 observed). *)
+       same byte. *)
     let off = mem_read t 0xc70a lor (mem_read t 0xc70b lsl 8) in
     let slot_probe = Z80.dump_a t.cpu in
-    if slot_probe >= 1 && (slot_probe land 0x80 <> 0 || slot_probe land 3 <> 0) then begin
-      (* The slot-probe face of the vector: the scanner (c611) calls with
-         A = the candidate slot id (c5f1's 0x80|sub<<2|primary) and HL = the
-         page base, and reads (base + offset) through THAT slot's view --
-         the real c1f5 saves A to C714 (c1bc) and its deep path reads the
-         probed slot, not the DTA. The pairs must be consecutive (the c70A
-         advance) so the complement scan can see fresh RAM's 00 FF
-         pattern. Reading a foreign view: point the page's PPI bits at the
-         primary slot (and slot3's sub-selector) for one read, then
-         restore. *)
+    if is_slot_id slot_probe then begin
+      (* RDSLT: A = slot id, HL = address; the byte comes back in A. The
+         other half of the slot scan WRSLT (0x0014) describes. *)
       let hl = Z80.dump_hl t.cpu in
-      let page = (hl lsr 14) land 3 in
-      let shift = page * 2 in
-      let primary = slot_probe land 3 in
-      let sub = (slot_probe lsr 2) land 3 in
-      let saved_ppi = t.ppi_a and saved_sl3 = t.slot3_sel in
-      let v =
-        if primary = 3 && sub = 2 && Bytes.length t.disk > 0 then
-          (* Reading through the disk interface's own slot: the real
-             vector's deep path (c38f/c3e5/c535 after the c1bc context
-             save) reaches the FDC's data path, not this slot's ROM bytes.
-             The loader's stream position -- the DTA buffer at the c70A
-             offset -- is the closest observable equivalent. The remaining
-             divergence (the c611 complement-pair scan reads kernel
-             scratch here, so all 16 probes fail and the kernel reboots
-             in a ~270-frame loop) is the FDC byte-pump protocol of the
-             real NMS8250 disk ROM: unobservable without that ROM, and
-             C-BIOS's own disk ROM cannot boot this game at all (openMSX
-             21 + cbios_disk.rom falls back to the BASIC screen -- no
-             reference run exists). Diagnostic note: forcing a complement
-             pair here (00/ff by offset parity) unlocks the game past the
-             probe -- it then runs its bytecode VM at 0x74xx with a blank
-             screen, waiting on data conditions -- so this serving is the
-             only blocker, not a structural one. *)
-          mem_read t ((t.disk_dma + off) land 0xffff)
-        else begin
-          t.ppi_a <-
-            (t.ppi_a land (lnot (3 lsl shift) land 0xff)) lor (primary lsl shift);
-          if primary = 3 then
-            t.slot3_sel <-
-              (t.slot3_sel land lnot (3 lsl shift))
-              lor (sub lsl shift);
-          let b = mem_read t ((hl + off) land 0xffff) in
-          t.ppi_a <- saved_ppi;
-          t.slot3_sel <- saved_sl3;
-          b
-        end
-      in
-      mem_write t 0xc70a ((off + 1) land 0xff);
-      mem_write t 0xc70b (((off + 1) lsr 8) land 0xff);
+      let v = with_slot_view t ~slot:slot_probe ~addr:hl (fun () -> mem_read t hl) in
       Z80.set_af t.cpu ((v lsl 8) lor Z80.dump_f t.cpu);
-      let sp = Z80.dump_sp t.cpu in
-      let ret = mem_read t sp lor (mem_read t ((sp + 1) land 0xffff) lsl 8) in
-      Z80.set_sp t.cpu ((sp + 2) land 0xffff);
-      Z80.set_pc t.cpu ret;
+      return_from_vector t;
       true
     end
     else begin
@@ -1682,7 +2427,8 @@ let disk_trap t pc =
   else if t.ppi_a land 3 = 3
           && (match pc with
               | 0x009c | 0x009f | 0x00a2 | 0x0156 | 0x00d5 | 0x00d8 | 0x0141 -> true
-              | _ -> false) then begin
+              | _ -> false)
+          && page0_byte_untouched t pc then begin
     (* BIOS fixed-page-0 vectors -- CHSNS 0x009C, CHGET 0x009F, CHPUT 0x00A2,
        and 0x0156 (task-1564): some disk kernels call them with a plain CALL
        instead of CALSLT/RST 30h, assuming page 0 still shows BIOS.
@@ -1700,10 +2446,13 @@ let disk_trap t pc =
        30h's inline descriptor, a plain CALL needs no target/slot to parse,
        so this just flips ppi_a and lets the step loop fetch the real BIOS
        opcode that is now at [pc] in the same cycle (no set_pc, no synthetic
-       18 T-states). No byte-guard on the RAM content: a power-on pattern
-       byte at the vector is not an installed vector -- it is exactly the
-       broken shape this trap exists for, and with page 0 deliberately
-       mapped to RAM, a plain CALL to a fixed BIOS vector has one meaning.
+       18 T-states). The one guard on the RAM content is that the byte at the
+       vector is still a power-on fill ([page0_byte_untouched]): a fill byte
+       is not an installed vector -- it is exactly the broken shape this trap
+       exists for, and with page 0 deliberately mapped to RAM, a plain CALL to
+       a fixed BIOS vector then has one meaning. Any other byte is the
+       program's own code (Europa Sensen's bootstrap runs through 0x0156 as
+       straight-line code), and it keeps running.
 
        SNSMAT 0x0141, GTSTCK 0x00D5 and GTTRIG 0x00D8 (ocaml-msx#51) join the
        same list: all three are fixed page-0 entries, and together they are the
@@ -1724,12 +2473,11 @@ let disk_trap t pc =
     let ret = mem_read t sp lor (mem_read t ((sp + 1) land 0xffff) lsl 8) in
     if !bios_vector_log then
       bios_vector_calls := (pc, ret, bios_vector_origin t ret) :: !bios_vector_calls;
-    t.rst30_pending <- (ret, t.ppi_a) :: t.rst30_pending;
+    t.rst30_pending <- { return_pc = ret; saved_ppi_a = t.ppi_a; saved_slot3 = None } :: t.rst30_pending;
     t.ppi_a <- t.ppi_a land 0xfc;
     false
   end
-  else if pc >= 0x4000 && pc < 0x8000
-          && (let slot = (t.ppi_a lsr 2) land 3 in slot = 0 || slot = 3) then false
+  else if pc >= 0x4000 && pc < 0x8000 && not (stub_in_page1 t) then false
   else if pc = disk_init_entry then begin
     if !disk_call_log then
       disk_calls := (pc, Z80.dump_a t.cpu, Z80.dump_bc t.cpu, Z80.dump_de t.cpu,
@@ -2026,20 +2774,6 @@ let disk_trap t pc =
           for i = 0 to n - 1 do
             mem_write t i (mem_read t ((t.disk_dma + i) land 0xffff))
           done;
-          (* This kernel hardcodes CALL 0x0014 (Rune Master's load loop at
-             c641 reads sectors through the 0x000C/0x0014 primitive pair),
-             but the 3-byte table's entries land on 0x0015 boundaries, so at
-             0x0014 the copied bytes read c3 c3 8c = JP 0x8CC3 -- empty RAM.
-             A real boot's page 0 also carries the 8-byte-spaced vector set
-             (0x000C/0x0014/0x001C/0x0024, the MSX-DOS layout) alongside
-             this table, and the entry 0x0014 must reach is the table's
-             0x0015 one (Rune Master: JP 0xC38C, its DSKRST + SETDTA(0xC728)
-             wrapper -- itself real code already loaded at 0xC38C). Plant it
-             one byte early. Rune Master II's boot never calls 0x0014, so
-             this is inert there. *)
-          mem_write t 0x0014 (mem_read t ((t.disk_dma + 0x15) land 0xffff));
-          mem_write t 0x0015 (mem_read t ((t.disk_dma + 0x16) land 0xffff));
-          mem_write t 0x0016 (mem_read t ((t.disk_dma + 0x17) land 0xffff))
         end;
         0x00
       | 0x27 -> (
@@ -2101,8 +2835,8 @@ let set_key t k ~pressed =
     true
   | Unmapped -> false
 
-let port_in t port = port_read t port
-let port_out t port v = port_write t port v
+let port_in t port = port_read t ~at:0 port
+let port_out t port v = port_write t ~at:0 port v
 
 let ldirvm_log = ref false
 let ldirvm_calls = ref []
@@ -2118,11 +2852,12 @@ let trap_cycles = 18
 
 let step t ~frames =
   for _ = 1 to frames do
-    (* Frame N ends at CPU T-state N * cycles_per_frame: the cycles the last
+    (* A frame ends where the VDP's frame does: the cycles the last
        instruction ran past the boundary come off the next frame, so N
-       frames are N * 59736 cycles and not N * (59736 + overshoot). Both
-       counts are in the save state. *)
-    let frame_end = (t.frames + 1) * cycles_per_frame in
+       frames are N * 59736 cycles (71364 each while R#9 bit 1 is set, PAL)
+       and not N * (59736 + overshoot). The CPU T-state count and the VDP
+       position are both in the save state. *)
+    let frame_end = Z80.t_states t.cpu + Vdp.cycles_to_frame_end t.vdp in
     while Z80.t_states t.cpu < frame_end do
       (* 인터럽트 선은 VDP 만: NMS8250(PhilipsFDC) 의 WD2793 INTRQ/DRQ 는
          Z80 인터럽트 선에 연결되지 않는다(openMSX PhilipsFDC 정본 주석:
@@ -2133,10 +2868,28 @@ let step t ~frames =
          를 올리고 그 intr 가 재진입을 부르는 자기유지 폭풍의 연료가 됐다
          (실측 09-11: 64명령 안에 KEYINT 2.5바퀴, PUSH12/POP12 가 FDC 창을
          유린). fdc.intr 는 0x7FFF 폴링 비트용 상태로만 남는다. *)
-      let irq_used = if Vdp.int_active t.vdp then Z80.interrupt t.cpu else 0 in
+      (* An MSX-AUDIO's Y8950 drives the same line (the cartridge's /INT
+         pin): low from the T-state a timer or ADPCM flag it does not mask
+         is set. *)
+      let vdp_irq = Vdp.int_active t.vdp in
+      let y8950_irq =
+        match t.y8950 with
+        | Some y -> Z80.t_states t.cpu >= Y8950.irq_from y
+        | None -> false
+      in
+      (* So does a Moonsound's YMF278B, from its FM part's timers. *)
+      let moonsound_irq =
+        match t.moonsound with
+        | Some s -> Z80.t_states t.cpu >= Moonsound.irq_from s
+        | None -> false
+      in
+      let irq_used = if vdp_irq || y8950_irq || moonsound_irq then Z80.interrupt t.cpu else 0 in
       (* The acknowledge comes before the instruction: port cycles count
          from the instruction start. *)
-      if irq_used > 0 then ignore (Vdp.advance t.vdp ~cycles:irq_used);
+      if irq_used > 0 then begin
+        if vdp_irq then Vdp.interrupt_accepted t.vdp;
+        ignore (Vdp.advance t.vdp ~cycles:irq_used)
+      end;
       let pc0 = Z80.dump_pc t.cpu in
       (match !trace_from with
        | Some (target, n) when pc0 = target && !trace_remaining = 0 ->
@@ -2187,6 +2940,28 @@ let step t ~frames =
   done
 
 let frame_number t = t.frames
+
+let start_audio t ~rate =
+  let music = if t.msx_music then Some t.opll else None in
+  let scc = Option.map (fun w -> (t.scc, w)) (scc_weight t.cart_mapper) in
+  let fmpac = fmpac_for_audio t in
+  let now = Z80.t_states t.cpu in
+  let y8950 = y8950_for_audio t ~at:now in
+  let moonsound = Option.map moonsound_for_audio t.moonsound in
+  t.audio <-
+    Some
+      (Msx_audio.create ?music ?fmpac ?y8950 ?scc ?moonsound ~rate ~now ~psg:t.psg
+         ~click:(key_click t) ())
+
+let take_audio t =
+  match t.audio with
+  | None -> None
+  | Some a ->
+    Msx_audio.render a ~until:(Z80.t_states t.cpu);
+    Some (Msx_audio.take a)
+
+let audio_clipped t = Option.map Msx_audio.clipped t.audio
+let wav_header = Msx_audio.wav_header
 let set_rtc_time t time = Rtc.set_time t.rtc ~cycle:(Z80.t_states t.cpu) time
 let dump_pc t = Z80.dump_pc t.cpu
 
@@ -2293,47 +3068,143 @@ let frame_rgb t = Vdp.frame_rgb t.vdp
 
 let mapper_code = function
   | Flat -> 0 | Konami -> 1 | Konami_scc -> 2 | Ascii8 -> 3 | Ascii16 -> 4 | Ascii8_sram -> 5
-  | Ram64 -> 6
+  | Ram64 -> 6 | Neo8 -> 7 | Neo16 -> 8 | Scc_cart -> 9
+  | Scc_plus Snatcher -> 10 | Scc_plus Sd_snatcher -> 11 | Scc_plus Expanded -> 12
 let mapper_of_code = function
   | 0 -> Flat | 1 -> Konami | 2 -> Konami_scc | 3 -> Ascii8 | 4 -> Ascii16 | 5 -> Ascii8_sram
-  | 6 -> Ram64
+  | 6 -> Ram64 | 7 -> Neo8 | 8 -> Neo16 | 9 -> Scc_cart
+  | 10 -> Scc_plus Snatcher | 11 -> Scc_plus Sd_snatcher | 12 -> Scc_plus Expanded
   | _ -> State_codec.fail "invalid cartridge mapper"
 
-let serialize t =
-  let w = State_codec.writer () in
-  (* RAM/media first so restore can create correctly bound CPU callbacks. *)
-  List.iter (State_codec.put_bytes w)
-    [t.ram; t.main_rom; t.logo_rom; t.sub_rom; t.cart; t.cart_sram; t.disk];
+(* The sound cartridges' codes 9-12 came with format 11. *)
+let max_mapper_code r = if State_codec.version r >= 11 then 12 else 8
+
+(* The slot 1 cartridge's tag in a v12 state. *)
+let slot1_empty = 0
+let slot1_pac = 1
+let slot1_fmpac = 2
+let slot1_msx_audio = 3  (* format 16 *)
+
+(* Format 13's disk interface tags. *)
+let interface_none = 0
+let interface_hle = 1
+let interface_real = 2
+let interface_cart = 3
+
+(* --- Saved state --------------------------------------------------------
+
+   A state is named sections (State_section). [write_section] and
+   [read_section] name every section, so one that is added is written and
+   read or the build stops. The readers named after what they read are
+   shared with [restore_positional], whose formats 1-18 are frozen: a
+   layout that changes takes a new section and a new reader. *)
+
+let write_memory t w =
+  List.iter (State_codec.put_bytes w) [ t.ram; t.main_rom; t.logo_rom; t.sub_rom ];
+  State_codec.put_int_array w t.mapper;
+  State_codec.put_int w t.slot3_sel
+
+(* A machine with the saved RAM and built-in ROMs, all else as at power-on *)
+let read_machine r =
+  let ram = State_codec.get_bytes r in
+  (* Current mapper exposes 6 bank bits, 16K each. *)
+  let ram_size = Bytes.length ram in
+  if ram_size < 65536 || ram_size > 64 * 16384 || ram_size mod 16384 <> 0 then
+    State_codec.fail "invalid RAM size";
+  let main = State_codec.get_bytes r in
+  let logo = State_codec.get_bytes r in
+  let sub = State_codec.get_bytes r in
+  let t = create ~machine:{ram_kb = ram_size / 1024; vram_kb = 128;
+      roms = List.map Bytes.to_string [main; logo; sub]} in
+  Bytes.blit ram 0 t.ram 0 ram_size;
+  t
+
+let read_mapper t r = State_codec.fill_int_array r ~min:0 ~max:63 t.mapper
+let read_slot3_sel t r = t.slot3_sel <- State_codec.get_int r ~min:0 ~max:255
+
+let read_memory r =
+  let t = read_machine r in
+  read_mapper t r;
+  read_slot3_sel t r;
+  t
+
+let write_cartridge t w =
+  State_codec.put_bytes w t.cart;
+  State_codec.put_bytes w t.cart_sram;
   State_codec.put_int w (mapper_code t.cart_mapper);
   State_codec.put_int_array w t.cart_banks;
-  State_codec.put_int_array w t.mapper;
-  State_codec.put_int_array w t.psg;
-  Array.iter (State_codec.put_bool w) t.keys;
-  State_codec.put_int w t.frames;
-  State_codec.put_int w t.cart_sram_bit;
-  State_codec.put_int w t.disk_dma;
-  State_codec.put_int w t.rtc_reg;
-  Rtc.write_registers w t.rtc;
-  State_codec.put_int w t.con_esc;
-  State_codec.put_int w t.ppi_a;
-  State_codec.put_int w t.ppi_c;
-  State_codec.put_int w t.slot3_sel;
-  State_codec.put_int w (if t.cart_is_disk_rom then 1 else 0);
-  State_codec.put_int w (if t.fdc.disk_changed then 1 else 0);
-  State_codec.put_int w t.psg_latch;
-  State_codec.put_int w t.joy1;
-  State_codec.put_int w (List.length t.rst30_pending);
-  List.iter (fun (pc, slots) -> State_codec.put_int w pc; State_codec.put_int w slots) t.rst30_pending;
-  let files = Hashtbl.to_seq t.bdos_files |> List.of_seq |> List.sort (fun (a,_) (b,_) -> compare a b) in
-  State_codec.put_int w (List.length files);
-  List.iter (fun (fcb, (data, pos)) ->
-    State_codec.put_int w fcb; State_codec.put_bytes w data; State_codec.put_int w pos) files;
-  (* v3: the WD2793-visible drive state (ocaml-msx #46). Without it a restored
-     machine redrives cold — motor off, track register 0, and any in-flight
-     READ SECTOR (busy/drq/intr, the sector buffer and its pump position)
-     lost — so two machines differing only in drive state serialize to
-     identical bytes. *)
+  State_codec.put_int w t.cart_sram_bit
+
+let read_cart_bytes t r =
+  set_cart t (State_codec.get_bytes r);
+  t.cart_sram <- State_codec.get_bytes r;
+  let sram_size = Bytes.length t.cart_sram in
+  if sram_size <> 0 && (sram_size mod 8192 <> 0 || sram_size land (sram_size - 1) <> 0) then
+    State_codec.fail "invalid cartridge SRAM size"
+
+let read_cart_mapper t r =
+  let code = State_codec.get_int r ~min:0 ~max:12 in
+  if code > max_mapper_code r then
+    State_codec.fail
+      (Printf.sprintf "cartridge mapper %d is not in format %d" code (State_codec.version r));
+  t.cart_mapper <- mapper_of_code code;
+  (match t.cart_mapper with
+   | Scc_plus kind ->
+     if Bytes.length t.cart <> Scc_plus.ram_size kind then
+       State_codec.fail "invalid SCC+ cartridge RAM size"
+   | Scc_cart -> if Bytes.length t.cart <> 0 then State_codec.fail "the SCC cartridge has no ROM"
+   | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Neo8 | Neo16 | Ram64 -> ());
+  if t.cart_mapper = Ram64 && Bytes.length t.cart <> ram_cart_bytes then
+    State_codec.fail "invalid RAM cartridge size"
+
+let read_cart_banks t r ~first ~last =
+  for i = first to last do t.cart_banks.(i) <- State_codec.get_int r ~min:0 ~max:neo_bank_max done
+
+let read_cart_sram_bit t r = t.cart_sram_bit <- State_codec.get_int r ~min:0 ~max:max_int
+
+let read_cartridge t r =
+  read_cart_bytes t r;
+  read_cart_mapper t r;
+  read_cart_banks t r ~first:0 ~last:(Array.length t.cart_banks - 1);
+  read_cart_sram_bit t r
+
+let write_disk t w =
+  State_codec.put_bytes w t.disk;
+  match t.disk_interface with
+  | No_interface -> State_codec.put_int w interface_none
+  | Hle_interface -> State_codec.put_int w interface_hle
+  | Real_interface rom ->
+    State_codec.put_int w interface_real;
+    State_codec.put_bytes w rom
+  | Cart_interface -> State_codec.put_int w interface_cart
+
+let read_disk_image t r = t.disk <- State_codec.get_bytes r
+
+let read_disk_interface t r =
+  t.disk_interface <-
+    (let tag = State_codec.get_int r ~min:0 ~max:max_int in
+     if tag = interface_none then No_interface
+     else if tag = interface_hle then Hle_interface
+     else if tag = interface_real then begin
+       let rom = State_codec.get_bytes r in
+       if Bytes.length rom <> disk_rom_size then State_codec.fail "invalid disk interface ROM size";
+       Real_interface rom
+     end
+     else if tag = interface_cart then Cart_interface
+     else State_codec.fail "invalid disk interface")
+
+let read_disk t r =
+  read_disk_image t r;
+  read_disk_interface t r
+
+(* The WD2793-visible drive state (ocaml-msx #46). Without it a restored
+   machine redrives cold — motor off, track register 0, and any in-flight
+   READ SECTOR (busy/drq/intr, the sector buffer and its pump position)
+   lost — so two machines differing only in drive state serialize to
+   identical bytes. *)
+let write_fdc t w =
   let f = t.fdc in
+  State_codec.put_bool w f.disk_changed;
   State_codec.put_int w f.cmd;
   State_codec.put_int w f.track;
   State_codec.put_int w f.sector;
@@ -2348,141 +3219,436 @@ let serialize t =
   State_codec.put_int w f.pos;
   State_codec.put_int w f.side_reg;
   State_codec.put_int w f.drive_reg;
-  State_codec.put_bool w f.intr_fired;
-  (* v4: the i8255 control word and the latches it can expose. *)
-  State_codec.put_int w t.ppi_ctrl;
-  State_codec.put_int w t.ppi_latch_a;
-  State_codec.put_int w t.ppi_b;
-  State_codec.put_int w t.ppi_row;
-  Z80.write_state w t.cpu;
-  Vdp.write_state w t.vdp;
-  (* v5: the port C high pins, the cassette image and how far its tape has
-     moved. It follows the CPU state because the deck counts CPU cycles
-     from the restored time. *)
-  State_codec.put_int w t.ppi_c_high;
-  (match t.cassette with
-   | None -> State_codec.put_bool w false
-   | Some d ->
-     State_codec.put_bool w true;
-     State_codec.put_bytes w (Bytes.of_string (Cassette.cas (Cassette.tape d)));
-     State_codec.put_int w
-       (Cassette.position d ~cycle:(Z80.t_states t.cpu) ~motor:(cassette_motor t)));
-  (* v6: the RTC's test register, fraction of a second and last counted
-     tick. It follows the CPU state because the tick is a point on the CPU
-     clock and is checked against it on restore. *)
-  Rtc.write_clock w t.rtc;
-  State_codec.finish w
+  State_codec.put_bool w f.intr_fired
 
-let restore_with_reader reader state =
+let read_drive t r =
+  let f = t.fdc in
+  f.cmd <- State_codec.get_int r ~min:0 ~max:255;
+  f.track <- State_codec.get_int r ~min:0 ~max:255;
+  f.sector <- State_codec.get_int r ~min:0 ~max:255;
+  f.data <- State_codec.get_int r ~min:0 ~max:255;
+  f.side <- State_codec.get_int r ~min:0 ~max:1;
+  f.motor <- State_codec.get_bool r;
+  f.step_out <- State_codec.get_bool r;
+  f.busy <- State_codec.get_bool r;
+  f.drq <- State_codec.get_bool r;
+  f.intr <- State_codec.get_bool r;
+  let buf = State_codec.get_bytes r in
+  if Bytes.length buf <> Bytes.length f.buf then
+    State_codec.fail "invalid FDC sector buffer size";
+  Bytes.blit buf 0 f.buf 0 (Bytes.length f.buf);
+  f.pos <- State_codec.get_int r ~min:0 ~max:(Bytes.length f.buf);
+  f.side_reg <- State_codec.get_int r ~min:0 ~max:255;
+  f.drive_reg <- State_codec.get_int r ~min:0 ~max:255;
+  f.intr_fired <- State_codec.get_bool r
+
+let read_fdc t r =
+  t.fdc.disk_changed <- State_codec.get_bool r;
+  read_drive t r
+
+let write_ppi t w =
+  Array.iter (State_codec.put_bool w) t.keys;
+  List.iter (State_codec.put_int w)
+    [ t.ppi_a; t.ppi_c; t.ppi_ctrl; t.ppi_latch_a; t.ppi_b; t.ppi_row; t.ppi_c_high ]
+
+let read_keys t r = Array.iteri (fun i _ -> t.keys.(i) <- State_codec.get_bool r) t.keys
+
+let read_ppi_ports t r =
+  t.ppi_a <- State_codec.get_int r ~min:0 ~max:255;
+  t.ppi_c <- State_codec.get_int r ~min:0 ~max:255
+
+(* The i8255 control word and the latches it can expose *)
+let read_ppi_control t r =
+  t.ppi_ctrl <- State_codec.get_int r ~min:ppi_set_mode ~max:255;
+  t.ppi_latch_a <- State_codec.get_int r ~min:0 ~max:255;
+  t.ppi_b <- State_codec.get_int r ~min:0 ~max:255;
+  t.ppi_row <- State_codec.get_int r ~min:0 ~max:15
+
+let read_ppi_c_high t r = t.ppi_c_high <- State_codec.get_int r ~min:0 ~max:15
+
+let read_ppi t r =
+  read_keys t r;
+  read_ppi_ports t r;
+  read_ppi_control t r;
+  read_ppi_c_high t r
+
+let write_psg t w =
+  State_codec.put_int_array w t.psg;
+  State_codec.put_int w t.psg_latch;
+  State_codec.put_int w t.joy1
+
+let read_psg_registers t r = State_codec.fill_int_array r ~min:0 ~max:255 t.psg
+
+let read_psg_latch_and_joystick t r =
+  t.psg_latch <- State_codec.get_int r ~min:0 ~max:255;
+  t.joy1 <- State_codec.get_int r ~min:0 ~max:255
+
+let read_psg t r =
+  read_psg_registers t r;
+  read_psg_latch_and_joystick t r
+
+let write_bdos t w =
+  State_codec.put_int w t.disk_dma;
+  State_codec.put_int w t.con_esc;
+  let files = Hashtbl.to_seq t.bdos_files |> List.of_seq |> List.sort (fun (a,_) (b,_) -> compare a b) in
+  State_codec.put_int w (List.length files);
+  List.iter (fun (fcb, (data, pos)) ->
+    State_codec.put_int w fcb; State_codec.put_bytes w data; State_codec.put_int w pos) files
+
+let read_disk_dma t r = t.disk_dma <- State_codec.get_int r ~min:0 ~max:65535
+let read_con_esc t r = t.con_esc <- State_codec.get_int r ~min:0 ~max:3
+
+let read_bdos_files t r =
+  let files = State_codec.get_int r ~min:0 ~max:65536 in
+  for _ = 1 to files do
+    let fcb = State_codec.get_int r ~min:0 ~max:65535 in
+    if Hashtbl.mem t.bdos_files fcb then State_codec.fail "duplicate saved FCB";
+    let data = State_codec.get_bytes r in
+    let pos = State_codec.get_int r ~min:0 ~max:max_int in
+    Hashtbl.add t.bdos_files fcb (data, pos)
+  done
+
+let read_bdos t r =
+  read_disk_dma t r;
+  read_con_esc t r;
+  read_bdos_files t r
+
+let write_slot_returns t w =
+  State_codec.put_int w (List.length t.rst30_pending);
+  List.iter
+    (fun { return_pc; saved_ppi_a; saved_slot3 } ->
+      State_codec.put_int w return_pc;
+      State_codec.put_int w saved_ppi_a;
+      State_codec.put_bool w (Option.is_some saved_slot3);
+      Option.iter (State_codec.put_int w) saved_slot3)
+    t.rst30_pending
+
+(* The primary slots of a pending return, its secondary slot register unset *)
+let read_primary_return r =
+  let return_pc = State_codec.get_int r ~min:0 ~max:65535 in
+  let saved_ppi_a = State_codec.get_int r ~min:0 ~max:255 in
+  { return_pc; saved_ppi_a; saved_slot3 = None }
+
+let read_secondary_return r p =
+  if State_codec.get_bool r then { p with saved_slot3 = Some (State_codec.get_int r ~min:0 ~max:255) }
+  else p
+
+let read_slot_returns t r =
+  (* two integers and a flag at least *)
+  let pending = State_codec.get_int r ~min:0 ~max:(State_codec.remaining r / 17) in
+  t.rst30_pending <-
+    List.init pending (fun _ ->
+      let p = read_primary_return r in
+      read_secondary_return r p)
+
+let write_vdp t w =
+  State_codec.put_int w t.frames;
+  Vdp.write_state w t.vdp;
+  Vdp.write_search_state w t.vdp
+
+let read_frames t r = t.frames <- State_codec.get_int r ~min:0 ~max:max_int
+
+let read_vdp t r =
+  read_frames t r;
+  Vdp.read_state r t.vdp;
+  Vdp.read_search_state r t.vdp
+
+(* The cassette image and how far its tape has moved. The deck counts CPU
+   cycles from the restored time. *)
+let write_cassette t w =
+  State_codec.put_bool w (Option.is_some t.cassette);
+  Option.iter
+    (fun d ->
+      State_codec.put_bytes w (Bytes.of_string (Cassette.cas (Cassette.tape d)));
+      State_codec.put_int w
+        (Cassette.position d ~cycle:(Z80.t_states t.cpu) ~motor:(cassette_motor t)))
+    t.cassette
+
+let read_cassette t r =
+  if State_codec.get_bool r then begin
+    let tape =
+      match Cassette.of_cas (Bytes.to_string (State_codec.get_bytes r)) with
+      | Ok tape -> tape
+      | Error e -> State_codec.fail ("invalid saved cassette: " ^ e)
+    in
+    let position = State_codec.get_int r ~min:0 ~max:(Cassette.end_position tape) in
+    t.cassette <- Some (Cassette.resume tape ~position ~cycle:(Z80.t_states t.cpu))
+  end
+
+(* The clock's last counted tick is a point on the CPU clock, checked
+   against it on restore. *)
+let write_rtc t w =
+  State_codec.put_int w t.rtc_reg;
+  Rtc.write_registers w t.rtc;
+  Rtc.write_clock w t.rtc
+
+let read_rtc_latch t r = t.rtc_reg <- State_codec.get_int r ~min:0 ~max:255
+
+let read_rtc t r =
+  read_rtc_latch t r;
+  Rtc.read_registers r t.rtc;
+  Rtc.read_clock r t.rtc ~cycle:(Z80.t_states t.cpu)
+
+let write_msx_music t w =
+  State_codec.put_int w t.opll_latch;
+  State_codec.put_int_array w t.opll;
+  State_codec.put_bool w t.msx_music;
+  State_codec.put_bytes w t.music_rom
+
+let read_opll t r =
+  t.opll_latch <- State_codec.get_int r ~min:0 ~max:255;
+  State_codec.fill_int_array r ~min:0 ~max:255 t.opll
+
+let read_music_rom t r =
+  let msx_music = State_codec.get_bool r in
+  let rom = Bytes.to_string (State_codec.get_bytes r) in
+  if (not msx_music) && (t.opll_latch <> 0 || Array.exists (( <> ) 0) t.opll) then
+    State_codec.fail "invalid saved MSX-MUSIC: YM2413 writes without MSX-MUSIC";
+  t.msx_music <- msx_music;
+  t.music_rom <-
+    (try music_rom_of_string ~msx_music rom
+     with Invalid_argument e -> State_codec.fail ("invalid saved MSX-MUSIC: " ^ e))
+
+let read_msx_music t r =
+  read_opll t r;
+  read_music_rom t r
+
+let write_scc t w =
+  State_codec.put_int w t.scc_plus_mode;
+  Scc.write_state w t.scc
+
+(* The mode the cartridge powers its SCC up in *)
+let set_scc_power_up_mode t =
+  let mode : Scc.mode =
+    match t.cart_mapper with
+    | Scc_plus _ -> Compatible
+    | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Neo8 | Neo16 | Ram64
+    | Scc_cart -> Real
+  in
+  Scc.set_mode t.scc mode
+
+let read_scc t r =
+  set_scc_power_up_mode t;
+  t.scc_plus_mode <- State_codec.get_int r ~min:0 ~max:255;
+  (match t.cart_mapper with
+   | Scc_plus _ -> Scc.set_mode t.scc (Scc_plus.chip_mode t.scc_plus_mode)
+   | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Neo8 | Neo16 | Ram64
+   | Scc_cart ->
+     if t.scc_plus_mode <> 0 then State_codec.fail "SCC+ mode register without an SCC+ cartridge");
+  Scc.read_state r t.scc
+
+let write_slot1 t w =
+  match t.slot1 with
+  | Empty_slot1 -> State_codec.put_int w slot1_empty
+  | Pac_slot1 p ->
+    State_codec.put_int w slot1_pac;
+    Pac.write_state w p
+  | Fmpac_slot1 f ->
+    State_codec.put_int w slot1_fmpac;
+    Fmpac.write_state w f
+  | Msx_audio_slot1 b ->
+    State_codec.put_int w slot1_msx_audio;
+    Msx_audio_bios.write_state w b
+
+let read_slot1 t r =
+  t.slot1 <-
+    (let tag = State_codec.get_int r ~min:0 ~max:max_int in
+     if tag = slot1_empty then Empty_slot1
+     else if tag = slot1_pac then Pac_slot1 (Pac.read_state r)
+     else if tag = slot1_fmpac then Fmpac_slot1 (Fmpac.read_state r)
+     else if tag = slot1_msx_audio && State_codec.version r >= 16 then
+       Msx_audio_slot1 (Msx_audio_bios.read_state r)
+     else State_codec.fail "invalid slot 1 cartridge")
+
+let write_msx_audio t w =
+  State_codec.put_bool w (Option.is_some t.y8950);
+  Option.iter
+    (fun y ->
+      Y8950.write_state w y;
+      Y8950.write_adpcm_state w y)
+    t.y8950
+
+(* With its BIOS the MSX-AUDIO is the slot 1 cartridge, a Panasonic FS-CA1. *)
+let read_y8950 t r =
+  if State_codec.get_bool r then
+    t.y8950 <-
+      Some (Y8950.read_state r ~periphery:(if has_msx_audio_bios t then Panasonic else Music_module))
+
+let check_msx_audio t =
+  if has_msx_audio_bios t && Option.is_none t.y8950 then
+    State_codec.fail "MSX-AUDIO BIOS without its Y8950"
+
+let read_adpcm t r =
+  Option.iter (fun y -> Y8950.read_adpcm_state r y ~at:(Z80.t_states t.cpu)) t.y8950
+
+let read_msx_audio t r =
+  read_y8950 t r;
+  check_msx_audio t;
+  read_adpcm t r
+
+let write_moonsound t w =
+  State_codec.put_bool w (Option.is_some t.moonsound);
+  Option.iter (Moonsound.write_state w) t.moonsound
+
+let read_moonsound ~wave t r =
+  if State_codec.get_bool r then
+    t.moonsound <- Some (Moonsound.read_state r ~at:(Z80.t_states t.cpu) ~wave)
+
+let write_section t (section : State_section.t) w =
+  match section with
+  | Memory -> write_memory t w
+  | Cartridge -> write_cartridge t w
+  | Disk -> write_disk t w
+  | Fdc -> write_fdc t w
+  | Ppi -> write_ppi t w
+  | Psg -> write_psg t w
+  | Bdos -> write_bdos t w
+  | Slot_returns -> write_slot_returns t w
+  | Z80 -> Z80.write_state w t.cpu
+  | Vdp -> write_vdp t w
+  | Vdp_command_time -> Vdp.write_command_time w t.vdp
+  | Cassette -> write_cassette t w
+  | Rtc -> write_rtc t w
+  | Msx_music -> write_msx_music t w
+  | Scc -> write_scc t w
+  | Slot1 -> write_slot1 t w
+  | Msx_audio -> write_msx_audio t w
+  | Moonsound -> write_moonsound t w
+
+let serialize t = State_section.write (write_section t)
+
+let restore_sections ~state =
+  try
+    let contents = State_section.read (State_codec.reader state) in
+    let t = State_section.decode contents Memory read_memory in
+    let read_section (section : State_section.t) =
+      let read f = State_section.decode contents section (f t) in
+      match section with
+      | Memory -> () (* above: it makes the machine *)
+      | Cartridge -> read read_cartridge
+      | Disk -> read read_disk
+      | Fdc -> read read_fdc
+      | Ppi -> read read_ppi
+      | Psg -> read read_psg
+      | Bdos -> read read_bdos
+      | Slot_returns -> read read_slot_returns
+      | Z80 -> read (fun t r -> Z80.read_state r t.cpu)
+      | Vdp -> read read_vdp
+      | Vdp_command_time -> read (fun t r -> Vdp.read_command_time r t.vdp)
+      | Cassette -> read read_cassette
+      | Rtc -> read read_rtc
+      | Msx_music -> read read_msx_music
+      | Scc -> read read_scc
+      | Slot1 -> read read_slot1
+      | Msx_audio -> read read_msx_audio
+      | Moonsound -> read (read_moonsound ~wave:true)
+    in
+    List.iter read_section (State_section.held contents);
+    Ok t
+  with State_codec.Invalid_state message -> Error message
+
+(* Formats 1-18: one run of fields, each format's after the one before. *)
+let restore_positional reader state =
   try
     let r = reader state in
-    let ram = State_codec.get_bytes r in
-    (* Current mapper exposes 6 bank bits, 16K each. *)
-    let ram_size = Bytes.length ram in
-    if ram_size < 65536 || ram_size > 64 * 16384 || ram_size mod 16384 <> 0 then
-      State_codec.fail "invalid RAM size";
-    let main = State_codec.get_bytes r in
-    let logo = State_codec.get_bytes r in
-    let sub = State_codec.get_bytes r in
-    let t = create ~machine:{ram_kb = ram_size / 1024; vram_kb = 128;
-        roms = List.map Bytes.to_string [main; logo; sub]} in
-    Bytes.blit ram 0 t.ram 0 ram_size;
-    set_cart t (State_codec.get_bytes r);
-    t.cart_sram <- State_codec.get_bytes r;
-    let sram_size = Bytes.length t.cart_sram in
-    if sram_size <> 0 && (sram_size mod 8192 <> 0 || sram_size land (sram_size - 1) <> 0) then
-      State_codec.fail "invalid cartridge SRAM size";
-    t.disk <- State_codec.get_bytes r;
-    t.cart_mapper <- mapper_of_code (State_codec.get_int r ~min:0 ~max:6);
-    if t.cart_mapper = Ram64 && Bytes.length t.cart <> ram_cart_bytes then
-      State_codec.fail "invalid RAM cartridge size";
-    State_codec.fill_int_array r ~min:0 ~max:255 t.cart_banks;
-    State_codec.fill_int_array r ~min:0 ~max:63 t.mapper;
-    State_codec.fill_int_array r ~min:0 ~max:255 t.psg;
-    Array.iteri (fun i _ -> t.keys.(i) <- State_codec.get_bool r) t.keys;
-    t.frames <- State_codec.get_int r ~min:0 ~max:max_int;
-    t.cart_sram_bit <- State_codec.get_int r ~min:0 ~max:max_int;
-    t.disk_dma <- State_codec.get_int r ~min:0 ~max:65535;
-    t.rtc_reg <- State_codec.get_int r ~min:0 ~max:255;
+    let t = read_machine r in
+    read_cart_bytes t r;
+    read_disk_image t r;
+    read_cart_mapper t r;
+    read_cart_banks t r ~first:0 ~last:3;
+    read_mapper t r;
+    read_psg_registers t r;
+    read_keys t r;
+    read_frames t r;
+    read_cart_sram_bit t r;
+    read_disk_dma t r;
+    read_rtc_latch t r;
     if State_codec.version r >= 2 then Rtc.read_registers r t.rtc;
-    t.con_esc <- State_codec.get_int r ~min:0 ~max:3;
-    t.ppi_a <- State_codec.get_int r ~min:0 ~max:255;
-    t.ppi_c <- State_codec.get_int r ~min:0 ~max:255;
-    t.slot3_sel <- State_codec.get_int r ~min:0 ~max:255;
-    if State_codec.version r >= 2 then begin
-      t.cart_is_disk_rom <- State_codec.get_int r ~min:0 ~max:1 <> 0;
-      t.fdc.disk_changed <- State_codec.get_int r ~min:0 ~max:1 <> 0
-    end;
-    t.psg_latch <- State_codec.get_int r ~min:0 ~max:255;
-    t.joy1 <- State_codec.get_int r ~min:0 ~max:255;
+    read_con_esc t r;
+    read_ppi_ports t r;
+    read_slot3_sel t r;
+    (* Formats 2-12 set a flag when a real interface ROM rode in the cart
+       buffer; format 13 saves the interface at its end and keeps 0 here. *)
+    let rom_in_cart =
+      State_codec.version r >= 2
+      && begin
+        let flag = State_codec.get_int r ~min:0 ~max:1 <> 0 in
+        if flag && State_codec.version r >= 13 then State_codec.fail "invalid disk interface";
+        t.fdc.disk_changed <- State_codec.get_int r ~min:0 ~max:1 <> 0;
+        flag
+      end
+    in
+    read_psg_latch_and_joystick t r;
     let pending = State_codec.get_int r ~min:0 ~max:(State_codec.remaining r / 16) in
-    t.rst30_pending <- List.init pending (fun _ ->
-      let pc = State_codec.get_int r ~min:0 ~max:65535 in
-      let slots = State_codec.get_int r ~min:0 ~max:255 in pc, slots);
-    let files = State_codec.get_int r ~min:0 ~max:65536 in
-    for _ = 1 to files do
-      let fcb = State_codec.get_int r ~min:0 ~max:65535 in
-      if Hashtbl.mem t.bdos_files fcb then State_codec.fail "duplicate saved FCB";
-      let data = State_codec.get_bytes r in
-      let pos = State_codec.get_int r ~min:0 ~max:max_int in
-      Hashtbl.add t.bdos_files fcb (data, pos)
-    done;
-    if State_codec.version r >= 3 then begin
-      let f = t.fdc in
-      f.cmd <- State_codec.get_int r ~min:0 ~max:255;
-      f.track <- State_codec.get_int r ~min:0 ~max:255;
-      f.sector <- State_codec.get_int r ~min:0 ~max:255;
-      f.data <- State_codec.get_int r ~min:0 ~max:255;
-      f.side <- State_codec.get_int r ~min:0 ~max:1;
-      f.motor <- State_codec.get_bool r;
-      f.step_out <- State_codec.get_bool r;
-      f.busy <- State_codec.get_bool r;
-      f.drq <- State_codec.get_bool r;
-      f.intr <- State_codec.get_bool r;
-      let buf = State_codec.get_bytes r in
-      if Bytes.length buf <> Bytes.length f.buf then
-        State_codec.fail "invalid FDC sector buffer size";
-      Bytes.blit buf 0 f.buf 0 (Bytes.length f.buf);
-      f.pos <- State_codec.get_int r ~min:0 ~max:(Bytes.length f.buf);
-      f.side_reg <- State_codec.get_int r ~min:0 ~max:255;
-      f.drive_reg <- State_codec.get_int r ~min:0 ~max:255;
-      f.intr_fired <- State_codec.get_bool r
-    end;
+    t.rst30_pending <- List.init pending (fun _ -> read_primary_return r);
+    read_bdos_files t r;
+    if State_codec.version r >= 3 then read_drive t r;
     (* Before v4 the PPI had no control word and always behaved as the
        BIOS's 0x82 sets it: port A and C outputs, port B the keyboard. *)
-    if State_codec.version r >= 4 then begin
-      t.ppi_ctrl <- State_codec.get_int r ~min:ppi_set_mode ~max:255;
-      t.ppi_latch_a <- State_codec.get_int r ~min:0 ~max:255;
-      t.ppi_b <- State_codec.get_int r ~min:0 ~max:255;
-      t.ppi_row <- State_codec.get_int r ~min:0 ~max:15
-    end else t.ppi_ctrl <- ppi_bios_mode;
+    if State_codec.version r >= 4 then read_ppi_control t r else t.ppi_ctrl <- ppi_bios_mode;
     Z80.read_state r t.cpu;
     Vdp.read_state r t.vdp;
     (* Before v5 nothing read the port C high pins. A state saved after the
        BIOS set up the PPI has them equal to the latch; one saved with port
        C high as an input may not, but such a state has no tape either. *)
-    t.ppi_c_high <-
-      (if State_codec.version r >= 5 then State_codec.get_int r ~min:0 ~max:15
-       else t.ppi_c lsr 4);
-    if State_codec.version r >= 5 && State_codec.get_bool r then begin
-      let tape =
-        match Cassette.of_cas (Bytes.to_string (State_codec.get_bytes r)) with
-        | Ok tape -> tape
-        | Error e -> State_codec.fail ("invalid saved cassette: " ^ e)
-      in
-      let position = State_codec.get_int r ~min:0 ~max:(Cassette.end_position tape) in
-      t.cassette <- Some (Cassette.resume tape ~position ~cycle:(Z80.t_states t.cpu))
-    end;
+    if State_codec.version r >= 5 then read_ppi_c_high t r else t.ppi_c_high <- t.ppi_c lsr 4;
+    if State_codec.version r >= 5 then read_cassette t r;
     let cycle = Z80.t_states t.cpu in
-    if State_codec.version r >= 6 then Rtc.read_clock r t.rtc ~cycle
-    else Rtc.start_clock t.rtc ~cycle;
+    (if State_codec.version r >= 6 then Rtc.read_clock r t.rtc ~cycle
+     else Rtc.start_clock t.rtc ~cycle);
+    if State_codec.version r >= 7 then read_cart_banks t r ~first:4 ~last:5;
+    if State_codec.version r >= 8 then Vdp.read_search_state r t.vdp;
+    if State_codec.version r >= 9 then read_opll t r;
+    (* Before v10 the ports 0x7C/0x7D always reached the YM2413 and no
+       MSX-MUSIC ROM was mounted: MSX-MUSIC built in, with no ROM. *)
+    if State_codec.version r >= 10 then read_music_rom t r;
+    (* Before v11 the SCC was not modelled: a Konami SCC cart's chip comes
+       back at power-up. *)
+    if State_codec.version r >= 11 then read_scc t r
+    else begin
+      set_scc_power_up_mode t;
+      Scc.power_up t.scc
+    end;
+    (* Before v12 nothing could sit in slot 1. *)
+    if State_codec.version r >= 12 then read_slot1 t r;
+    if State_codec.version r >= 13 then begin
+      read_disk_interface t r;
+      let rec secondary = function
+        | [] -> []
+        | p :: rest ->
+          let p = read_secondary_return r p in
+          p :: secondary rest
+      in
+      t.rst30_pending <- secondary t.rst30_pending
+    end
+    else if rom_in_cart then begin
+      (* Formats 2-12 put a real interface ROM in the cart buffer and showed
+         slot 2 as an empty bus; it moves to its own slot, where it showed. *)
+      if Bytes.length t.cart <> disk_rom_size then State_codec.fail "invalid disk interface ROM size";
+      t.disk_interface <- Real_interface t.cart;
+      set_cart t Bytes.empty
+    end
+    else
+      (* Formats 1-12 put the stub in the cart buffer. Its program found
+         it in slot 2 and keeps that slot id, so while a disk and a buffer
+         are there the machine stays wired so. *)
+      t.disk_interface <-
+        (if Bytes.length t.disk > 0 && Bytes.length t.cart > 0 then Cart_interface else No_interface);
+    (* Before v14 no MSX-AUDIO could be plugged. *)
+    if State_codec.version r >= 14 then read_y8950 t r;
+    check_msx_audio t;
+    (* Before v15 the ADPCM unit was not saved: it never left its reset. *)
+    if State_codec.version r >= 15 then read_adpcm t r;
+    (* Before v17 no Moonsound could be plugged; before v18 its wave part
+       was not saved. *)
+    if State_codec.version r >= 17 then read_moonsound ~wave:(State_codec.version r >= 18) t r;
     State_codec.end_of_input r;
     Ok t
   with State_codec.Invalid_state message -> Error message
 
 let restore_v1 ~state =
-  let current = restore_with_reader State_codec.reader_with_current_v1_layout state in
-  let legacy = restore_with_reader State_codec.reader state in
+  let current = restore_positional State_codec.reader_with_current_v1_layout state in
+  let legacy = restore_positional State_codec.reader state in
   match current, legacy with
   | Ok current, Ok legacy ->
       if serialize current = serialize legacy then Ok current
@@ -2500,7 +3666,8 @@ let restore ~state =
   with
   | Error message -> Error message
   | Ok 1 -> restore_v1 ~state
-  | Ok _ -> restore_with_reader State_codec.reader state
+  | Ok v when v <= State_codec.last_positional -> restore_positional State_codec.reader state
+  | Ok _ -> restore_sections ~state
 
 
 type display_mode = Vdp.display_mode =
