@@ -126,6 +126,11 @@
  (libraries vdpcore))
 
 (test
+ (name vdp_adjust_test)
+ (modules vdp_adjust_test)
+ (libraries vdpcore))
+
+(test
  (name vdp_blink_test)
  (modules vdp_blink_test)
  (libraries vdpcore))

@@ -79,6 +79,18 @@ SCENES = [
     ("GRAPHIC6 R#2 = 5D", {**G6, 2: 0x5D}, PLANAR_PAGES, 1),
     ("GRAPHIC7 page 1, EO", {**G7, 2: 0x3F, 9: EO}, PLANAR_PAGES, 4),
     ("GRAPHIC7 page 1, blink ON", {**G7, 2: 0x3F, 13: 0xF0}, PLANAR_PAGES, 1),
+    ("TEXT1 moved 1 right, 1 down", {**TEXT1, 18: 0xFF}, [ALL], 1),
+    ("TEXT2 moved 7 left, 3 up", {**TEXT2, 18: 0x37}, TEXT2_VRAM, 1),
+    ("GRAPHIC2 moved 8 right, 8 down, 212 lines", {**G2, 9: LN, 18: 0x88}, [ALL], 1),
+    ("MULTICOLOR moved 7 up", {**MULTICOLOR, 18: 0x70}, [ALL], 1),
+    ("GRAPHIC4 moved 1 left", {**G4, 18: 0x01}, G4_PAGES, 1),
+    ("GRAPHIC4 moved 7 left, 7 up, 212 lines", {**G4, 9: LN, 18: 0x77}, G4_PAGES, 1),
+    ("GRAPHIC5 moved 3 right, 2 down", {**G5, 7: 0x06, 18: 0xED}, G4_PAGES, 1),
+    ("GRAPHIC6 moved 8 right", {**G6, 18: 0x08}, PLANAR_PAGES, 1),
+    ("GRAPHIC7 moved 4 right, 4 up", {**G7, 7: 0x5A, 18: 0x4C}, PLANAR_PAGES, 1),
+    ("GRAPHIC4 blanked", {**G4, 1: 0x00}, G4_PAGES, 1),
+    ("GRAPHIC5 blanked", {**G5, 1: 0x00, 7: 0x06}, G4_PAGES, 1),
+    ("GRAPHIC7 blanked", {**G7, 1: 0x00, 7: 0x5A}, PLANAR_PAGES, 1),
 ]
 
 DEFAULTS = {3: 0, 4: 0, 7: 0, 8: SPRITES_OFF, 9: 0, 10: 0, 12: 0, 13: 0, 18: 0, 23: 0}

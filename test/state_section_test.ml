@@ -39,7 +39,9 @@ let added : (State_section.t * (string * string)) list =
     (Z80_irq_window, ("\000", "\001"));
     (* the blink is ON, the frames left of its period, the field is odd: as in
        a new VDP, for R#13 is 0 in both machines *)
-    (Vdp_blink, Save_formats.("\000" ^ int 0 ^ "\001", "\001" ^ int 25 ^ "\000")) ]
+    (Vdp_blink, Save_formats.("\000" ^ int 0 ^ "\001", "\001" ^ int 25 ^ "\000"));
+    (* R#18 is 0 *)
+    (Vdp_adjust, Save_formats.(int 0 ^ "\000", int 8 ^ "\001" ^ int (-7))) ]
 
 (* The sections that took the place of an older one: a body of the older
    that says of these machines what the newer does. *)

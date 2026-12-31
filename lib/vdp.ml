@@ -41,6 +41,7 @@ type phase = {
       (* the ON period of R#13: TEXT2 shows the marked characters in the R#12
          colours, and a bitmap mode shows the even page *)
   odd_field : bool;  (* S#2 EO *)
+  down : int;  (* the lines R#18 has moved the picture down, -7 to 8 *)
 }
 
 type t = {
@@ -61,12 +62,14 @@ type t = {
   mutable pal : bool;
   mutable phase : phase;
   mutable blink_count : int;  (* the frames left of this R#13 period; 0: it does not end *)
-  (* 표시 줄마다 그 줄의 표시가 시작될 때의 레지스터와 팔레트. 화면은 프레임
+  mutable next_down : int option;  (* [down] of the next picture, once its place is set *)
+  (* 화면 줄마다 그 줄의 표시가 시작될 때의 레지스터와 팔레트. 화면은 프레임
      끝의 값이 아니라 줄마다 이 값으로 그린다 (openMSX 는 레지스터 쓰기 시각
      까지의 픽셀을 옛 값으로 그린다). 줄 y 의 값은 line_regs.(y * reg_count ..)
-     와 line_pal.(y * 16 ..), line_phase.(y) 에 있고, 한 번도 잡히지 않은 줄은 line_seen.(y) =
-     false 라 지금 값을 쓴다. 저장 상태에 넣지 않는다: 복원하면 지금 값으로
-     채운다. *)
+     와 line_pal.(y * 16 ..), line_phase.(y) 에 있고, 한 번도 잡히지 않은 줄은
+     line_seen.(y) = false 라 지금 값을 쓴다. 저장 상태에 넣지 않는다: 복원하면
+     지금 값으로 채운다. 화면 줄 y 에는 표시 줄 y - line_phase.(y).down 이 있고,
+     그런 표시 줄이 없으면 테두리다. *)
   line_regs : int array;
   line_pal : int array;
   line_phase : phase array;
@@ -107,15 +110,27 @@ let frame_lines t = if t.pal then pal_lines else ntsc_lines
 let cycles_per_line = 228
 let visible_lines t = if t.regs.(9) land 0x80 = 0 then 192 else 212
 
-(* A frame starts in the border above the picture. Its line counter resets 8
-   lines later and as many more as R#18 adjusts the picture down, 7 when it is
-   centred; display line 0 follows 17 (NTSC) or 44 (PAL) lines after that, 10
-   more with 192 lines (openMSX scheduleLineCountReset, execLineCountReset).
-   R#18 is not modelled. *)
-let lines_before_display t =
-  8 + 7 + (if t.pal then 44 else 17) + (if visible_lines t = 212 then 0 else 10)
+(* R#18 moves the picture right (bits 3-0, dots) and down (bits 7-4, lines) by
+   (digit xor 7) - 7: from -7 to 8, and 0 leaves it in the middle (openMSX
+   execHorAdjust, getVerticalAdjust). *)
+let adjust digit = (digit lxor 7) - 7
+let adjust_right t = adjust (t.regs.(18) land 0x0f)
+let adjust_down t = adjust (t.regs.(18) lsr 4)
 
-let frame_start_line t = frame_lines t - lines_before_display t
+(* A frame starts in the border above the picture. Its line counter resets 15
+   lines later, or as many more or fewer as R#18 then moves the picture down;
+   display line 0 follows 17 (NTSC) or 44 (PAL) lines after that, 10 more with
+   192 lines (openMSX scheduleLineCountReset, execLineCountReset). On a VDP the
+   time between two pictures changes with their places; here it does not. *)
+let frame_start_to_reset = 15
+
+let reset_to_display t =
+  (if t.pal then 44 else 17) + (if visible_lines t = 212 then 0 else 10)
+
+let frame_start_line t =
+  frame_lines t - frame_start_to_reset - reset_to_display t - t.phase.down
+
+let counter_reset_line t = frame_start_line t + frame_start_to_reset + adjust_down t
 
 (* V9938 초기 팔레트 (data book appendix 8) — GGRRBB 3비트 채널. *)
 let default_palette =
@@ -134,7 +149,7 @@ let reg_count = 47
 (* 줄 스냅샷을 두는 표시 줄 수 (R#9 LN 의 212 줄까지 담는다). *)
 let max_snap_lines = 256
 
-let first_phase = { blink_on = false; odd_field = true }
+let first_phase = { blink_on = false; odd_field = true; down = 0 }
 
 let create () =
   let pal = Array.make 16 0 in
@@ -157,6 +172,7 @@ let create () =
     pal = false;
     phase = first_phase;
     blink_count = 0;
+    next_down = None;
     line_regs = Array.make (max_snap_lines * reg_count) 0;
     line_pal = Array.make (max_snap_lines * 16) 0;
     line_phase = Array.make max_snap_lines first_phase;
@@ -809,7 +825,7 @@ let restart_blink t =
 let start_frame t =
   let ends = t.blink_count = 1 in
   let blink_on = if ends then not t.phase.blink_on else t.phase.blink_on in
-  t.phase <- { blink_on; odd_field = not t.phase.odd_field };
+  t.phase <- { t.phase with blink_on; odd_field = not t.phase.odd_field };
   t.blink_count <- (if ends then blink_frames t ~on:blink_on else max 0 (t.blink_count - 1))
 
 let write_reg t r v =
@@ -1019,12 +1035,18 @@ let left_edge_cycle t = if is_text_timing t then 49 else 43
 let right_edge_cycle t = if is_text_timing t then 203 else 214
 
 let capture_line t =
-  if t.line < max_snap_lines then begin
-    Array.blit t.regs 0 t.line_regs (t.line * reg_count) reg_count;
-    Array.blit t.palette 0 t.line_pal (t.line * 16) 16;
-    t.line_phase.(t.line) <- t.phase;
-    t.line_seen.(t.line) <- true
-  end
+  let store y =
+    if y >= 0 && y < max_snap_lines then begin
+      Array.blit t.regs 0 t.line_regs (y * reg_count) reg_count;
+      Array.blit t.palette 0 t.line_pal (y * 16) 16;
+      t.line_phase.(y) <- t.phase;
+      t.line_seen.(y) <- true
+    end
+  in
+  let y = t.line + t.phase.down in
+  (* The border above a lowered picture gets the registers of display line 0:
+     the VDP draws it before, when the last picture may not have been read. *)
+  for y = (if t.line = 0 then min 0 y else y) to y do store y done
 
 (* 모든 표시 줄을 지금 값으로 채운다 — 상태 복원 직후. *)
 let fill_all_lines t =
@@ -1069,6 +1091,8 @@ let advance t ~cycles =
     if t.line = frame_start_line t then start_frame t;
     if t.line >= frame_lines t then begin
       t.line <- 0;
+      Option.iter (fun down -> t.phase <- { t.phase with down }) t.next_down;
+      t.next_down <- None;
       t.pal <- t.regs.(9) land 0x02 <> 0
     end
   in
@@ -1084,7 +1108,10 @@ let advance t ~cycles =
       let upto = min until (from + left) in
       run_engine t ~upto:(upto * ticks_per_cycle);
       t.cycle_in_line <- upto;
-      if upto = mode_cycle && not (commands_enabled t) then end_command t;
+      if upto = mode_cycle then begin
+        if not (commands_enabled t) then end_command t;
+        if t.line = counter_reset_line t then t.next_down <- Some (adjust_down t)
+      end;
       line_events ~from ~upto;
       if upto = cycles_per_line then next_line ();
       run (left - (upto - from))
@@ -1266,14 +1293,30 @@ let bitmap_vram_line t ~planar dy =
 
 (* 줄 [lo, hi) 를 t 의 레지스터·팔레트로 img 에 그린다. 모드·해상도는 호출자가
    정한 w, h 와 같아야 한다. *)
-let render_lines t img ~w ~lo ~hi =
-  let put x y c =
-    let (r, g, b) = palette_rgb t c in
-    let i = (y * w + x) * 3 in
-    Bytes.set img i (Char.chr r);
-    Bytes.set img (i + 1) (Char.chr g);
-    Bytes.set img (i + 2) (Char.chr b)
+let set_dot img ~w x y (r, g, b) =
+  let i = ((y * w) + x) * 3 in
+  Bytes.set img i (Char.chr r);
+  Bytes.set img (i + 1) (Char.chr g);
+  Bytes.set img (i + 2) (Char.chr b)
+
+(* The colour of the border and of a blanked line at native dot [x]: SCREEN 8
+   takes R#7 as a colour, and SCREEN 6 has one for the even dots and one for
+   the odd ones (openMSX SDLRasterizer::getBorderColors). *)
+let border_rgb t x =
+  let r7 = t.regs.(7) in
+  match display_mode t with
+  | Graphic7 -> graphic7_rgb r7
+  | Graphic5 -> palette_rgb t (if x land 1 = 0 then (r7 lsr 2) land 3 else r7 land 3)
+  | Text1 | Text2 | Multicolor | Graphic1 | Graphic2 | Graphic3 | Graphic4
+  | Graphic6 | Undefined _ -> palette_rgb t (r7 land 0x0f)
+
+(* 표시 줄 [lo, hi) 를 화면에서 [right] 점, [down] 줄 옮긴 자리에 그린다. *)
+let render_lines t img ~w ~right ~down ~lo ~hi =
+  let set x y rgb =
+    let x = x + right in
+    if x >= 0 && x < w then set_dot img ~w x (y + down) rgb
   in
+  let put x y c = set x y (palette_rgb t c) in
   (* 타일·비트맵·텍스트 픽셀의 컬러 0 은 R#8 bit5(TP)=0 이면 R#7 하위 4비트가
      가리키는 백드롭 색이다. 텍스트와 SCREEN3 은 TP 와 무관하게 늘 백드롭이다
      (openMSX issue #2218 의 실기 측정). SCREEN8 은 TP 를 쓰지 않아 이 함수를
@@ -1302,23 +1345,14 @@ let render_lines t img ~w ~lo ~hi =
         let vy = bitmap_vram_line t ~planar:layout.planar ((y + r.(23)) land 255) in
         for x = 0 to w - 1 do
           let color = point t false x vy in
-          if display_mode t = Graphic7 then begin
-            (* SCREEN8 byte = GGGRRRBB, one byte per native pixel. *)
-            let r, g, b = graphic7_rgb color in
-            let i = (y * w + x) * 3 in
-            Bytes.set img i (Char.chr r);
-            Bytes.set img (i + 1) (Char.chr g);
-            Bytes.set img (i + 2) (Char.chr b)
-          end else put_px x y color
+          (* SCREEN8 byte = GGGRRRBB, one byte per native pixel. *)
+          if mode_now = Graphic7 then set x y (graphic7_rgb color)
+          else put_px x y color
         done
       done;
       let put_sprite =
-        if display_mode t = Graphic7 then (fun x y c ->
-          let r, g, b = grb_to_rgb graphic7_sprite_palette.(c land 15) in
-          let i = (y * w + x) * 3 in
-          Bytes.set img i (Char.chr r);
-          Bytes.set img (i + 1) (Char.chr g);
-          Bytes.set img (i + 2) (Char.chr b))
+        if mode_now = Graphic7 then
+          fun x y c -> set x y (grb_to_rgb graphic7_sprite_palette.(c land 15))
         else put
       in
       let dot =
@@ -1425,6 +1459,16 @@ let same_line_state t a b =
    화면 분할은 그리지 않는다. *)
 let frame_dims t = dims_of (line_view t 0)
 
+(* 화면 줄 [lo, hi) — 상태가 같은 줄 묶음 — 를 그린다. *)
+let render_rows t img ~w ~h ~lo ~hi =
+  let down = t.phase.down and right = adjust_right t * (w / 256) in
+  let first = max 0 (lo - down) and last = min h (hi - down) in
+  if blanked t || right <> 0 || first + down > lo || last + down < hi then
+    for y = lo to hi - 1 do
+      for x = 0 to w - 1 do set_dot img ~w x y (border_rgb t x) done
+    done;
+  render_lines t img ~w ~right ~down ~lo:first ~hi:last
+
 let frame_rgb t =
   let first = line_view t 0 in
   let w, h = dims_of first in
@@ -1439,7 +1483,7 @@ let frame_rgb t =
         (fun (r, mask) ->
           v.regs.(r) <- (first.regs.(r) land mask) lor (v.regs.(r) land lnot mask))
         mode_bits;
-      render_lines v img ~w ~lo ~hi:!hi;
+      render_rows v img ~w ~h ~lo ~hi:!hi;
       groups !hi
     end
   in
@@ -1481,6 +1525,11 @@ let write_blink w t =
   State_codec.put_bool w t.phase.blink_on;
   State_codec.put_int w t.blink_count;
   State_codec.put_bool w t.phase.odd_field
+
+let write_adjust w t =
+  State_codec.put_int w t.phase.down;
+  State_codec.put_bool w (Option.is_some t.next_down);
+  Option.iter (State_codec.put_int w) t.next_down
 
 let write_search_state w t =
   State_codec.put_bool w t.cmd_bd;
@@ -1547,6 +1596,9 @@ let read_state r t =
   (* As if R#13 had just been written, unless the state holds [read_blink]'s
      section too. *)
   restart_blink t;
+  (* And as if R#18 had not changed since the picture got its place. *)
+  t.phase <- { t.phase with down = adjust_down t };
+  t.next_down <- None;
   fill_all_lines t;
   t.pal_first <- (if State_codec.get_bool r then Some (State_codec.get_int r ~min:0 ~max:255) else None);
   t.addr <- State_codec.get_int r ~min:(0) ~max:16383;
@@ -1584,7 +1636,13 @@ let read_state r t =
 let read_blink r t =
   let blink_on = State_codec.get_bool r in
   t.blink_count <- State_codec.get_int r ~min:0 ~max:(10 * 15);
-  t.phase <- { blink_on; odd_field = State_codec.get_bool r };
+  t.phase <- { t.phase with blink_on; odd_field = State_codec.get_bool r };
+  fill_all_lines t
+
+let read_adjust r t =
+  let down () = State_codec.get_int r ~min:(-7) ~max:8 in
+  t.phase <- { t.phase with down = down () };
+  t.next_down <- (if State_codec.get_bool r then Some (down ()) else None);
   fill_all_lines t
 
 let read_search_state r t =

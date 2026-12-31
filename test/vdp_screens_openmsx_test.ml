@@ -81,6 +81,8 @@ let problems scene =
   List.iter (fill t) scene.fills;
   reg t 14 0;
   reg t 1 (List.assoc 1 scene.regs);
+  (* R#18 has its effect on the second picture. *)
+  next_frame t;
   next_frame t;
   if field t <> fst (List.hd scene.frames) then next_frame t;
   if Vdp.frame_dims t <> scene.size then [ "the size" ]

@@ -48,7 +48,11 @@ val frame_rgb : t -> string
 (** 현재 VRAM 을 {!frame_dims} RGB (row-major, 채널 R,G,B) 로 렌더.
     레지스터와 팔레트는 줄마다 {!advance} 가 잡아 둔 값이다(한 번도 잡히지
     않았으면 지금 값). 모드와 크기는 첫 줄의 값을 따른다. 상태를 복원하면
-    모든 줄이 지금 값이다. BLANK(R1 bit6) 꺼짐이면 검은 화면. *)
+    모든 줄이 지금 값이다. BLANK(R1 bit6) 꺼진 줄은 테두리 색(R#7)이다.
+
+    보여 주는 자리는 R#18 = 0 일 때의 표시 영역이다. R#18 은 그 안에서 화면을
+    옮기고, 드러난 가장자리는 테두리 색이다. 가로는 줄마다, 세로는 다음
+    화면부터 바뀐다. *)
 
 val vram : t -> Bytes.t
 (** VRAM 원본 — 하네스 검사용. *)
@@ -107,6 +111,12 @@ val read_state : State_codec.reader -> t -> unit
 val write_blink : State_codec.writer -> t -> unit
 
 val read_blink : State_codec.reader -> t -> unit
+
+(** How far down R#18 has moved this picture and the next. {!write_state} does
+    not hold it: a VDP read without it has the picture where R#18 says. *)
+val write_adjust : State_codec.writer -> t -> unit
+
+val read_adjust : State_codec.reader -> t -> unit
 
 val write_search_state : State_codec.writer -> t -> unit
 val read_search_state : State_codec.reader -> t -> unit

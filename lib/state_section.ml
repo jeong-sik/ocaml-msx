@@ -13,6 +13,7 @@ type t =
   | Z80_irq_window
   | Vdp
   | Vdp_blink
+  | Vdp_adjust
   | Vdp_command_time
   | Vdp_engine
   | Cassette
@@ -40,6 +41,7 @@ let name = function
   | Z80_irq_window -> "z80-irq-window"
   | Vdp -> "vdp"
   | Vdp_blink -> "vdp-blink"
+  | Vdp_adjust -> "vdp-adjust"
   | Vdp_command_time -> "vdp-command-time"
   | Vdp_engine -> "vdp-engine"
   | Cassette -> "cassette"
@@ -52,7 +54,7 @@ let name = function
 
 let all =
   [ Memory; Cartridge; Disk; Fdc_timed; Ppi; Psg; Bdos; Slot_returns; Slot_return_targets; Z80;
-    Z80_irq_window; Vdp; Vdp_blink; Vdp_engine; Cassette; Rtc; Msx_music; Scc; Slot1; Msx_audio;
+    Z80_irq_window; Vdp; Vdp_blink; Vdp_adjust; Vdp_engine; Cassette; Rtc; Msx_music; Scc; Slot1; Msx_audio;
     Moonsound ]
 
 let when_absent = function
@@ -60,7 +62,8 @@ let when_absent = function
   | Memory | Cartridge | Disk | Fdc | Ppi | Psg | Bdos | Slot_returns | Z80 | Vdp | Cassette
   | Rtc | Msx_music | Scc | Slot1 | Msx_audio | Moonsound -> Refuse
   (* Sections added since *)
-  | Slot_return_targets | Z80_irq_window | Vdp_blink | Vdp_command_time -> Fill
+  | Slot_return_targets | Z80_irq_window | Vdp_blink | Vdp_adjust
+  | Vdp_command_time -> Fill
   | Fdc_timed -> From Fdc
   | Vdp_engine -> From Vdp_command_time
 
