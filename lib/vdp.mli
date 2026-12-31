@@ -24,11 +24,15 @@ val interrupt_accepted : t -> unit
 
 val advance : t -> cycles:int -> bool
 (** 경과 T-state 만큼 스캔라인을 진행한다. VBlank 시작(라인 192)과 줄
-    인터럽트(IE1 이 켜졌을 때 R#19 - R#23 줄의 214 사이클, 글자 모드는 203)
+    인터럽트(IE1 이 켜졌을 때 R#19 - R#23 줄의 214 사이클, 글자 모드는 209)
     에서 반환값이 [true] 가 되고 인터럽트 요청이 걸린다 — 호출자는 Z80 에
     INT 를 걸고, 스크린 표시 기간 동안엔 이 신호가 유지된다. 표시 줄마다 그
-    줄의 표시가 시작되는 사이클(43, 글자 모드 49)에 레지스터와 팔레트를 잡아
-    둔다 — {!frame_rgb} 가 줄마다 그 값으로 그린다. *)
+    줄의 표시가 시작된 사이클(43, 글자 모드 49)이 지나면 레지스터와 팔레트를 잡아
+    둔다 — {!frame_rgb} 가 줄마다 그 값으로 그린다.
+
+    화면 모드, 화면 끔(R#1 BL), 스프라이트 끔(R#8 SPD), 가로 위치(R#18 아래
+    4비트)는 쓴 즉시가 아니라 다음에 오는 줄의 24 사이클에 바뀐다. 그 전까지
+    화면, 명령 엔진, VRAM 주소가 모두 옛 값을 따른다. *)
 
 val is_pal : t -> bool
 (** 지금 프레임이 PAL(313줄, R#9 bit1)인가. 프레임이 시작될 때 R#9 의 값을
@@ -117,6 +121,12 @@ val read_blink : State_codec.reader -> t -> unit
 val write_adjust : State_codec.writer -> t -> unit
 
 val read_adjust : State_codec.reader -> t -> unit
+
+(** The register bits that wait for the next line. {!write_state} does not hold
+    them: a VDP read without them has none waiting. *)
+val write_waiting : State_codec.writer -> t -> unit
+
+val read_waiting : State_codec.reader -> t -> unit
 
 val write_search_state : State_codec.writer -> t -> unit
 val read_search_state : State_codec.reader -> t -> unit

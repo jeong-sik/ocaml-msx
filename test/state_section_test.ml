@@ -41,7 +41,9 @@ let added : (State_section.t * (string * string)) list =
        a new VDP, for R#13 is 0 in both machines *)
     (Vdp_blink, Save_formats.("\000" ^ int 0 ^ "\001", "\001" ^ int 25 ^ "\000"));
     (* R#18 is 0 *)
-    (Vdp_adjust, Save_formats.(int 0 ^ "\000", int 8 ^ "\001" ^ int (-7))) ]
+    (Vdp_adjust, Save_formats.(int 0 ^ "\000", int 8 ^ "\001" ^ int (-7)));
+    (* no register was written since the last line began; blanking waits *)
+    (Vdp_waiting, Save_formats.(int 0, int 1 ^ int 1 ^ int 0x40)) ]
 
 (* The sections that took the place of an older one: a body of the older
    that says of these machines what the newer does. *)

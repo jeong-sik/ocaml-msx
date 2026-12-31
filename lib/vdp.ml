@@ -46,6 +46,9 @@ type phase = {
 
 type t = {
   regs : int array;
+  mutable waiting : (int * int) list;
+      (* a register and its bits of [bits_at_line_start] as last written, until
+         they reach [regs] *)
   vram : Bytes.t;
   mutable addr : int;
   mutable write_mode : bool;
@@ -156,6 +159,7 @@ let create () =
   Array.iteri (fun i v -> pal.(i) <- v) default_palette;
   {
     regs = Array.make reg_count 0;
+    waiting = [];
     vram = Bytes.make 0x20000 '\000';
     addr = 0;
     write_mode = false;
@@ -828,9 +832,30 @@ let start_frame t =
   t.phase <- { t.phase with blink_on; odd_field = not t.phase.odd_field };
   t.blink_count <- (if ends then blink_frames t ~on:blink_on else max 0 (t.blink_count - 1))
 
+(* The bits that count from the next line on: the screen mode, blanking (R#1
+   BL), sprites off (R#8 SPD) and the horizontal adjust (openMSX changeRegister
+   calls syncAtNextLine for these). *)
+let bits_at_line_start = function
+  | 0 -> 0x0e
+  | 1 -> 0x58
+  | 8 -> 0x02
+  | 18 -> 0x0f
+  | _ -> 0
+
+let start_line t =
+  List.iter
+    (fun (r, bits) -> t.regs.(r) <- t.regs.(r) land lnot (bits_at_line_start r) lor bits)
+    t.waiting;
+  t.waiting <- []
+
 let write_reg t r v =
   let old = t.regs.(r) in
-  t.regs.(r) <- v land 0xff;
+  let later = bits_at_line_start r in
+  t.regs.(r) <- (old land later) lor (v land 0xff land lnot later);
+  if later <> 0 then begin
+    let others = List.remove_assoc r t.waiting in
+    t.waiting <- (if (old lxor v) land later = 0 then others else (r, v land later) :: others)
+  end;
   if r = 8 && (old lxor v) land vr_bit <> 0 then rewire_vram t ~vr:(v land vr_bit <> 0);
   if r = 44 then begin
     if lmcm_active t then ()
@@ -1031,8 +1056,13 @@ let sprite_status t s0 =
 let is_text_timing t =
   match display_mode t with Text1 | Text2 -> true | _ -> false
 
-let left_edge_cycle t = if is_text_timing t then 49 else 43
-let right_edge_cycle t = if is_text_timing t then 203 else 214
+(* 표시가 시작되는 순간(43, 글자 모드 49)에 쓴 값까지 그 줄에 들어간다. *)
+let left_edge_cycle t = if is_text_timing t then 50 else 44
+let right_edge_cycle t = if is_text_timing t then 209 else 214
+
+(* 새 줄의 처리는 왼쪽 가장자리보다 먼저, 줄의 144 틱에서 시작한다
+   (VDP::syncAtNextLine). *)
+let line_start_cycle = 24
 
 let capture_line t =
   let store y =
@@ -1067,6 +1097,7 @@ let advance t ~cycles =
      매 프레임 S#1 읽기에서 1 을 본다. 비교 줄은 R#19 - R#23 (openMSX
      scheduleHScan: 표시 줄 카운터가 R#19 - R#23 과 같을 때). *)
   let line_events ~from ~upto =
+    if from < line_start_cycle && upto >= line_start_cycle then start_line t;
     if from < left_edge_cycle t && upto >= left_edge_cycle t then capture_line t;
     if
       from < right_edge_cycle t && upto >= right_edge_cycle t
@@ -1099,9 +1130,11 @@ let advance t ~cycles =
   let rec run left =
     if left > 0 then begin
       let from = t.cycle_in_line in
-      (* The engine has one table of slots up to here. *)
+      (* The engine has one table of slots up to here, and the registers it
+         reads keep their values. *)
       let until =
-        if from < mode_cycle then mode_cycle
+        if from < line_start_cycle then line_start_cycle
+        else if from < mode_cycle then mode_cycle
         else if from < slots_cycle then slots_cycle
         else cycles_per_line
       in
@@ -1439,7 +1472,11 @@ let line_view t y =
       regs = Array.sub t.line_regs (y * reg_count) reg_count;
       palette = Array.sub t.line_pal (y * 16) 16;
       phase = t.line_phase.(y) }
-  else { t with regs = Array.copy t.regs; palette = Array.copy t.palette }
+  else begin
+    let now = { t with regs = Array.copy t.regs; palette = Array.copy t.palette } in
+    start_line now;
+    now
+  end
 
 let same_line_state t a b =
   let seen y = y < max_snap_lines && t.line_seen.(y) in
@@ -1526,6 +1563,10 @@ let write_blink w t =
   State_codec.put_int w t.blink_count;
   State_codec.put_bool w t.phase.odd_field
 
+let write_waiting w t =
+  State_codec.put_int w (List.length t.waiting);
+  List.iter (fun (r, bits) -> State_codec.put_int w r; State_codec.put_int w bits) t.waiting
+
 let write_adjust w t =
   State_codec.put_int w t.phase.down;
   State_codec.put_bool w (Option.is_some t.next_down);
@@ -1599,6 +1640,7 @@ let read_state r t =
   (* And as if R#18 had not changed since the picture got its place. *)
   t.phase <- { t.phase with down = adjust_down t };
   t.next_down <- None;
+  t.waiting <- [];
   fill_all_lines t;
   t.pal_first <- (if State_codec.get_bool r then Some (State_codec.get_int r ~min:0 ~max:255) else None);
   t.addr <- State_codec.get_int r ~min:(0) ~max:16383;
@@ -1638,6 +1680,16 @@ let read_blink r t =
   t.blink_count <- State_codec.get_int r ~min:0 ~max:(10 * 15);
   t.phase <- { t.phase with blink_on; odd_field = State_codec.get_bool r };
   fill_all_lines t
+
+let read_waiting r t =
+  let entry _ =
+    let register = State_codec.get_int r ~min:0 ~max:(reg_count - 1) in
+    let bits = State_codec.get_int r ~min:0 ~max:255 in
+    if bits land lnot (bits_at_line_start register) <> 0 then
+      State_codec.fail "invalid waiting VDP register";
+    (register, bits)
+  in
+  t.waiting <- List.init (State_codec.get_int r ~min:0 ~max:4) entry
 
 let read_adjust r t =
   let down () = State_codec.get_int r ~min:(-7) ~max:8 in

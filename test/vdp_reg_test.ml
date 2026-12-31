@@ -30,6 +30,8 @@ let () =
     | exception Invalid_argument _ -> false
   in
   check "indirect writes past R#46 do not raise" wrote;
+  (* R#0 has bits that count from the start of the line. *)
+  ignore (Vdp.advance t ~cycles:24);
   let after = Vdp.regs t in
   check "R#46 took the first indirect byte" (after.(46) = 0);
   check "R#0 took the byte after the wrap" (after.(0) = 18);

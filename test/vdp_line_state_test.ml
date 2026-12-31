@@ -4,7 +4,9 @@
    1282 틱)에서 걸린다. 같은 구성을 카트 ROM(줄 인터럽트 핸들러가 NOP p 개 뒤에
    R#7 을 쓴다)으로 openMSX 와 이 에뮬레이터에서 돌려 R#7 이 처음 바뀐 줄을
    견줬다: 왼쪽 가장자리 열에서 p = 33, 79, 124 에서 줄이 바뀌는 것이 두
-   쪽 모두 같았다. 여기 시험은 그 두 상수와 줄 묶음 그리기를 Vdp 만으로 고정한다. *)
+   쪽 모두 같았다. 바로 43 사이클에 쓴 값이 그 줄에 들어가는 것은
+   vdp_line_split_openmsx_test 가 견준다. 여기 시험은 그 두 상수와 줄 묶음
+   그리기를 Vdp 만으로 고정한다. *)
 
 let failures = ref 0
 
@@ -47,11 +49,11 @@ let write_r7_at ~line ~cycle v =
   t
 
 let () =
-  let t = write_r7_at ~line:50 ~cycle:42 0x05 in
-  check "a write before cycle 43 reaches the same line" (pixel t 0 49 = col t 10);
-  check "R#7 = 5 from line 50" (pixel t 0 50 = col t 5 && pixel t 255 100 = col t 5);
   let t = write_r7_at ~line:50 ~cycle:43 0x05 in
-  check "a write at cycle 43 misses the line" (pixel t 0 50 = col t 10);
+  check "a write at cycle 43 reaches the same line" (pixel t 0 49 = col t 10);
+  check "R#7 = 5 from line 50" (pixel t 0 50 = col t 5 && pixel t 255 100 = col t 5);
+  let t = write_r7_at ~line:50 ~cycle:44 0x05 in
+  check "a write after cycle 43 misses the line" (pixel t 0 50 = col t 10);
   check "R#7 = 5 from the next line" (pixel t 0 51 = col t 5);
   (* 프레임 끝(줄 0 의 시작)에서 읽은 화면은 이번 프레임이 그린 값이다: 블랭킹
      쪽에서 바꾼 값(다음 프레임 몫)이 아니다. *)
@@ -110,6 +112,14 @@ let () =
   set_reg t 0 0x06; set_reg t 19 100;
   advance t cycles_per_frame;
   check "no line interrupt without IE1" (not (Vdp.int_active t));
+  (* 글자 모드에서는 표시가 9점 뒤에 시작해 240점이라 오른쪽 가장자리가 209
+     사이클(1254 틱)이다. *)
+  let t = Vdp.create () in
+  set_reg t 0 0x10; set_reg t 1 0x50; set_reg t 19 100;
+  advance t ((100 * cycles_per_line) + 208);
+  check "text line interrupt: not before cycle 209" (not (Vdp.int_active t));
+  advance t 1;
+  check "text line interrupt: at cycle 209" (Vdp.int_active t);
   (* 상태를 복원하면 지금 값으로 그린다. *)
   let t = write_r7_at ~line:50 ~cycle:42 0x05 in
   let w = State_codec.writer () in

@@ -9,10 +9,14 @@ let seek t ~write a =
 let data t xs = List.iter (Vdp.io_write t ~port:0x98) xs
 let raw t a = Vdp.vram_read t a
 (* R#8 VR = 1 (64K DRAM wiring), as the BIOS leaves it: at power-on R#8 is 0
-   and the VDP reaches only 0x0000-0x7FFF. R#2 bits 4-0 let every line show. *)
+   and the VDP reaches only 0x0000-0x7FFF. R#2 bits 4-0 let every line show.
+   The mode counts from the start of the line. *)
+let line_start = 24
 let fresh mode =
   let t = Vdp.create () in
-  reg t 8 0x08; reg t 0 mode; reg t 1 0x40; reg t 2 0x1f; t
+  reg t 8 0x08; reg t 0 mode; reg t 1 0x40; reg t 2 0x1f;
+  ignore (Vdp.advance t ~cycles:line_start);
+  t
 let xy t r x = reg t r (x land 255); reg t (r + 1) (x lsr 8)
 let command t ~cmd ~dx ~dy ~nx ~ny ~arg ~color =
   xy t 36 dx; xy t 38 dy; xy t 40 nx; xy t 42 ny;
@@ -52,7 +56,7 @@ let () =
   let third = Vdp.io_read t ~port:0x98 in
   check "read prefetch does not duplicate first byte" (first = 1 && second = 0x10 && third = 0x23);
   (* Mode switches preserve physical VRAM, not a mode-specific shadow. *)
-  reg t 0 0x06; seek t ~write:false 1;
+  reg t 0 0x06; ignore (Vdp.advance t ~cycles:228); seek t ~write:false 1;
   check "SCREEN5 sees SCREEN7 even-bank byte" (Vdp.io_read t ~port:0x98 = 0x23);
   let t = fresh 0x08 in white t;
   seek t ~write:true 0; data t [0x40];
@@ -142,7 +146,7 @@ let () =
   let t = fresh 0x06 in reg t 0 0x16; reg t 19 10;
   (* 줄 인터럽트는 R#19 줄의 오른쪽 가장자리(openMSX getRightBorder = 1282 틱
      = 213.67 사이클)에서 걸린다. *)
-  ignore (Vdp.advance t ~cycles:((10*228) + 213));
+  ignore (Vdp.advance t ~cycles:((10*228) + 213 - line_start));
   check "line interrupt waits for the right edge of line R#19" (not (Vdp.int_active t));
   ignore (Vdp.advance t ~cycles:1);
   check "line interrupt enable is R0 bit4" (Vdp.int_active t);

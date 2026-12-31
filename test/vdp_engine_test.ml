@@ -256,7 +256,7 @@ let () =
 
   let t = filling () in
   reg t 0 0x04;
-  run t cycles_per_line;
+  run t (2 * cycles_per_line);
   check "leaving GRAPHIC 4-7 ends the command" (not (ce t));
   command ~dy:80 ~nx:0 ~ny:1 ~col:0x77 hmmv t;
   check "outside GRAPHIC 4-7 no command starts" (not (ce t));

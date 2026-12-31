@@ -107,6 +107,8 @@ let () =
   let t = Vdp.create () in
   reg t 0 0x06;
   reg t 1 0x40;
+  (* The mode counts from the start of the line. *)
+  ignore (Vdp.advance t ~cycles:24);
   xy t 36 0;
   xy t 38 256;
   xy t 40 2;
@@ -122,6 +124,7 @@ let () =
      folds onto cell 0. *)
   let t = Vdp.create () in
   reg t 0 0x0e;
+  ignore (Vdp.advance t ~cycles:24);
   poke t 0x0001 0x5c;
   check "VR=0 G7: address 1 is cell 0" (cell t 0 = 0x5c && cell t 0x10000 = 0);
 

@@ -68,6 +68,8 @@ let run_mode (label, r0, planar, stride, scenarios, whole) =
   let t = Vdp.create () in
   List.iter (fun (r, v) -> set_reg t r v)
     [ (1, 0x00); (0, r0); (2, 0x1f); (7, 0); (8, 0x0a); (9, 0x80) ];
+  (* The mode counts from the start of the line. *)
+  ignore (Vdp.advance t ~cycles:24);
   List.iter (fun (r, v) -> set_reg t r v)
     [ (32, 0); (33, 0); (34, 0); (35, 0); (36, 0); (37, 0); (38, 0); (39, 0);
       (40, 0); (41, 0); (42, 0); (43, 0); (44, 0); (45, 0); (46, 0x80) ];

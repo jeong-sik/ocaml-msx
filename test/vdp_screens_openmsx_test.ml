@@ -78,6 +78,9 @@ let bands t =
 let problems scene =
   let t = Vdp.create () in
   List.iter (fun (r, v) -> if r <> 1 then reg t r v) scene.regs;
+  (* The mode, and with it the order of the bytes in VRAM, counts from the start
+     of the line. *)
+  ignore (Vdp.advance t ~cycles:24);
   List.iter (fill t) scene.fills;
   reg t 14 0;
   reg t 1 (List.assoc 1 scene.regs);

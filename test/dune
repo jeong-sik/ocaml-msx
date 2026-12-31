@@ -131,6 +131,17 @@
  (libraries vdpcore))
 
 (test
+ (name vdp_line_start_test)
+ (modules vdp_line_start_test)
+ (libraries vdpcore))
+
+(test
+ (name vdp_line_split_openmsx_test)
+ (modules vdp_line_split_openmsx_test)
+ (deps vdp_line_split_openmsx.txt)
+ (libraries msx))
+
+(test
  (name vdp_blink_test)
  (modules vdp_blink_test)
  (libraries vdpcore))

@@ -45,6 +45,8 @@ let is_col t x y c = px t x y = Vdp.palette_rgb t c
 
 let () =
   let t = text2 () in
+  (* The mode counts from the start of the line. *)
+  ignore (Vdp.advance t ~cycles:24);
   check "TEXT2 is the mode" (Vdp.display_mode t = Vdp.Text2);
   check "frame is 512x192" (Vdp.frame_dims t = (512, 192));
   check "frame holds 512x192 pixels" (String.length (Vdp.frame_rgb t) = 512 * 192 * 3);
@@ -94,7 +96,7 @@ let () =
     (is_col scrolled 19 7 15 && is_col scrolled 18 8 4);
   let t = text2 () in
   vram_w t 0 0x41;
-  ignore (Vdp.advance t ~cycles:49);
+  ignore (Vdp.advance t ~cycles:50);
   set_reg t 7 0x25;
   let cycles_per_line = 228 in
   ignore (Vdp.advance t ~cycles:cycles_per_line);

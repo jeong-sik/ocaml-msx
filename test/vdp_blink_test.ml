@@ -23,6 +23,8 @@ let next_frame t = ignore (Vdp.advance t ~cycles:(ntsc_lines * cycles_per_line))
 let pages ?r13 () =
   let t = Vdp.create () in
   List.iter (fun (r, v) -> reg t r v) [ (8, 0x0a); (0, 0x06); (1, 0x40); (2, 0x3f) ];
+  (* The mode counts from the start of the line. *)
+  ignore (Vdp.advance t ~cycles:24);
   poke t 0x0000 0x20;
   poke t 0x8000 0xf0;
   Option.iter (reg t 13) r13;
