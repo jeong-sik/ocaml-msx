@@ -13,35 +13,6 @@ let entries t = t.entries
 let skipped t = t.skipped
 let sha1_hex_len = 40
 
-let mapper_name : Msx.cart_mapper -> string = function
-  | Flat -> "plain"
-  | Ascii8 -> "ascii8"
-  | Ascii16 -> "ascii16"
-  | Konami -> "konami"
-  | Konami_scc -> "konami-scc"
-  | Ascii8_sram -> "koei"
-  | Neo8 -> "neo8"
-  | Neo16 -> "neo16"
-  (* A RAM cartridge has no ROM image, so the database never names it; this is
-     only the label boot.exe prints. *)
-  | Ram64 -> "ram64"
-  (* Neither are the sound cartridges, which have no ROM either. *)
-  | Scc_cart -> "scc-cart"
-  | Scc_plus Snatcher -> "scc+snatcher"
-  | Scc_plus Sd_snatcher -> "scc+sd-snatcher"
-  | Scc_plus Expanded -> "scc+expanded"
-
-let mapper_of_name = function
-  | "plain" -> Some Msx.Flat
-  | "ascii8" -> Some Msx.Ascii8
-  | "ascii16" -> Some Msx.Ascii16
-  | "konami" -> Some Msx.Konami
-  | "konami-scc" -> Some Msx.Konami_scc
-  | "koei" -> Some Msx.Ascii8_sram
-  | "neo8" -> Some Msx.Neo8
-  | "neo16" -> Some Msx.Neo16
-  | _ -> None
-
 (* openMSX RomInfo.cc names and aliases, lowercased, for the types this
    emulator has. KoeiSRAM8 and KoeiSRAM32 both land on the one Koei mapper,
    whose 32KB of battery RAM covers either. *)
@@ -52,6 +23,8 @@ let kind_of_name name =
   | "konami" | "konami4" | "3" -> Mapper Konami
   | "konamiscc" | "scc" | "konami5" | "2" -> Mapper Konami_scc
   | "koeisram8" | "koeisram32" -> Mapper Ascii8_sram
+  | "8kb" | "0" | "generickonami" -> Mapper Generic8
+  | "16kb" | "1" -> Mapper Generic16
   | "neo8" -> Mapper Neo8
   | "neo16" -> Mapper Neo16
   | "mirrored" | "mirrored0000" | "mirrored4000" | "mirrored8000" | "mirroredc000"

@@ -1,6 +1,7 @@
 type t =
   | Memory
   | Cartridge
+  | Cartridge_by_name
   | Disk
   | Fdc
   | Fdc_timed
@@ -32,6 +33,7 @@ type when_absent = Refuse | Fill | From of t
 let name = function
   | Memory -> "memory"
   | Cartridge -> "cartridge"
+  | Cartridge_by_name -> "cartridge-by-name"
   | Disk -> "disk"
   | Fdc -> "fdc"
   | Fdc_timed -> "fdc-timed"
@@ -59,7 +61,7 @@ let name = function
   | Moonsound -> "moonsound"
 
 let all =
-  [ Memory; Cartridge; Disk; Fdc_timed; Ppi; Psg; Bdos; Slot_returns; Slot_return_targets; Z80;
+  [ Memory; Cartridge_by_name; Disk; Fdc_timed; Ppi; Psg; Bdos; Slot_returns; Slot_return_targets; Z80;
     Z80_irq_window; Vdp; Vdp_blink; Vdp_frame; Vdp_waiting; Vdp_sprites; Vdp_engine; Cassette; Rtc; Msx_music; Scc; Slot1; Msx_audio;
     Moonsound ]
 
@@ -70,6 +72,7 @@ let when_absent = function
   (* Sections added since *)
   | Slot_return_targets | Z80_irq_window | Vdp_blink | Vdp_adjust | Vdp_waiting | Vdp_sprites
   | Vdp_command_time -> Fill
+  | Cartridge_by_name -> From Cartridge
   | Fdc_timed -> From Fdc
   | Vdp_frame -> From Vdp_adjust
   | Vdp_engine -> From Vdp_command_time

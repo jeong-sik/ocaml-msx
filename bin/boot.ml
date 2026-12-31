@@ -14,6 +14,7 @@ let disk_warm = ref false
 let rtc_time = ref ""
 let disk_real = ref false
 let cart_mapper = ref ""
+let rom_mappers = List.filter Msx.takes_rom Msx.mappers
 let rom_db = ref ""
 let tap_space : int list ref = ref []
 let tap_keys : (int * Msx.key) list ref = ref []
@@ -173,7 +174,7 @@ let () =
         "  실 디스크 ROM 을 슬롯 3-3 에 (DISK_ROM env 로 경로, 기본 --roms 의 cbios_disk.rom)" );
       ( "--cart-mapper",
         Arg.String (fun s -> cart_mapper := s),
-        "NAME  mapper override: plain|ascii8|ascii16|konami|konami-scc|koei|neo8|neo16" );
+        "NAME  mapper override: " ^ String.concat "|" (List.map Msx.mapper_name rom_mappers) );
       ( "--rom-db",
         Arg.Set_string rom_db,
         "PATH  openMSX softwaredb.xml — 카트 매퍼를 ROM 의 SHA-1 로 찾는다 (없으면 추정)" );
@@ -315,7 +316,7 @@ let () =
       | other -> Printf.ksprintf failwith "unknown --sound-cart %s" other
     in
     Msx.load_cartridge ~mapper t "";
-    Printf.printf "sound cart=%s\n" (Rom_db.mapper_name mapper)
+    Printf.printf "sound cart=%s\n" (Msx.mapper_name mapper)
   end;
   if !cart <> "" then begin
     let rom = read_file !cart in
@@ -334,12 +335,12 @@ let () =
             (None, Printf.sprintf "guess; softwaredb says %S, not emulated" name)
           | None -> (None, "guess; not in softwaredb")))
       | name -> (
-        match Rom_db.mapper_of_name name with
+        match List.find_opt (fun m -> Msx.mapper_name m = name) rom_mappers with
         | Some m -> (Some m, "--cart-mapper")
         | None -> Printf.ksprintf failwith "unknown --cart-mapper %s" name)
     in
     Msx.load_cartridge ?mapper t rom;
-    Printf.printf "cart mapper=%s (%s)\n" (Rom_db.mapper_name (Msx.cart_mapper t)) source
+    Printf.printf "cart mapper=%s (%s)\n" (Msx.mapper_name (Msx.cart_mapper t)) source
   end;
   (if !cas <> "" then
      match Msx.insert_cassette t (read_file !cas) with

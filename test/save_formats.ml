@@ -95,11 +95,27 @@ let with_untimed_fdc state f =
        (fun (name, body) -> if name = "fdc-timed" then ("fdc", fdc_body f) else (name, body))
        (sections state))
 
+(* The section "cartridge" of the first sectioned states, which formats 1-18
+   hold too: it numbered the mappers. No build writes it now
+   (State_section.Cartridge_by_name). *)
+let mapper_numbers =
+  [ ("plain", 0); ("konami", 1); ("konami-scc", 2); ("ascii8", 3); ("ascii16", 4); ("koei", 5);
+    ("ram64", 6); ("neo8", 7); ("neo16", 8); ("scc-cart", 9); ("scc+snatcher", 10);
+    ("scc+sd-snatcher", 11); ("scc+expanded", 12) ]
+
+let numbered_cartridge by_name =
+  let c = cursor by_name in
+  let rom = block c in
+  let sram = block c in
+  let mapper = take c (read_int c) in
+  rom ^ sram ^ int (List.assoc mapper mapper_numbers) ^ rest c
+
 let v18_payload ?(fdc = fdc_at_power_on) state =
   let sections = sections state in
   let body name = List.assoc name sections in
   let part name = cursor (body name) in
-  let memory = part "memory" and cartridge = part "cartridge" and disk = part "disk" in
+  let memory = part "memory" and disk = part "disk" in
+  let cartridge = cursor (numbered_cartridge (body "cartridge-by-name")) in
   let fdc = cursor (fdc_body fdc) and ppi = part "ppi" and psg = part "psg" and bdos = part "bdos" in
   let returns = part "slot-returns" and vdp = part "vdp" and rtc = part "rtc" in
   let out = Buffer.create (String.length state) in

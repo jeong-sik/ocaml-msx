@@ -44,7 +44,8 @@ type t
 
 (** MegaROM cartridge mapper. [Flat] is a plain 16/32KB cart; the others bank
     8KB/16KB windows the way the named hardware does (openMSX RomKonami /
-    RomKonamiSCC / RomAscii8 / RomAscii16 / RomNeo8 / RomNeo16).
+    RomKonamiSCC / RomAscii8 / RomAscii16 / RomGeneric8kB / RomGeneric16kB /
+    RomNeo8 / RomNeo16).
     [Konami_scc] carts also carry the SCC sound chip ({!Scc}), at
     0x9800-0x9FFF while bank 3's register has its low six bits set.
     [Ram64] is the RAM cartridge {!insert_ram_cartridge} plugs in.
@@ -56,8 +57,18 @@ type t
     put at the front of its RAM). The disk interface has slot 3-3 of its
     own, so they stay next to a disk ({!load_disk}, {!boot_disk}). *)
 type cart_mapper =
-  | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Neo8 | Neo16 | Ram64
-  | Scc_cart | Scc_plus of Scc_plus.kind
+  | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Generic8 | Generic16 | Neo8 | Neo16
+  | Ram64 | Scc_cart | Scc_plus of Scc_plus.kind
+
+val mappers : cart_mapper list
+(** Every mapper. *)
+
+val mapper_name : cart_mapper -> string
+(** The name [boot.exe --cart-mapper] takes and saved states hold. *)
+
+val takes_rom : cart_mapper -> bool
+(** Whether {!load_cartridge} plugs a ROM in with it: not for the RAM
+    cartridge, nor for the sound cartridges without a ROM. *)
 
 val create : machine:machine -> t
 (** [create_with ~msx_music:true]: the machine with MSX-MUSIC built in. *)
@@ -103,7 +114,8 @@ val fdc_recent_calls : unit -> (int * int * int * int) array
 val load_cartridge : ?mapper:cart_mapper -> t -> string -> unit
 (** Plug in a cartridge. Without [mapper] the type is guessed from the ROM
     ({!guess_mapper}); pass it to override a wrong guess. ASCII and NEO
-    banks reset to block 0. Konami and Konami SCC reset to blocks 0-3.
+    banks reset to block 0. Konami, Konami SCC and the generic mappers reset
+    to blocks 0-3.
     @raise Invalid_argument for [~mapper:Ram64]: use {!insert_ram_cartridge}. *)
 
 val insert_ram_cartridge : t -> unit
@@ -202,7 +214,8 @@ val cart_mapper : t -> cart_mapper
 val guess_mapper : string -> cart_mapper
 (** Guess a ROM's mapper by counting its bank-register writes. [Flat] for a ROM
     under 64KB, or a 64KB one without an "AB" header at its first byte
-    (openMSX RomFactory). A [Flat] ROM sits where its "AB" header's routine
+    (openMSX RomFactory). A larger one is taken for Konami, Konami SCC, ASCII8
+    or ASCII16, never for another mapper. A [Flat] ROM sits where its "AB" header's routine
     pointers say (0x0000, 0x4000 or 0x8000) and is mirrored over the rest of
     the slot (openMSX RomPlain, type Mirrored). A heuristic — the caller can
     override with [load_cartridge ~mapper]. *)

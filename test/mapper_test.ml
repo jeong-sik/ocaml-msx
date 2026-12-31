@@ -165,20 +165,21 @@ let pages = [ 0x0000; 0x4000; 0x8000; 0xc000 ]
 (* PPI port A = 0xAA: every page on slot 2. 0x00: every page on slot 0. *)
 let all_slot2 t = Msx.port_out t 0xA8 0xAA
 
-(* The state with another mapper code, which follows the ROM and its SRAM in
+(* The state with another mapper name, which follows the ROM and its SRAM in
    the cartridge section. The checksum is recomputed so only the restore's own
    checks can refuse it. *)
-let with_mapper_code state code =
-  let recoded body =
+let with_mapper state name =
+  let renamed body =
     let c = Save_formats.cursor body in
     let rom = Save_formats.block c in
     let sram = Save_formats.block c in
-    ignore (Save_formats.read_int c);
-    rom ^ sram ^ Save_formats.int code ^ Save_formats.rest c
+    ignore (Save_formats.block c);
+    rom ^ sram ^ Save_formats.int (String.length name) ^ name ^ Save_formats.rest c
   in
   Save_formats.of_sections
     (List.map
-       (fun (name, body) -> (name, if name = "cartridge" then recoded body else body))
+       (fun (section, body) ->
+         (section, if section = "cartridge-by-name" then renamed body else body))
        (Save_formats.sections state))
 
 let ram_cart () =
@@ -219,9 +220,14 @@ let ram_cart () =
   let rom = machine () in
   Msx.load_cartridge ~mapper:Msx.Flat rom (synth 4);
   check "ram cart: a forged save keeps a valid checksum"
-    (Result.is_ok (Msx.restore ~state:(with_mapper_code (Msx.serialize rom) 0)));
+    (Result.is_ok (Msx.restore ~state:(with_mapper (Msx.serialize rom) "plain")));
   check "ram cart: a 32KB cart cannot restore as Ram64"
-    (Result.is_error (Msx.restore ~state:(with_mapper_code (Msx.serialize rom) 6)));
+    (Result.is_error (Msx.restore ~state:(with_mapper (Msx.serialize rom) "ram64")));
+  check "a save with another build's mapper names it"
+    (match Msx.restore ~state:(with_mapper (Msx.serialize rom) "another") with
+     | Error e ->
+       e = {|section "cartridge-by-name": cartridge mapper "another"; this build does not know it|}
+     | Ok _ -> false);
   check "ram cart: load_cartridge refuses Ram64"
     (match Msx.load_cartridge ~mapper:Msx.Ram64 (machine ()) (synth 8) with
      | () -> false

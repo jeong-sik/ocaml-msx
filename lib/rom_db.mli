@@ -37,9 +37,3 @@ val kind_of_name : string -> kind
     RomInfo::nameToRomType does, aliases included. Every plain type
     (Mirrored, Normal, Page...) is [Mapper Flat]: where a plain ROM sits
     is {!Msx.load_cartridge}'s business. *)
-
-val mapper_name : Msx.cart_mapper -> string
-(** The name [boot.exe --cart-mapper] takes for a mapper. *)
-
-val mapper_of_name : string -> Msx.cart_mapper option
-(** The inverse of {!mapper_name}. *)

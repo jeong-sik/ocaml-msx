@@ -623,7 +623,7 @@ let machine_sound () =
   check "unplugged, silence" (Array.for_all (( = ) 0) (Array.sub s 1 (Array.length s - 1)))
 
 let machine_rules ?(mapper = Msx.Konami_scc) () =
-  let name = Rom_db.mapper_name mapper in
+  let name = Msx.mapper_name mapper in
   let check what = check (name ^ ": " ^ what) in
   let frames = 30 in
   let run every =

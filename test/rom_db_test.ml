@@ -102,6 +102,8 @@ let () =
       ("KonamiSCC", Msx.Konami_scc); ("SCC", Msx.Konami_scc);
       ("KONAMI5", Msx.Konami_scc); ("2", Msx.Konami_scc);
       ("KoeiSRAM8", Msx.Ascii8_sram); ("KoeiSRAM32", Msx.Ascii8_sram);
+      ("8kB", Msx.Generic8); ("0", Msx.Generic8); ("GenericKonami", Msx.Generic8);
+      ("16kB", Msx.Generic16); ("1", Msx.Generic16);
       ("NEO8", Msx.Neo8); ("neo16", Msx.Neo16);
       ("Mirrored", Msx.Flat); ("MirroredC000", Msx.Flat); ("Normal8000", Msx.Flat);
       ("page23", Msx.Flat); ("Page0123", Msx.Flat); ("64kB", Msx.Flat);
@@ -109,14 +111,7 @@ let () =
   List.iter
     (fun name ->
       check ("not emulated " ^ name) (Rom_db.kind_of_name name = Rom_db.Not_emulated name))
-    [ "ASCII8SRAM8"; "ASCII16SRAM2"; "GenericKonami"; "16kB"; "R-Type"; "" ];
-
-  List.iter
-    (fun m ->
-      check ("name " ^ Rom_db.mapper_name m)
-        (Rom_db.mapper_of_name (Rom_db.mapper_name m) = Some m))
-    [ Msx.Flat; Msx.Ascii8; Msx.Ascii16; Msx.Konami; Msx.Konami_scc; Msx.Ascii8_sram;
-      Msx.Neo8; Msx.Neo16 ];
+    [ "ASCII8SRAM8"; "ASCII16SRAM2"; "R-Type"; "" ];
 
   if !failures > 0 then exit 1;
   print_endline "rom_db_test: all pass"

@@ -46,15 +46,16 @@ let added : (State_section.t * (string * string)) list =
     (Vdp_sprites, Save_formats.("\000\000" ^ int 0 ^ int 0, "\000\001" ^ int 66 ^ int 107)) ]
 
 (* The sections that took the place of an older one: a body of the older
-   that says of these machines what the newer does. *)
-let replaced : (State_section.t * string) list =
-  [ (* no program has used the drive; state_fdc_test has one that did *)
-    (Fdc_timed, Save_formats.(fdc_body fdc_at_power_on));
+   that says of the machine what the newer's body does. *)
+let replaced : (State_section.t * (string -> string)) list =
+  [ (Cartridge_by_name, Save_formats.numbered_cartridge);
+    (* no program has used the drive; state_fdc_test has one that did *)
+    (Fdc_timed, fun _ -> Save_formats.(fdc_body fdc_at_power_on));
     (* how far down this picture is, and no place yet for the next *)
-    (Vdp_frame, Save_formats.(int 0 ^ "\000"));
+    (Vdp_frame, fun _ -> Save_formats.(int 0 ^ "\000"));
     (* the command, the ticks before its first unit, the units to go: none
        runs; vdp_engine_test has one that did *)
-    (Vdp_engine, Save_formats.(int 0 ^ int 0 ^ int 0)) ]
+    (Vdp_engine, fun _ -> Save_formats.(int 0 ^ int 0 ^ int 0)) ]
 
 (* The section [s] with its body changed *)
 let edit s f =
@@ -104,7 +105,7 @@ let () =
            | From older ->
              let body =
                match List.assoc_opt s replaced with
-               | Some body -> body
+               | Some older_body -> older_body (List.assoc n sections)
                | None -> failwith (what ^ ": no test for the section it replaces")
              in
              let old = name older in

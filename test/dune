@@ -74,6 +74,12 @@
  (libraries msx))
 
 (test
+ (name cart_mappers_openmsx_test)
+ (modules cart_mappers_openmsx_test)
+ (deps cart_mappers_openmsx.txt)
+ (libraries msx))
+
+(test
  (name mapper_test)
  (modules mapper_test)
  (libraries msx save_formats))

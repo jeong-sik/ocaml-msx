@@ -6,7 +6,10 @@
 
 type t =
   | Memory  (** RAM, its mapper, the built-in ROMs, the secondary slot register *)
-  | Cartridge  (** the slot 2 cartridge: its bytes, SRAM, mapper and banks *)
+  | Cartridge
+      (** the slot 2 cartridge of the builds that numbered the mappers; read,
+          no longer written *)
+  | Cartridge_by_name  (** the slot 2 cartridge: its bytes, SRAM, mapper and banks *)
   | Disk  (** the floppy image and the disk interface *)
   | Fdc
       (** the WD2793 of the builds whose controller kept no time; read, no
