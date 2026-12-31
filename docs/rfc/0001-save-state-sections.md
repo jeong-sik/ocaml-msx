@@ -165,6 +165,7 @@ val when_absent : section -> when_absent  (* 모든 생성자를 match 로 적�
    - #120: `Fdc_timed` (`From Fdc`. 옛 구역의 레지스터·모터·헤드 위치를 옮기고, 옮기던 섹터는 LOST DATA 로 끝내요)
    - #92: `Cartridge_by_name` (`From Cartridge`. 매퍼를 번호 대신 이름으로 써요. 매퍼를 더하는 PR 끼리 번호가 겹치지 않아요.
      옛 구역의 번호 0~12 는 그대로 읽어요)
+   - #113: `Cartridge_dac` (`Fill`. 없으면 DAC 가 가운데에 있어요. DAC 달린 카트가 아니면 0 만 받아요)
    - #160: 바뀐 `rst30_pending` 인코딩은 그 필드가 든 구역의 새 이름(예: `Return_trap`)으로 써요
    → 확인: 각 PR 에서 시험 1~7 과 그 PR 의 시험 통과.
 

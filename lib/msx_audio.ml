@@ -49,6 +49,13 @@ let adpcm_to_opl = 2
    unit (AY8910.cc): 127/128 x 16000/21000 x 4096 = 65024/21 = 195072/63. *)
 let click_high = 195072 * wide
 
+(* A cartridge's 8-bit DAC per step. openMSX 22.0 scales a step by 256/32768
+   (DACSound8U.cc, SoundDevice's default) and gives a ROM cartridge volume 9000
+   (HardwareConfig::createRomConfig) against the PSG's 21000, whose channel at
+   volume 15 is 4096 here: 63 x 4096 x 9000 / 128 / 21000 = 864. Recorded
+   there, a square wave from 0x00 to 0xFF is 0.854 of a PSG channel's. *)
+let dac_weight = 864 * wide
+
 (* The Moonsound per unit of each side of its FM part (outputs A and B)
    and of its wave part, at a mix level of [m] sixteenths. openMSX 21.0
    gives the Moonsound volume 17000 (share/extensions/moonsound.xml)
@@ -107,6 +114,7 @@ type t = {
   psg : Psg.t;
   mutable psg_next : int;  (** T-state of the next PSG tick *)
   mutable click : int;  (** the key click's level now, in 1/scale units *)
+  mutable dac : int;  (** a cartridge's DAC, in steps from its middle *)
   music : Ym2413.t option;  (** MSX-MUSIC's YM2413, when the machine has one *)
   mutable fmpac : Ym2413.t option;  (** an FM-PAC cartridge's YM2413 *)
   mutable music_next : int;
@@ -221,7 +229,7 @@ let no_moon t =
 
 let adpcm_level = function Some a -> Y8950_adpcm.level a | None -> 0
 
-let create ?music ?fmpac ?y8950 ?scc ?moonsound ~rate ~now ~psg ~click () =
+let create ?music ?fmpac ?y8950 ?scc ?moonsound ?(dac = 0) ~rate ~now ~psg ~click () =
   if rate <= 0 || rate > clock_hz then invalid_arg "Msx_audio.create: need 0 < rate <= 3579545";
   if now < 0 then invalid_arg "Msx_audio.create: negative T-state";
   let index = index_at rate now in
@@ -245,6 +253,7 @@ let create ?music ?fmpac ?y8950 ?scc ?moonsound ~rate ~now ~psg ~click () =
     psg = Psg.create ~tick psg;
     psg_next = (tick + 1) * Psg.tick_cycles;
     click = click_level click;
+    dac;
     music;
     fmpac;
     music_next =
@@ -304,7 +313,7 @@ let finish t =
 let level t =
   (psg_weight * Psg.level t.psg) + (music_weight * t.music_level)
   + (fmpac_weight * t.fmpac_level) + t.click
-  + (t.scc_weight * t.scc_level)
+  + (t.scc_weight * t.scc_level) + (dac_weight * t.dac)
   + (match t.moon with Some m -> m.fm_level + m.wave_level | None -> 0)
   + (if t.y8950_on then y8950_weight * (t.y8950_level + (adpcm_to_opl * t.adpcm_level)) else 0)
 
@@ -380,6 +389,10 @@ let psg_write t ~at r v =
 let click_write t ~at high =
   catch_up t ~at "Msx_audio.click_write";
   t.click <- click_level high
+
+let dac_write t ~at level =
+  catch_up t ~at "Msx_audio.dac_write";
+  t.dac <- level
 
 let scc_write t ~at =
   catch_up t ~at "Msx_audio.scc_write";

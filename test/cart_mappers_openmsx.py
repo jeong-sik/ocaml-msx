@@ -32,6 +32,7 @@ CARTS = [
     ("CrossBlaim", (8, 16)),
     ("WonderKid", (8, 16)),
     ("SuperLodeRunner", (16, 24)),
+    ("Majutsushi", (16, 24)),
 ]
 WITH_SRAM = [
     ("ASCII8SRAM2", (16, 24)),

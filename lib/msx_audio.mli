@@ -60,7 +60,7 @@ type moonsound = {
 
 val create :
   ?music:int array -> ?fmpac:int array -> ?y8950:y8950 -> ?scc:Scc.t * int ->
-  ?moonsound:moonsound -> rate:int -> now:int -> psg:int array -> click:bool -> unit -> t
+  ?moonsound:moonsound -> ?dac:int -> rate:int -> now:int -> psg:int array -> click:bool -> unit -> t
 (** Sound from T-state [now] on. [psg] holds the PSG registers (R#0-R#13
     are read), [click] whether PPI port C bit 7 is high, [music] the 64
     registers of MSX-MUSIC's YM2413 and [fmpac] those of an FM-PAC's; a
@@ -83,7 +83,8 @@ val create :
     the OPL3's outputs A and B weighs 17/21 of a PSG level unit per unit,
     that of the wave part's left and right 17/168, each at the mix level
     of its side (F8h and F9h, 0 dB to -18 dB in 3 dB steps, -3 dB taken
-    as 3/4; openMSX's volumes 17000 and 21000; see msx_audio.ml). The first output sample is the first one that starts at or
+    as 3/4; openMSX's volumes 17000 and 21000; see msx_audio.ml). [dac] is
+    where a cartridge's DAC stands ({!dac_write}), 0 unless given. The first output sample is the first one that starts at or
     after [now]: the one [now] falls inside would cover cycles before sound
     began, and is dropped. Raises [Invalid_argument] unless
     [0 < rate <= clock_hz], [now >= 0], [psg] has at least 14 entries,
@@ -106,6 +107,12 @@ val click_write : t -> at:int -> bool -> unit
 (** [click_write t ~at high]: PPI port C bit 7 is [high] from T-state [at]
     on. Mixes up to [at] first. Raises [Invalid_argument] when [at] is
     before {!position}. *)
+
+val dac_write : t -> at:int -> int -> unit
+(** [dac_write t ~at level]: the 8-bit DAC of a ROM cartridge puts out [level],
+    in steps from its middle (-128..127), from T-state [at] on. A step weighs
+    864/63 of a PSG level unit (openMSX's volumes 9000 and 21000). Mixes up to
+    [at] first. Raises [Invalid_argument] when [at] is before {!position}. *)
 
 val scc_write : t -> at:int -> unit
 (** The SCC's registers change at T-state [at]: mix up to [at] first, then

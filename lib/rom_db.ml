@@ -36,6 +36,7 @@ let kind_of_name name =
   | "crossblaim" -> Mapper Cross_blaim
   | "wonderkid" -> Mapper Wonder_kid
   | "superloderunner" -> Mapper Super_lode_runner
+  | "majutsushi" -> Mapper Majutsushi
   | "neo8" -> Mapper Neo8
   | "neo16" -> Mapper Neo16
   | "mirrored" | "mirrored0000" | "mirrored4000" | "mirrored8000" | "mirroredc000"

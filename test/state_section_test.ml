@@ -35,6 +35,9 @@ let added : (State_section.t * (string * string)) list =
   [ (* no call is pending, so nothing else fits these machines:
        dos1_kernel_test saves one in a call *)
     (Slot_return_targets, Save_formats.(int 0, int 0));
+    (* these machines have no DAC, so nothing else fits them: cart_dac_test
+       saves one that has *)
+    (Cartridge_dac, Save_formats.(int 0, int 0));
     (* whether the last instruction was LD A,I or LD A,R *)
     (Z80_irq_window, ("\000", "\001"));
     (* the blink is ON, the frames left of its period, the field is odd: as in

@@ -80,6 +80,11 @@
  (libraries msx))
 
 (test
+ (name cart_dac_test)
+ (modules cart_dac_test)
+ (libraries msx))
+
+(test
  (name mapper_test)
  (modules mapper_test)
  (libraries msx save_formats))
