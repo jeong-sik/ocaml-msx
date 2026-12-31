@@ -8,7 +8,10 @@ type t =
   | Memory  (** RAM, its mapper, the built-in ROMs, the secondary slot register *)
   | Cartridge  (** the slot 2 cartridge: its bytes, SRAM, mapper and banks *)
   | Disk  (** the floppy image and the disk interface *)
-  | Fdc  (** the WD2793 *)
+  | Fdc
+      (** the WD2793 of the builds whose controller kept no time; read, no
+          longer written *)
+  | Fdc_timed  (** the WD2793, drive A and the command that is running *)
   | Ppi  (** the i8255 and the keyboard matrix it reads *)
   | Psg  (** the PSG's registers and the joystick it reads *)
   | Bdos  (** the BDOS traps: transfer address, open files, console *)

@@ -42,6 +42,12 @@ let added : (State_section.t * (string * string)) list =
     (Vdp_command_time,
      Save_formats.(int 0 ^ int 0 ^ int 0, int 4 ^ int 0 ^ int 0)) ]
 
+(* The sections that took the place of an older one: a body of the older
+   that says of these machines what the newer does. *)
+let replaced : (State_section.t * string) list =
+  [ (* no program has used the drive; state_fdc_test has one that did *)
+    (Fdc_timed, Save_formats.(fdc_body fdc_at_power_on)) ]
+
 (* The section [s] with its body changed *)
 let edit s f =
   List.map (fun (n, body) -> if n = name s then (n, f body) else (n, body))
@@ -62,6 +68,11 @@ let () =
         | Ok r -> check (machine ^ ": " ^ what) (Msx.serialize r = Msx.serialize t)
         | Error e -> failwith (Printf.sprintf "%s: %s: %s" machine what e)
       in
+      let gives what expected state =
+        match Msx.restore ~state with
+        | Ok r -> check what (Msx.serialize r = expected)
+        | Error e -> failwith (Printf.sprintf "%s: %s" what e)
+      in
       same "round trip" state;
       same "sections in another order" (forged List.rev);
       List.iter
@@ -78,19 +89,35 @@ let () =
                | Some bodies -> bodies
                | None -> failwith (what ^ ": no test for what fills it")
              in
-             let gives what expected state =
-               match Msx.restore ~state with
-               | Ok r -> check what (Msx.serialize r = expected)
-               | Error e -> failwith (Printf.sprintf "%s: %s" what e)
-             in
              let having body = forged (edit s (fun _ -> body)) in
              gives (what ^ " left out") (having filled)
                (forged (List.filter (fun (other, _) -> other <> n)));
              gives (what ^ " with another body") (having other) (having other)
-           | From _ ->
-             (* The first such section brings its own case: a state that
-                holds the older one. *)
-             failwith (what ^ ": no test for a section that replaces another"));
+           | From older ->
+             let body =
+               match List.assoc_opt s replaced with
+               | Some body -> body
+               | None -> failwith (what ^ ": no test for the section it replaces")
+             in
+             let old = name older in
+             (* the older section's bodies in this one's place *)
+             let before bodies =
+               forged
+                 (List.concat_map (fun (m, b) ->
+                      if m = n then List.map (fun b -> (old, b)) bodies else [ (m, b) ]))
+             in
+             gives (Printf.sprintf "%s, from section %s" what old) state (before [ body ]);
+             expect (what ^ " and the older one left out")
+               (Printf.sprintf "MSX state has no section %S" old) (before []);
+             expect (what ^ " beside the older one")
+               (Printf.sprintf "MSX state has section %S and %S, which it replaces" n old)
+               (forged (fun all -> all @ [ (old, body) ]));
+             expect (what ^ ", the older one a byte longer")
+               (Printf.sprintf "section %S: trailing data in MSX state" old)
+               (before [ body ^ "\000" ]);
+             expect (what ^ ", the older one a byte shorter")
+               (Printf.sprintf "section %S: truncated MSX state" old)
+               (before [ String.sub body 0 (String.length body - 1) ]));
           expect (what ^ " twice") (Printf.sprintf "MSX state has section %S twice" n)
             (forged (fun all -> all @ List.filter (fun (other, _) -> other = n) all));
           (* Another build's section, as long as this one's: before the

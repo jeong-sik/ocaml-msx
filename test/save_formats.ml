@@ -54,12 +54,53 @@ let of_sections sections =
           (fun (name, body) -> [ int (String.length name); name; int (String.length body); body ])
           sections))
 
-let v18_payload state =
+(* The section "fdc" of the first sectioned states, which formats 3-18 hold
+   too: the controller that kept no time. No build writes it now
+   (State_section.Fdc_timed), so a test that forges one says what it held. *)
+type fdc = {
+  changed : bool;  (* the disk, since the last read of 0x7FFD *)
+  command : int;
+  track : int;
+  sector : int;
+  data : int;
+  side : int;
+  motor : bool;
+  step_out : bool;
+  busy : bool;
+  drq : bool;
+  intrq : bool;
+  buffer : string;  (* the sector being moved *)
+  position : int;
+  side_reg : int;
+  drive_reg : int;
+}
+
+let fdc_at_power_on =
+  { changed = true; command = 0; track = 0; sector = 1; data = 0; side = 0; motor = false;
+    step_out = false; busy = false; drq = false; intrq = false; buffer = String.make 512 '\000';
+    position = 0; side_reg = 0; drive_reg = 0 }
+
+let fdc_body f =
+  let bool b = if b then "\001" else "\000" in
+  String.concat ""
+    [ bool f.changed; int f.command; int f.track; int f.sector; int f.data; int f.side;
+      bool f.motor; bool f.step_out; bool f.busy; bool f.drq; bool f.intrq;
+      int (String.length f.buffer); f.buffer; int f.position; int f.side_reg; int f.drive_reg;
+      bool false (* a flag nothing read *) ]
+
+(* The state as a build whose controller kept no time wrote it *)
+let with_untimed_fdc state f =
+  of_sections
+    (List.map
+       (fun (name, body) -> if name = "fdc-timed" then ("fdc", fdc_body f) else (name, body))
+       (sections state))
+
+let v18_payload ?(fdc = fdc_at_power_on) state =
   let sections = sections state in
   let body name = List.assoc name sections in
   let part name = cursor (body name) in
   let memory = part "memory" and cartridge = part "cartridge" and disk = part "disk" in
-  let fdc = part "fdc" and ppi = part "ppi" and psg = part "psg" and bdos = part "bdos" in
+  let fdc = cursor (fdc_body fdc) and ppi = part "ppi" and psg = part "psg" and bdos = part "bdos" in
   let returns = part "slot-returns" and vdp = part "vdp" and rtc = part "rtc" in
   let out = Buffer.create (String.length state) in
   let add = Buffer.add_string out in

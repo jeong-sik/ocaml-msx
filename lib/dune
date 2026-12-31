@@ -19,6 +19,13 @@
  (libraries state_codec))
 
 (library
+ (name fdccore)
+ (public_name ocaml-msx.fdccore)
+ (wrapped false)
+ (modules wd2793)
+ (libraries state_codec))
+
+(library
  (name lfsr)
  (public_name ocaml-msx.lfsr)
  (wrapped false)
@@ -43,4 +50,4 @@
  (public_name ocaml-msx.msx)
  (wrapped false)
  (modules msx state_section cassette rtc disk_fat12 sha1 rom_db psg msx_audio msx_audio_bios scc scc_plus pac fmpac y8950 y8950_adpcm moonsound ymf278 ymf278_synth)
- (libraries z80core vdpcore state_codec ym2413core oplcore lfsr))
+ (libraries z80core vdpcore fdccore state_codec ym2413core oplcore lfsr))

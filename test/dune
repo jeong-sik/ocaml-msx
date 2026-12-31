@@ -217,12 +217,12 @@
 (test
  (name state_fdc_test)
  (modules state_fdc_test)
- (libraries msx))
+ (libraries msx save_formats))
 
 (test
  (name fdc_write_test)
  (modules fdc_write_test)
- (libraries msx))
+ (libraries msx save_formats))
 
 (test
  (name rom_db_test)
@@ -273,7 +273,7 @@
 (test
  (name fdc_geometry_test)
  (modules fdc_geometry_test)
- (libraries msx))
+ (libraries fdccore))
 
 (test
  (name core_purity_test)
@@ -405,3 +405,8 @@
  (name dos1_kernel_test)
  (modules dos1_kernel_test)
  (libraries msx))
+
+(test
+ (name wd2793_test)
+ (modules wd2793_test)
+ (libraries fdccore state_codec save_formats))
