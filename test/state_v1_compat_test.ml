@@ -13,24 +13,21 @@ let v1_state =
     done) runs;
   Buffer.contents b
 let check name cond = if not cond then failwith name
-let v1_envelope_with_current_layout state =
-  let magic_v2 = "OCAML-MSX\000\002" in
-  let payload_offset = String.length magic_v2 + 16 in
-  let payload = String.sub state payload_offset (String.length state - payload_offset) in
-  "OCAML-MSX\000\001" ^ Digest.string payload ^ payload
+let v1_envelope_with_v18_layout state =
+  Save_formats.wrap ~version:1 (Save_formats.v18_payload state)
 let () =
   let current = Msx.create ~machine:{ram_kb = 64; vram_kb = 128; roms = [""; ""; ""]} in
   Msx.load_disk current (String.make 512 '\000');
-  let current_v3 = Msx.serialize current in
-  let v3_as_v1 = v1_envelope_with_current_layout current_v3 in
+  let current_state = Msx.serialize current in
+  let v18_as_v1 = v1_envelope_with_v18_layout current_state in
   check "re-enveloped fixture has a v1 envelope"
-    (String.sub v3_as_v1 0 11 = "OCAML-MSX\000\001");
+    (String.sub v18_as_v1 0 11 = "OCAML-MSX\000\001");
   (* Since v3 (ocaml-msx #46) a v1 envelope can legally carry only the frozen
-     v1 layout; a current payload under a v1 envelope is corruption, and both
+     v1 layout; a later payload under a v1 envelope is corruption, and both
      decode branches of restore_v1 must reject it loudly instead of silently
      decoding a shifted machine. *)
-  check "v1 envelope carrying a current payload is rejected"
-    (match Msx.restore ~state:v3_as_v1 with Error _ -> true | Ok _ -> false);
+  check "v1 envelope carrying a v18 payload is rejected"
+    (match Msx.restore ~state:v18_as_v1 with Error _ -> true | Ok _ -> false);
   check "fixture is a v1 envelope" (String.sub v1_state 0 11 = "OCAML-MSX\000\001");
   match Msx.restore ~state:v1_state with
   | Error e -> failwith ("v1 checkpoint must restore: " ^ e)
@@ -39,7 +36,8 @@ let () =
     Msx.step t ~frames:3;
     check "restored v1 machine keeps running" (Msx.frame_number t = f0 + 3);
     let s2 = Msx.serialize t in
-    check "re-serialized as current version" (String.sub s2 0 11 = "OCAML-MSX\000\012");
+    check "re-serialized as current version"
+      (String.sub s2 0 11 = "OCAML-MSX\000" ^ String.make 1 (Char.chr State_codec.format));
     (match Msx.restore ~state:s2 with
      | Ok t2 -> check "v2 round trip is stable" (Msx.serialize t2 = s2)
      | Error e -> failwith ("v2 round trip: " ^ e));
@@ -48,9 +46,12 @@ let () =
     check "corrupt v1 still rejected"
       (match Msx.restore ~state:(Bytes.to_string tampered) with Error _ -> true | Ok _ -> false);
     let future = Bytes.of_string s2 in
-    Bytes.set future 10 '\x0d';
+    Bytes.set future 10 (Char.chr (State_codec.format + 1));
     check "unknown format number is named"
       (match Msx.restore ~state:(Bytes.to_string future) with
-       | Error e -> e = "MSX state saved as format 13; this build reads formats 1-12"
+       | Error e ->
+         e
+         = Printf.sprintf "MSX state saved as format %d; this build reads formats 1-%d"
+             (State_codec.format + 1) State_codec.format
        | Ok _ -> false);
     print_endline "state v1 compat: ok"
