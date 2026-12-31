@@ -91,6 +91,15 @@ let parse_tap_keys spec =
       | _ -> Printf.ksprintf failwith "bad --tap-key entry %s" pair)
     (String.split_on_char ',' spec)
 let assert_boot = ref false
+let msx_music = ref true
+let sound_cart = ref ""
+let pac_path = ref ""
+let fmpac_rom = ref ""
+let fmpac_sram = ref ""
+let msx_audio = ref false
+let msx_audio_bios = ref ""
+let moonsound = ref false
+let moonsound_rom = ref ""
 
 let contains_sub hay needle =
   let n = String.length needle and m = String.length hay in
@@ -161,10 +170,10 @@ let () =
         "  720프레임 워밍업 뒤 Disk ROM 2차 호출 재생 (게임 화면 경로)" );
       ( "--disk-real",
         Arg.Set disk_real,
-        "  실 디스크 ROM 코드를 cart 에 (DISK_ROM env 로 경로, 기본 --roms 의 cbios_disk.rom)" );
+        "  실 디스크 ROM 을 슬롯 3-3 에 (DISK_ROM env 로 경로, 기본 --roms 의 cbios_disk.rom)" );
       ( "--cart-mapper",
         Arg.String (fun s -> cart_mapper := s),
-        "NAME  mapper override: plain|ascii8|ascii16|konami|konami-scc|koei" );
+        "NAME  mapper override: plain|ascii8|ascii16|konami|konami-scc|koei|neo8|neo16" );
       ( "--rom-db",
         Arg.Set_string rom_db,
         "PATH  openMSX softwaredb.xml — 카트 매퍼를 ROM 의 SHA-1 로 찾는다 (없으면 추정)" );
@@ -178,6 +187,33 @@ let () =
       ("--watch-mem", Arg.Set_string watch_mem, "A,B,C  RAM 쓰기 감시 (hex, 콤마 구분)");
       ("--frames", Arg.Int (fun n -> frames := n), "N  실행할 프레임");
       ("--roms", Arg.String (fun s -> rom_dir := s), "DIR  C-BIOS roms 디렉터리");
+      ( "--pac",
+        Arg.Set_string pac_path,
+        "PATH  슬롯 1 에 PAC SRAM 카트. openMSX pac.pac 형식, 없으면 빈 SRAM 으로 시작하고 끝날 때 쓴다" );
+      ( "--fmpac",
+        Arg.Set_string fmpac_rom,
+        "ROM  슬롯 1 에 FM-PAC. ROM 은 FM-PAC BIOS(16/32/64KB) — 저장소에 없다" );
+      ( "--fmpac-sram",
+        Arg.Set_string fmpac_sram,
+        "PATH  FM-PAC 의 SRAM 파일 (openMSX pac 형식). 없으면 빈 SRAM 으로 시작하고 끝날 때 쓴다" );
+      ( "--sound-cart",
+        Arg.Set_string sound_cart,
+        "scc|snatcher|sd-snatcher|expanded  슬롯 2 에 ROM 없는 사운드 카트 (빈 SCC, SCC+)" );
+      ( "--msx-audio",
+        Arg.Set msx_audio,
+        "  ROM 없는 MSX-AUDIO(Y8950)를 포트 0xC0·0xC1 에. 슬롯을 차지하지 않는다" );
+      ( "--msx-audio-bios",
+        Arg.Set_string msx_audio_bios,
+        "ROM  MSX-AUDIO BIOS(Panasonic FS-CA1, 128KB)를 슬롯 1 에, Y8950 과 함께. 포트는 BIOS 가 켠다" );
+      ( "--moonsound",
+        Arg.Set moonsound,
+        "  Moonsound(YMF278B)를 꽂는다: FM 부분(OPL3)을 포트 0xC4-0xC7, 웨이브 부분을 0x7E/0x7F 에. 슬롯을 차지하지 않는다" );
+      ( "--moonsound-rom",
+        Arg.Set_string moonsound_rom,
+        "ROM  Moonsound 를 웨이브 ROM(YRW801, 2MB)과 함께 꽂는다 (--moonsound 를 포함한다)" );
+      ( "--no-msx-music",
+        Arg.Clear msx_music,
+        "  MSX-MUSIC 없이 (기본은 --roms 의 cbios_music.rom 을 슬롯 3-1 에)" );
       ("--out", Arg.String (fun s -> out_prefix := s), "PREFIX  덤프 접두어") ]
     (fun _ -> ())
     "boot — C-BIOS 부트";
@@ -187,19 +223,99 @@ let () =
   let roms =
     List.map
       (fun f -> read_file (Filename.concat !rom_dir f))
-      [ "cbios_main_msx2.rom"; "cbios_logo_msx2.rom"; "cbios_sub.rom" ]
+      ([ "cbios_main_msx2.rom"; "cbios_logo_msx2.rom"; "cbios_sub.rom" ]
+       @ if !msx_music then [ "cbios_music.rom" ] else [])
   in
   let t =
-    Msx.create ~machine:{ ram_kb = 512; vram_kb = 128; roms }
+    Msx.create_with ~msx_music:!msx_music ~machine:{ ram_kb = 512; vram_kb = 128; roms }
   in
   if !rtc_time <> "" then Msx.set_rtc_time t (parse_rtc_time !rtc_time);
+  if !msx_audio_bios <> "" then begin
+    if !pac_path <> "" || !fmpac_rom <> "" then
+      failwith "--msx-audio-bios takes slot 1: it cannot be used with --pac or --fmpac";
+    if !msx_audio then failwith "--msx-audio-bios plugs its own MSX-AUDIO: drop --msx-audio";
+    match Msx_audio_bios.create (Bytes.of_string (read_file !msx_audio_bios)) with
+    | Error e -> Printf.ksprintf failwith "--msx-audio-bios %s: %s" !msx_audio_bios e
+    | Ok bios ->
+      Msx.insert_msx_audio ~bios t;
+      print_endline "msx-audio=slot 1, ports 0xC0-0xC3 as the BIOS turns them on"
+  end
+  else if !msx_audio then begin
+    Msx.insert_msx_audio t;
+    print_endline "msx-audio=ports 0xC0-0xC1"
+  end;
+  if !moonsound || !moonsound_rom <> "" then begin
+    let rom =
+      if !moonsound_rom = "" then None
+      else
+        match Ymf278.rom_of_bytes (Bytes.of_string (read_file !moonsound_rom)) with
+        | Ok rom -> Some rom
+        | Error e -> Printf.ksprintf failwith "--moonsound-rom %s: %s" !moonsound_rom e
+    in
+    Msx.insert_moonsound ?rom t;
+    Printf.printf "moonsound=FM on ports 0xC4-0xC7, wave on 0x7E/0x7F, %s\n"
+      (if Option.is_some rom then "YRW801 ROM" else "no wave ROM")
+  end;
   (* [begin..end] bounds the then-branch: without it the [let mapper = .. in]
      swallows every following statement (run loop, prints), so a no-cart boot
      (BIOS only or disk) ran nothing and exited silently. *)
   if !ram_cart then begin
+    (* With a RAM cart, C-BIOS puts the system area (pages 2 and 3) in it;
+       the disk warm-up replay moves those pages to slot 3-2 and strands
+       it. *)
     if !cart <> "" || !disk <> "" then
       failwith "--ram-cart takes slot 2: it cannot be used with --cart or --disk";
     Msx.insert_ram_cartridge t
+  end;
+  (* A SRAM file is read before the run and written after it. A file that
+     is not a PAC file stops the run, so its contents are never replaced. *)
+  let read_sram path =
+    if not (Sys.file_exists path) then Pac.blank_sram ()
+    else
+      match Pac.sram_of_file (read_file path) with
+      | Ok s -> s
+      | Error e -> Printf.ksprintf failwith "--fmpac-sram %s: %s" path e
+  in
+  if !pac_path <> "" && !fmpac_rom <> "" then
+    failwith "--pac and --fmpac both take slot 1";
+  if !fmpac_sram <> "" && !fmpac_rom = "" then failwith "--fmpac-sram needs --fmpac";
+  let sram_out =
+    if !pac_path <> "" then begin
+      let p =
+        if not (Sys.file_exists !pac_path) then Pac.create ()
+        else
+          match Pac.of_file (read_file !pac_path) with
+          | Ok p -> p
+          | Error e -> Printf.ksprintf failwith "--pac %s: %s" !pac_path e
+      in
+      Msx.insert_pac t p;
+      Some (!pac_path, Pac.sram p)
+    end
+    else if !fmpac_rom <> "" then begin
+      let sram = if !fmpac_sram = "" then None else Some (read_sram !fmpac_sram) in
+      match Fmpac.create ?sram (Bytes.of_string (read_file !fmpac_rom)) with
+      | Error e -> Printf.ksprintf failwith "--fmpac %s: %s" !fmpac_rom e
+      | Ok f ->
+        Msx.insert_fmpac t f;
+        Option.map (fun _ -> (!fmpac_sram, Fmpac.sram f)) sram
+    end
+    else None
+  in
+  if !sound_cart <> "" then begin
+    (* The disk interface has slot 3-3 of its own, so a disk game can have
+       a sound cart. *)
+    if !cart <> "" || !ram_cart then
+      failwith "--sound-cart takes slot 2: it cannot be used with --cart or --ram-cart";
+    let mapper : Msx.cart_mapper =
+      match !sound_cart with
+      | "scc" -> Scc_cart
+      | "snatcher" -> Scc_plus Snatcher
+      | "sd-snatcher" -> Scc_plus Sd_snatcher
+      | "expanded" -> Scc_plus Expanded
+      | other -> Printf.ksprintf failwith "unknown --sound-cart %s" other
+    in
+    Msx.load_cartridge ~mapper t "";
+    Printf.printf "sound cart=%s\n" (Rom_db.mapper_name mapper)
   end;
   if !cart <> "" then begin
     let rom = read_file !cart in
@@ -271,6 +387,21 @@ let () =
    Msx.set_trace_from (int_of_string ("0x" ^ String.sub v 0 4)) n
  with Not_found -> ());
   let () = ignore (Msx.ldirvm_log_calls ()) in
+  (* The SRAM file is written when the run ends, registered only now that
+     every argument was taken: a refused run leaves the file alone. at_exit,
+     because --assert-boot ends the run with [exit] before the dumps. The
+     bytes go to a temporary file renamed over the old one, so a run cut
+     short while writing keeps the previous save. *)
+  (match sram_out with
+   | None -> ()
+   | Some (path, sram) ->
+     at_exit (fun () ->
+         let tmp = path ^ ".tmp" in
+         let oc = open_out_bin tmp in
+         output_string oc (Pac.file_of_sram sram);
+         close_out oc;
+         Sys.rename tmp path;
+         Printf.printf "wrote %s\n" path));
   (* 마지막 30개 고유 PC 구간을 남긴다 — 루프 구조 확인용. *)
   let ring = Array.make 64 0 in
   let ridx = ref 0 in
