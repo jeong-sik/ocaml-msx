@@ -15,12 +15,39 @@
  (name vdpcore)
  (public_name ocaml-msx.vdpcore)
  (wrapped false)
- (modules vdp)
+ (modules vdp vdp_slots sprites)
  (libraries state_codec))
+
+(library
+ (name fdccore)
+ (public_name ocaml-msx.fdccore)
+ (wrapped false)
+ (modules wd2793)
+ (libraries state_codec))
+
+(library
+ (name lfsr)
+ (public_name ocaml-msx.lfsr)
+ (wrapped false)
+ (modules lfsr))
+
+(library
+ (name ym2413core)
+ (public_name ocaml-msx.ym2413core)
+ (wrapped false)
+ (modules ym2413 ym2413_tables)
+ (libraries lfsr))
+
+(library
+ (name oplcore)
+ (public_name ocaml-msx.oplcore)
+ (wrapped false)
+ (modules opl opl3 opl_tables)
+ (libraries lfsr))
 
 (library
  (name msx)
  (public_name ocaml-msx.msx)
  (wrapped false)
- (modules msx disk_fat12 sha1 rom_db)
- (libraries z80core vdpcore state_codec))
+ (modules msx state_section cassette rtc disk_fat12 sha1 rom_db psg msx_audio msx_audio_bios scc scc_plus pac fmpac y8950 y8950_adpcm moonsound ymf278 ymf278_synth)
+ (libraries z80core vdpcore fdccore state_codec ym2413core oplcore lfsr))
