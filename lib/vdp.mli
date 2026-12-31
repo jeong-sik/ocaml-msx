@@ -1,9 +1,10 @@
 (** V9938 — TMS9918 호환 표면(텍스트/G1/G2) + 비트맵 렌더(G4~G7), 스프라이트,
     블록 명령(LMMV/HMMV/HMMM/YMMM/LMMM), POINT/SRCH/LINE, CPU 동기 전송
     (LMMC/HMMC/LMCM), 레지스터·VRAM 래치, 팔레트, VBlank·라인 인터럽트.
-    블록 명령은 시작할 때 결과를 VRAM 에 쓰고, CE 만 명령 종류와 줄 상태(표시·
-    스프라이트·VBlank)에 따른 시간 동안 세워 둔다. CPU 동기 전송의 TR 은 항상
-    준비 상태다. *)
+    명령 엔진은 표시가 비워 둔 VRAM 슬롯({!Vdp_slots})마다 한 번씩 읽거나 쓴다.
+    끝날 때까지 CE 가 서 있고, 그 사이 CPU 는 덜 끝난 VRAM 을 본다. CPU 의 VRAM
+    접근은 엔진의 슬롯을 하나 가져간다. CPU 동기 전송은 CPU 의 속도로 가고 TR 은
+    항상 준비 상태다. *)
 
 type t
 
@@ -105,9 +106,14 @@ val read_state : State_codec.reader -> t -> unit
 val write_search_state : State_codec.writer -> t -> unit
 val read_search_state : State_codec.reader -> t -> unit
 
-(** What is left of a running block command: its kind, the ticks before its
-    first unit and the units to go. {!write_state} does not hold it. Read it
-    after {!read_state}, whose CE it is checked against. *)
-val write_command_time : State_codec.writer -> t -> unit
+(** The command the engine runs and how far it is. {!write_state} does not hold
+    it. Read it after {!read_state}, which gives the clock it is checked
+    against. *)
+val write_engine : State_codec.writer -> t -> unit
 
-val read_command_time : State_codec.reader -> t -> unit
+val read_engine : State_codec.reader -> t -> unit
+
+(** The section that builds with an averaged command time saved in its place.
+    They wrote a command's whole result when it started, so nothing of it is
+    left to run. *)
+val read_finished_command : State_codec.reader -> t -> unit

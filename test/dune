@@ -109,8 +109,8 @@
  (libraries vdpcore))
 
 (test
- (name vdp_command_timing_test)
- (modules vdp_command_timing_test)
+ (name vdp_engine_test)
+ (modules vdp_engine_test)
  (libraries vdpcore))
 
 (test

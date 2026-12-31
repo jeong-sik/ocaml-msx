@@ -36,17 +36,16 @@ let added : (State_section.t * (string * string)) list =
        dos1_kernel_test saves one in a call *)
     (Slot_return_targets, Save_formats.(int 0, int 0));
     (* whether the last instruction was LD A,I or LD A,R *)
-    (Z80_irq_window, ("\000", "\001"));
-    (* the command, the ticks before its first unit, the units to go: none
-       runs, and the last one was a YMMM *)
-    (Vdp_command_time,
-     Save_formats.(int 0 ^ int 0 ^ int 0, int 4 ^ int 0 ^ int 0)) ]
+    (Z80_irq_window, ("\000", "\001")) ]
 
 (* The sections that took the place of an older one: a body of the older
    that says of these machines what the newer does. *)
 let replaced : (State_section.t * string) list =
   [ (* no program has used the drive; state_fdc_test has one that did *)
-    (Fdc_timed, Save_formats.(fdc_body fdc_at_power_on)) ]
+    (Fdc_timed, Save_formats.(fdc_body fdc_at_power_on));
+    (* the command, the ticks before its first unit, the units to go: none
+       runs; vdp_engine_test has one that did *)
+    (Vdp_engine, Save_formats.(int 0 ^ int 0 ^ int 0)) ]
 
 (* The section [s] with its body changed *)
 let edit s f =
@@ -107,8 +106,12 @@ let () =
                       if m = n then List.map (fun b -> (old, b)) bodies else [ (m, b) ]))
              in
              gives (Printf.sprintf "%s, from section %s" what old) state (before [ body ]);
-             expect (what ^ " and the older one left out")
-               (Printf.sprintf "MSX state has no section %S" old) (before []);
+             (let neither = what ^ " and the older one left out" in
+              match State_section.when_absent older with
+              | Refuse ->
+                expect neither (Printf.sprintf "MSX state has no section %S" old) (before [])
+              | Fill -> gives neither state (before [])
+              | From _ -> failwith (what ^ ": no test for a line of three sections"));
              expect (what ^ " beside the older one")
                (Printf.sprintf "MSX state has section %S and %S, which it replaces" n old)
                (forged (fun all -> all @ [ (old, body) ]));

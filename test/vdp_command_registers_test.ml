@@ -26,12 +26,28 @@ let set_reg t r v =
   Vdp.io_write t ~port:0x99 v;
   Vdp.io_write t ~port:0x99 (0x80 lor r)
 
+let status t n =
+  set_reg t 15 n;
+  let v = Vdp.io_read t ~port:0x99 in
+  set_reg t 15 0;
+  v
+
+(* CE 가 내려갈 때까지 기다린다. openMSX 에서 돌린 ROM 도 S#2 를 읽으며 기다렸다. *)
+let finish t =
+  while status t 2 land 1 <> 0 do ignore (Vdp.advance t ~cycles:228) done
+
+(* LMMC·HMMC 는 CPU 가 바이트를 보내야 끝난다. *)
+let waits_for_cpu writes =
+  match List.assoc_opt 46 writes with Some cmr -> cmr lsr 4 = 0xb || cmr lsr 4 = 0xf | None -> false
+
 type step =
   | Regs of (int * int) list  (* 레지스터 쓰기, 마지막이 R#46 *)
   | Data of int list          (* R#44 로 보내는 CPU 전송 바이트 *)
 
 let run_step t = function
-  | Regs writes -> List.iter (fun (r, v) -> set_reg t r v) writes
+  | Regs writes ->
+    List.iter (fun (r, v) -> set_reg t r v) writes;
+    if not (waits_for_cpu writes) then finish t
   | Data bytes ->
     set_reg t 17 0xac;
     List.iter (fun b -> Vdp.io_write t ~port:0x9b b) bytes;
@@ -55,6 +71,7 @@ let run_mode (label, r0, planar, stride, scenarios, whole) =
   List.iter (fun (r, v) -> set_reg t r v)
     [ (32, 0); (33, 0); (34, 0); (35, 0); (36, 0); (37, 0); (38, 0); (39, 0);
       (40, 0); (41, 0); (42, 0); (43, 0); (44, 0); (45, 0); (46, 0x80) ];
+  finish t;
   List.iter (fun (_, _, steps, _) -> List.iter (run_step t) steps) scenarios;
   List.iter
     (fun (name, y0, _, digest) ->

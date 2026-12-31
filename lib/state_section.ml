@@ -13,6 +13,7 @@ type t =
   | Z80_irq_window
   | Vdp
   | Vdp_command_time
+  | Vdp_engine
   | Cassette
   | Rtc
   | Msx_music
@@ -38,6 +39,7 @@ let name = function
   | Z80_irq_window -> "z80-irq-window"
   | Vdp -> "vdp"
   | Vdp_command_time -> "vdp-command-time"
+  | Vdp_engine -> "vdp-engine"
   | Cassette -> "cassette"
   | Rtc -> "rtc"
   | Msx_music -> "msx-music"
@@ -48,7 +50,7 @@ let name = function
 
 let all =
   [ Memory; Cartridge; Disk; Fdc_timed; Ppi; Psg; Bdos; Slot_returns; Slot_return_targets; Z80;
-    Z80_irq_window; Vdp; Vdp_command_time; Cassette; Rtc; Msx_music; Scc; Slot1; Msx_audio;
+    Z80_irq_window; Vdp; Vdp_engine; Cassette; Rtc; Msx_music; Scc; Slot1; Msx_audio;
     Moonsound ]
 
 let when_absent = function
@@ -58,6 +60,7 @@ let when_absent = function
   (* Sections added since *)
   | Slot_return_targets | Z80_irq_window | Vdp_command_time -> Fill
   | Fdc_timed -> From Fdc
+  | Vdp_engine -> From Vdp_command_time
 
 let write body =
   let w = State_codec.writer () in
