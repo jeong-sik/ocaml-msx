@@ -9,12 +9,67 @@ let vlog = ref false
 let watch_mem = ref ""
 let cart = ref ""
 let disk = ref ""
+let ram_cart = ref false
 let disk_warm = ref false
+let rtc_time = ref ""
 let disk_real = ref false
 let cart_mapper = ref ""
+let rom_mappers = List.filter Msx.takes_rom Msx.mappers
+let rom_db = ref ""
 let tap_space : int list ref = ref []
 let tap_keys : (int * Msx.key) list ref = ref []
 let tap_key_spec = ref ""
+
+(* --swap-disk F:PATH puts another disk image in the drive at frame F, the way
+   a player does when a game asks for its second disk. *)
+let swaps : (int * string) list ref = ref []
+
+let parse_swap spec =
+  match String.index_opt spec ':' with
+  | Some i ->
+    (int_of_string (String.sub spec 0 i),
+     String.sub spec (i + 1) (String.length spec - i - 1))
+  | None -> Printf.ksprintf failwith "bad --swap-disk %s (F:PATH)" spec
+let cas = ref ""
+
+(* --type F:TEXT presses each character for [type_hold] frames, one
+   character every [type_period] frames from frame F. A capital letter or
+   a shifted character presses SHIFT with its key (international layout);
+   CR or LF is RETURN.
+   The BIOS reads the keyboard every third interrupt, 3.6 frames apart at
+   50 Hz, so a press and a release each last longer than that. *)
+let type_period = 10
+let type_hold = 5
+let typed : (int * Msx.key * bool) list ref = ref []
+
+let shifted =
+  [ ('!', '1'); ('@', '2'); ('#', '3'); ('$', '4'); ('%', '5'); ('^', '6');
+    ('&', '7'); ('*', '8'); ('(', '9'); (')', '0'); ('_', '-'); ('+', '=');
+    ('|', '\\'); ('{', '['); ('}', ']'); (':', ';'); ('"', '\''); ('~', '`');
+    ('<', ','); ('>', '.'); ('?', '/') ]
+
+let keys_of_char = function
+  | '\r' | '\n' -> [ Msx.Return ]
+  | 'A' .. 'Z' as c -> [ Msx.Shift; Msx.Char c ]
+  | c -> (
+    match List.assoc_opt c shifted with
+    | Some base -> [ Msx.Shift; Msx.Char base ]
+    | None -> [ Msx.Char c ])
+
+let parse_type spec =
+  match String.index_opt spec ':' with
+  | None -> Printf.ksprintf failwith "bad --type %s: expected F:TEXT" spec
+  | Some i ->
+    let start = int_of_string (String.sub spec 0 i) in
+    let text = String.sub spec (i + 1) (String.length spec - i - 1) in
+    List.concat
+      (List.mapi
+         (fun n c ->
+           let f = start + (n * type_period) in
+           let keys = keys_of_char c in
+           List.map (fun k -> (f, k, true)) keys
+           @ List.map (fun k -> (f + type_hold, k, false)) keys)
+         (List.of_seq (String.to_seq text)))
 
 let key_of_name = function
   | "up" -> Msx.Up | "down" -> Msx.Down
@@ -37,6 +92,15 @@ let parse_tap_keys spec =
       | _ -> Printf.ksprintf failwith "bad --tap-key entry %s" pair)
     (String.split_on_char ',' spec)
 let assert_boot = ref false
+let msx_music = ref true
+let sound_cart = ref ""
+let pac_path = ref ""
+let fmpac_rom = ref ""
+let fmpac_sram = ref ""
+let msx_audio = ref false
+let msx_audio_bios = ref ""
+let moonsound = ref false
+let moonsound_rom = ref ""
 
 let contains_sub hay needle =
   let n = String.length needle and m = String.length hay in
@@ -56,6 +120,26 @@ let count_nonblack rgb =
     rgb;
   !n
 
+(* --rtc-time: "host" reads the host's local clock; a fixed
+   YYYY-MM-DDTHH:MM:SS keeps runs repeatable. *)
+let parse_rtc_time spec =
+  let host () =
+    let tm = Unix.localtime (Unix.time ()) in
+    Rtc.time ~year:(tm.tm_year + 1900) ~month:(tm.tm_mon + 1) ~day:tm.tm_mday
+      ~hour:tm.tm_hour ~minute:tm.tm_min ~second:tm.tm_sec
+  in
+  let fixed () =
+    match
+      Scanf.sscanf_opt spec "%4d-%2d-%2dT%2d:%2d:%2d%!"
+        (fun year month day hour minute second -> Rtc.time ~year ~month ~day ~hour ~minute ~second)
+    with
+    | Some result -> result
+    | None -> Error "expected host or YYYY-MM-DDTHH:MM:SS"
+  in
+  match (if spec = "host" then host () else fixed ()) with
+  | Ok time -> time
+  | Error e -> Printf.ksprintf failwith "--rtc-time %s: %s" spec e
+
 let read_file p =
   let ic = open_in_bin p in
   let n = in_channel_length ic in
@@ -69,17 +153,31 @@ let () =
       ("--assert-boot", Arg.Set assert_boot, "  부트 완주 판정 (로고 렌더 + No cartridge), 어긋나면 exit 1");
       ("--cart", Arg.Set_string cart, "PATH  카트리지 ROM — 슬롯2 페이지1 에.");
       ("--disk", Arg.Set_string disk, "PATH  플로피 이미지(.dsk) — 드라이브 A.");
+      ( "--ram-cart",
+        Arg.Set ram_cart,
+        "  슬롯 2 에 64KB RAM 카트 (openMSX -extb ram64k). --cart·--disk 와 같이 못 쓴다." );
+      ( "--rtc-time",
+        Arg.Set_string rtc_time,
+        "host|YYYY-MM-DDTHH:MM:SS  RTC 시작 시각 (없으면 00-00-00 00:00:00)" );
+      ("--cas", Arg.Set_string cas, "PATH  카세트 이미지(.cas) — 감아 둔 채 넣는다.");
+      ( "--type",
+        Arg.String (fun spec -> typed := !typed @ parse_type spec),
+        "F:TEXT  프레임 F 부터 글자를 친다 (10프레임마다 한 글자, 5프레임 누름)" );
+      ( "--swap-disk",
+        Arg.String (fun spec -> swaps := !swaps @ [ parse_swap spec ]),
+        "F:PATH  프레임 F 에 드라이브 A 의 디스크를 PATH 로 갈아 끼운다 (여러 번 가능)" );
       ( "--disk-warm",
         Arg.Set disk_warm,
         "  720프레임 워밍업 뒤 Disk ROM 2차 호출 재생 (게임 화면 경로)" );
       ( "--disk-real",
         Arg.Set disk_real,
-        "  실 디스크 ROM 코드를 cart 에 (DISK_ROM env 로 경로, 기본 cbios_disk)" );
+        "  실 디스크 ROM 을 슬롯 3-3 에 (DISK_ROM env 로 경로, 기본 --roms 의 cbios_disk.rom)" );
       ( "--cart-mapper",
         Arg.String (fun s -> cart_mapper := s),
-        "NAME  mapper override: plain|ascii8|ascii16|konami|konami-scc|generic8|generic16|\
-         ascii8sram2|ascii8sram8|koeisram32|wizardry|ascii16sram2|ascii16sram8|r-type|harryfox|\
-         crossblaim|wonderkid|superloderunner" );
+        "NAME  mapper override: " ^ String.concat "|" (List.map Msx.mapper_name rom_mappers) );
+      ( "--rom-db",
+        Arg.Set_string rom_db,
+        "PATH  openMSX softwaredb.xml — 카트 매퍼를 ROM 의 SHA-1 로 찾는다 (없으면 추정)" );
       ( "--tap-key",
         Arg.String (fun spec -> tap_key_spec := spec),
         "F:KEY[,F:KEY..]  해당 프레임에 키 탭 (space/return/up/.../shift/a)" );
@@ -90,47 +188,179 @@ let () =
       ("--watch-mem", Arg.Set_string watch_mem, "A,B,C  RAM 쓰기 감시 (hex, 콤마 구분)");
       ("--frames", Arg.Int (fun n -> frames := n), "N  실행할 프레임");
       ("--roms", Arg.String (fun s -> rom_dir := s), "DIR  C-BIOS roms 디렉터리");
+      ( "--pac",
+        Arg.Set_string pac_path,
+        "PATH  슬롯 1 에 PAC SRAM 카트. openMSX pac.pac 형식, 없으면 빈 SRAM 으로 시작하고 끝날 때 쓴다" );
+      ( "--fmpac",
+        Arg.Set_string fmpac_rom,
+        "ROM  슬롯 1 에 FM-PAC. ROM 은 FM-PAC BIOS(16/32/64KB) — 저장소에 없다" );
+      ( "--fmpac-sram",
+        Arg.Set_string fmpac_sram,
+        "PATH  FM-PAC 의 SRAM 파일 (openMSX pac 형식). 없으면 빈 SRAM 으로 시작하고 끝날 때 쓴다" );
+      ( "--sound-cart",
+        Arg.Set_string sound_cart,
+        "scc|snatcher|sd-snatcher|expanded  슬롯 2 에 ROM 없는 사운드 카트 (빈 SCC, SCC+)" );
+      ( "--msx-audio",
+        Arg.Set msx_audio,
+        "  ROM 없는 MSX-AUDIO(Y8950)를 포트 0xC0·0xC1 에. 슬롯을 차지하지 않는다" );
+      ( "--msx-audio-bios",
+        Arg.Set_string msx_audio_bios,
+        "ROM  MSX-AUDIO BIOS(Panasonic FS-CA1, 128KB)를 슬롯 1 에, Y8950 과 함께. 포트는 BIOS 가 켠다" );
+      ( "--moonsound",
+        Arg.Set moonsound,
+        "  Moonsound(YMF278B)를 꽂는다: FM 부분(OPL3)을 포트 0xC4-0xC7, 웨이브 부분을 0x7E/0x7F 에. 슬롯을 차지하지 않는다" );
+      ( "--moonsound-rom",
+        Arg.Set_string moonsound_rom,
+        "ROM  Moonsound 를 웨이브 ROM(YRW801, 2MB)과 함께 꽂는다 (--moonsound 를 포함한다)" );
+      ( "--no-msx-music",
+        Arg.Clear msx_music,
+        "  MSX-MUSIC 없이 (기본은 --roms 의 cbios_music.rom 을 슬롯 3-1 에)" );
       ("--out", Arg.String (fun s -> out_prefix := s), "PREFIX  덤프 접두어") ]
     (fun _ -> ())
     "boot — C-BIOS 부트";
+  let env_on name = match Sys.getenv_opt name with Some v -> v <> "" | None -> false in
+  Msx.set_fdc_trace (env_on "FDC_TRACE");
+  Msx.set_ppi_trace (env_on "PPI_TRACE");
   let roms =
     List.map
       (fun f -> read_file (Filename.concat !rom_dir f))
-      [ "cbios_main_msx2.rom"; "cbios_logo_msx2.rom"; "cbios_sub.rom" ]
+      ([ "cbios_main_msx2.rom"; "cbios_logo_msx2.rom"; "cbios_sub.rom" ]
+       @ if !msx_music then [ "cbios_music.rom" ] else [])
   in
   let t =
-    Msx.create ~machine:{ ram_kb = 512; vram_kb = 128; roms }
+    Msx.create_with ~msx_music:!msx_music ~machine:{ ram_kb = 512; vram_kb = 128; roms }
   in
+  if !rtc_time <> "" then Msx.set_rtc_time t (parse_rtc_time !rtc_time);
+  if !msx_audio_bios <> "" then begin
+    if !pac_path <> "" || !fmpac_rom <> "" then
+      failwith "--msx-audio-bios takes slot 1: it cannot be used with --pac or --fmpac";
+    if !msx_audio then failwith "--msx-audio-bios plugs its own MSX-AUDIO: drop --msx-audio";
+    match Msx_audio_bios.create (Bytes.of_string (read_file !msx_audio_bios)) with
+    | Error e -> Printf.ksprintf failwith "--msx-audio-bios %s: %s" !msx_audio_bios e
+    | Ok bios ->
+      Msx.insert_msx_audio ~bios t;
+      print_endline "msx-audio=slot 1, ports 0xC0-0xC3 as the BIOS turns them on"
+  end
+  else if !msx_audio then begin
+    Msx.insert_msx_audio t;
+    print_endline "msx-audio=ports 0xC0-0xC1"
+  end;
+  if !moonsound || !moonsound_rom <> "" then begin
+    let rom =
+      if !moonsound_rom = "" then None
+      else
+        match Ymf278.rom_of_bytes (Bytes.of_string (read_file !moonsound_rom)) with
+        | Ok rom -> Some rom
+        | Error e -> Printf.ksprintf failwith "--moonsound-rom %s: %s" !moonsound_rom e
+    in
+    Msx.insert_moonsound ?rom t;
+    Printf.printf "moonsound=FM on ports 0xC4-0xC7, wave on 0x7E/0x7F, %s\n"
+      (if Option.is_some rom then "YRW801 ROM" else "no wave ROM")
+  end;
   (* [begin..end] bounds the then-branch: without it the [let mapper = .. in]
      swallows every following statement (run loop, prints), so a no-cart boot
      (BIOS only or disk) ran nothing and exited silently. *)
-  if !cart <> "" then begin
-    let mapper = match !cart_mapper with
-      | "plain" -> Some Msx.Flat
-      | "ascii8" -> Some Msx.Ascii8
-      | "ascii16" -> Some Msx.Ascii16
-      | "konami" -> Some Msx.Konami
-      | "konami-scc" -> Some Msx.Konami_scc
-      | "ascii8sram2" -> Some (Msx.Ascii8_sram Ascii8_2kb)
-      | "ascii8sram8" -> Some (Msx.Ascii8_sram Ascii8_8kb)
-      | "koeisram32" -> Some (Msx.Ascii8_sram Koei)
-      | "wizardry" -> Some (Msx.Ascii8_sram Wizardry)
-      | "ascii16sram2" -> Some (Msx.Ascii16_sram Ascii16_2kb)
-      | "ascii16sram8" -> Some (Msx.Ascii16_sram Ascii16_8kb)
-      | "generic8" -> Some Msx.Generic8
-      | "generic16" -> Some Msx.Generic16
-      | "r-type" -> Some Msx.R_type
-      | "harryfox" -> Some Msx.Harry_fox
-      | "crossblaim" -> Some Msx.Cross_blaim
-      | "wonderkid" -> Some Msx.Wonder_kid
-      | "superloderunner" -> Some Msx.Super_lode_runner
-      | "" -> None
-      | other -> Printf.ksprintf failwith "unknown --cart-mapper %s" other
-    in
-    Msx.load_cartridge ?mapper t (read_file !cart)
+  if !ram_cart then begin
+    (* With a RAM cart, C-BIOS puts the system area (pages 2 and 3) in it;
+       the disk warm-up replay moves those pages to slot 3-2 and strands
+       it. *)
+    if !cart <> "" || !disk <> "" then
+      failwith "--ram-cart takes slot 2: it cannot be used with --cart or --disk";
+    Msx.insert_ram_cartridge t
   end;
+  (* A SRAM file is read before the run and written after it. A file that
+     is not a PAC file stops the run, so its contents are never replaced. *)
+  let read_sram path =
+    if not (Sys.file_exists path) then Pac.blank_sram ()
+    else
+      match Pac.sram_of_file (read_file path) with
+      | Ok s -> s
+      | Error e -> Printf.ksprintf failwith "--fmpac-sram %s: %s" path e
+  in
+  if !pac_path <> "" && !fmpac_rom <> "" then
+    failwith "--pac and --fmpac both take slot 1";
+  if !fmpac_sram <> "" && !fmpac_rom = "" then failwith "--fmpac-sram needs --fmpac";
+  let sram_out =
+    if !pac_path <> "" then begin
+      let p =
+        if not (Sys.file_exists !pac_path) then Pac.create ()
+        else
+          match Pac.of_file (read_file !pac_path) with
+          | Ok p -> p
+          | Error e -> Printf.ksprintf failwith "--pac %s: %s" !pac_path e
+      in
+      Msx.insert_pac t p;
+      Some (!pac_path, Pac.sram p)
+    end
+    else if !fmpac_rom <> "" then begin
+      let sram = if !fmpac_sram = "" then None else Some (read_sram !fmpac_sram) in
+      match Fmpac.create ?sram (Bytes.of_string (read_file !fmpac_rom)) with
+      | Error e -> Printf.ksprintf failwith "--fmpac %s: %s" !fmpac_rom e
+      | Ok f ->
+        Msx.insert_fmpac t f;
+        Option.map (fun _ -> (!fmpac_sram, Fmpac.sram f)) sram
+    end
+    else None
+  in
+  if !sound_cart <> "" then begin
+    (* The disk interface has slot 3-3 of its own, so a disk game can have
+       a sound cart. *)
+    if !cart <> "" || !ram_cart then
+      failwith "--sound-cart takes slot 2: it cannot be used with --cart or --ram-cart";
+    let mapper : Msx.cart_mapper =
+      match !sound_cart with
+      | "scc" -> Scc_cart
+      | "snatcher" -> Scc_plus Snatcher
+      | "sd-snatcher" -> Scc_plus Sd_snatcher
+      | "expanded" -> Scc_plus Expanded
+      | other -> Printf.ksprintf failwith "unknown --sound-cart %s" other
+    in
+    Msx.load_cartridge ~mapper t "";
+    Printf.printf "sound cart=%s\n" (Msx.mapper_name mapper)
+  end;
+  if !cart <> "" then begin
+    let rom = read_file !cart in
+    (* Like openMSX: an explicit mapper wins, then the software database,
+       then the guess from the code. The line says which one picked it. *)
+    let mapper, source =
+      match !cart_mapper with
+      | "" when !rom_db = "" -> (None, "guess")
+      | "" -> (
+        match Rom_db.parse (read_file !rom_db) with
+        | Error m -> Printf.ksprintf failwith "--rom-db %s: %s" !rom_db m
+        | Ok db -> (
+          match Rom_db.find db rom with
+          | Some (Mapper m) -> (Some m, "softwaredb")
+          | Some (Not_emulated name) ->
+            (None, Printf.sprintf "guess; softwaredb says %S, not emulated" name)
+          | None -> (None, "guess; not in softwaredb")))
+      | name -> (
+        match List.find_opt (fun m -> Msx.mapper_name m = name) rom_mappers with
+        | Some m -> (Some m, "--cart-mapper")
+        | None -> Printf.ksprintf failwith "unknown --cart-mapper %s" name)
+    in
+    Msx.load_cartridge ?mapper t rom;
+    Printf.printf "cart mapper=%s (%s)\n" (Msx.mapper_name (Msx.cart_mapper t)) source
+  end;
+  (if !cas <> "" then
+     match Msx.insert_cassette t (read_file !cas) with
+     | Ok () -> ()
+     | Error e -> Printf.ksprintf failwith "--cas %s: %s" !cas e);
   if !disk <> "" then begin
-    Msx.load_disk ~interface_rom:(not !disk_warm) ~real_rom:!disk_real t (read_file !disk);
+    let disk_rom =
+      if not !disk_real then None
+      else begin
+        let path =
+          match Sys.getenv_opt "DISK_ROM" with
+          | Some path -> path
+          | None -> Filename.concat !rom_dir "cbios_disk.rom"
+        in
+        match Msx.disk_rom_of_string (read_file path) with
+        | Ok rom -> Some rom
+        | Error e -> Printf.ksprintf failwith "--disk-real %s: %s" path e
+      end
+    in
+    Msx.load_disk ~interface_rom:(not !disk_warm) ?disk_rom t (read_file !disk);
     if !tap_key_spec <> "" then tap_keys := parse_tap_keys !tap_key_spec;
   Msx.set_disk_call_log true
   end;
@@ -158,6 +388,21 @@ let () =
    Msx.set_trace_from (int_of_string ("0x" ^ String.sub v 0 4)) n
  with Not_found -> ());
   let () = ignore (Msx.ldirvm_log_calls ()) in
+  (* The SRAM file is written when the run ends, registered only now that
+     every argument was taken: a refused run leaves the file alone. at_exit,
+     because --assert-boot ends the run with [exit] before the dumps. The
+     bytes go to a temporary file renamed over the old one, so a run cut
+     short while writing keeps the previous save. *)
+  (match sram_out with
+   | None -> ()
+   | Some (path, sram) ->
+     at_exit (fun () ->
+         let tmp = path ^ ".tmp" in
+         let oc = open_out_bin tmp in
+         output_string oc (Pac.file_of_sram sram);
+         close_out oc;
+         Sys.rename tmp path;
+         Printf.printf "wrote %s\n" path));
   (* 마지막 30개 고유 PC 구간을 남긴다 — 루프 구조 확인용. *)
   let ring = Array.make 64 0 in
   let ridx = ref 0 in
@@ -183,6 +428,18 @@ let () =
           if !ridx = f then ignore (Msx.set_key t k ~pressed:true);
           if !ridx = f + 5 then ignore (Msx.set_key t k ~pressed:false))
         !tap_keys;
+      List.iter
+        (fun (f, path) ->
+          if !ridx = f then
+            match Msx.change_disk t (In_channel.with_open_bin path In_channel.input_all) with
+            | Ok () -> ()
+            | Error e -> Printf.ksprintf failwith "--swap-disk %s: %s" path e)
+        !swaps;
+      List.iter
+        (fun (f, k, down) ->
+          if !ridx = f && not (Msx.set_key t k ~pressed:down) then
+            failwith "--type: a character has no key on the international layout")
+        !typed;
       ring.(!ridx land 63) <- Msx.dump_pc t;
       incr ridx;
       let dlo, dhi =
@@ -412,6 +669,7 @@ let () =
        (List.filter (fun (p, _, _) -> p = 0x99 || p = 0x98 || p = 0x9B)
           (Msx.vdp_write_log t)));
   let oc = open_out_bin (!out_prefix ^ ".ppm") in
-  Printf.fprintf oc "P6\n256 192\n255\n%s" rgb;
+  let frame_w, frame_h = Msx.frame_dims t in
+  Printf.fprintf oc "P6\n%d %d\n255\n%s" frame_w frame_h rgb;
   close_out oc;
   Printf.printf "wrote %s.ppm\n" !out_prefix
