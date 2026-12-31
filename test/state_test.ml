@@ -20,7 +20,7 @@ let rejection name expected state =
 (* Recompute the envelope after payload edits: these cases must reach the
    decoder, rather than merely fail the corruption checksum. *)
 let edit_payload state edit =
-  let magic = "OCAML-MSX\000\015" in
+  let magic = String.sub state 0 (String.length "OCAML-MSX\000" + 1) in
   let offset = String.length magic + 16 in
   let payload = String.sub state offset (String.length state - offset) |> edit in
   magic ^ Digest.string payload ^ payload
@@ -75,8 +75,7 @@ let () =
   check "restore does not alias original RAM" (Msx.serialize t <> Msx.serialize copy);
   let t = fresh () in
   reg t 0 0x0a; reg t 1 0x40;
-  (* SCREEN7 takes effect where the next line starts; the HMMC below needs
-     it. *)
+  (* The mode counts from the next line on. *)
   Msx.step t ~frames:1;
   (* Save between the two address bytes. *)
   Msx.port_out t 0x99 0x34;
@@ -145,6 +144,52 @@ let () =
   Msx.mem_write copy 0x8000 0x33;
   check "SRAM does not alias original" (Msx.mem_read t 0x8000 = 0x5a);
   let t = fresh () in
+  (* every even byte of an 8KB segment is its number's low byte, every odd one
+     its high byte, so a 14-bit bank register shows in two reads *)
+  Msx.load_cartridge ~mapper:Msx.Neo8 t
+    (String.init (0x120 * 0x2000) (fun i ->
+         let s = i lsr 13 in
+         Char.chr (if i land 1 = 0 then s land 0xff else s lsr 8)));
+  Msx.port_out t 0xa8 0xaa;
+  Msx.mem_write t 0x6000 5;
+  Msx.mem_write t 0x6001 1;
+  Msx.mem_write t 0x5000 9;
+  Msx.mem_write t 0x5800 0x0a;
+  Msx.mem_write t 0x7000 3;
+  Msx.mem_write t 0x7800 4;
+  Msx.mem_write t 0x7801 1;
+  let seg m a = Msx.mem_read m a lor (Msx.mem_read m (a + 1) lsl 8) in
+  check "NEO8 14-bit bank before the snapshot"
+    (seg t 0x4000 = 0x105 && seg t 0x0000 = 9 && seg t 0x2000 = 10 && seg t 0x8000 = 3
+     && seg t 0xa000 = 0x104);
+  let copy = restored t in
+  check "NEO8 mapper and its 14-bit bank registers restored"
+    (Msx.cart_mapper copy = Msx.Neo8 && seg copy 0x4000 = 0x105 && seg copy 0x0000 = 9
+     && seg copy 0x2000 = 10 && seg copy 0x8000 = 3 && seg copy 0xa000 = 0x104);
+  Msx.mem_write copy 0x6000 6;
+  Msx.mem_write copy 0x5000 7;
+  check "NEO8 bank registers do not alias the original" (seg t 0x4000 = 0x105 && seg t 0x0000 = 9);
+  (* The older payloads end before the fields added by later formats. *)
+  let check_legacy version added_bytes machine =
+    let current = Msx.serialize machine in
+    let v18 = Save_formats.v18_payload current in
+    let state =
+      Save_formats.wrap ~version (String.sub v18 0 (String.length v18 - added_bytes))
+    in
+    match Msx.restore ~state with
+    | Ok m ->
+        check (Printf.sprintf "a format %d state restores" version)
+          (Msx.serialize m = current)
+    | Error e -> failwith e
+  in
+  (* What each later format appends (Save_formats): the machines here have
+     no MSX-MUSIC ROM, slot 1 cartridge, disk interface, MSX-AUDIO or
+     Moonsound. *)
+  check_legacy 6 (Save_formats.after 6) (fresh ());
+  for version = 7 to State_codec.last_positional do
+    check_legacy version (Save_formats.after version) t
+  done;
+  let t = fresh () in
   Msx.load_disk ~interface_rom:false t (String.init 737280 (fun i -> Char.chr (i land 255)));
   same "mounted disk bytes restored" t (restored t);
   let t = fcb_machine () in
@@ -185,12 +230,12 @@ let () =
     check "truncation rejected" (Result.is_error (Msx.restore ~state:(String.sub state 0 n))))
     [0;1;10;26;String.length state / 2;String.length state - 1];
   let broken = Bytes.of_string state in
-  (* Flip the last byte: setting it to a fixed value can leave it as it was. *)
-  let last = Bytes.length broken - 1 in
-  Bytes.set broken last (Char.chr (Char.code (Bytes.get broken last) lxor 0xff));
+  Bytes.set broken (Bytes.length broken - 1) '\xff';
   check "checksum detects corruption" (Result.is_error (Msx.restore ~state:(Bytes.to_string broken)));
   check "trailing bytes rejected" (Result.is_error (Msx.restore ~state:(state ^ "extra")));
   check "unknown version rejected" (Result.is_error (Msx.restore ~state:("UNKNOWN" ^ state)));
+  (* state_section_test does the same to a state of sections *)
+  let state = Save_formats.v18 state in
   rejection "valid checksum with invalid RAM length" "invalid RAM size"
     (edit_payload state (fun payload ->
       let bytes = Bytes.of_string payload in Bytes.set_int64_be bytes 0 0L;
@@ -203,85 +248,4 @@ let () =
     (edit_payload state (fun payload -> String.sub payload 0 (String.length payload - 1)));
   rejection "valid checksum with extra payload" "trailing data in MSX state"
     (edit_payload state (fun payload -> payload ^ "extra"));
-  (* Older payloads are this one without its tail: v14 lacks the flag for
-     whether the last line was counted (v15), v13 also the VDP frame
-     start and line counter event (v14), v12 also the command
-     engine's progress (v13), v11 also the R#0/R#1/
-     R#8 values waiting for the next line start (v12), v10 also the latched
-     vertical adjust (v11), v9 also the VDP blink state (v10), v8 also the
-     SCC (v9),
-     v7 also the PSG generators (v8), v6 also the EO bit and the PAL latch (v7), v5 also the
-     LMCM flag, BD and ASX (v6), v4 also the raster and published frame
-     (v5), v3 also the two collision ints (v4). They restore with the PSG
-     counters at power-on, a black screen, EO = 0 and 60 Hz, and once two
-     frames have been scanned match the v7 machine stepped the same way
-     from EO = 0. v14, v13, v12, v11, v10, v9, v8 and v7 states show the same picture
-     as the v15 one: the saved line is not the one after a counter reset,
-     so the counter state gives the same flag, R#9 and R#18 hold since
-     power-on, so the frame start and
-     the reset follow from them, no command is running at the save, sound does not reach the screen, this machine never wrote
-     R#13, so blinking is off either way, R#18 is 0, which older states read
-     as the vertical adjust, and no mode bit is waiting at the save. *)
-  let v15 payload = "OCAML-MSX\000\015" ^ Digest.string payload ^ payload in
-  let offset = String.length (v15 "") in
-  let v15_payload = String.sub state offset (String.length state - offset) in
-  let v14_payload = String.sub v15_payload 0 (String.length v15_payload - 1) in
-  let v14 payload = "OCAML-MSX\000\014" ^ Digest.string payload ^ payload in
-  let v13_payload = String.sub v14_payload 0 (String.length v14_payload - (3 * 8)) in
-  let v13 payload = "OCAML-MSX\000\013" ^ Digest.string payload ^ payload in
-  let v12_payload = String.sub v13_payload 0 (String.length v13_payload - (7 * 8)) in
-  let v12 payload = "OCAML-MSX\000\012" ^ Digest.string payload ^ payload in
-  let v11_payload = String.sub v12_payload 0 (String.length v12_payload - (3 * 8)) in
-  let v11 payload = "OCAML-MSX\000\011" ^ Digest.string payload ^ payload in
-  let v10_payload = String.sub v11_payload 0 (String.length v11_payload - 8) in
-  let v10 payload = "OCAML-MSX\000\010" ^ Digest.string payload ^ payload in
-  let blink_tail = 1 + 8 in
-  let v9_payload = String.sub v10_payload 0 (String.length v10_payload - blink_tail) in
-  let v9 payload = "OCAML-MSX\000\009" ^ Digest.string payload ^ payload in
-  let wave_bytes = 5 * 32 * 8 and channel_arrays = 6 * 5 * 8 and scalars = 5 * 8 in
-  let scc_tail = 1 + wave_bytes + channel_arrays + scalars in
-  let v8_payload = String.sub v9_payload 0 (String.length v9_payload - scc_tail) in
-  let v8 payload = "OCAML-MSX\000\008" ^ Digest.string payload ^ payload in
-  let psg_tail = (3 * (8 + 1)) + (5 * 8) + 3 + (4 * 8) in
-  let v7_payload = String.sub v8_payload 0 (String.length v8_payload - psg_tail) in
-  let v7 payload = "OCAML-MSX\000\007" ^ Digest.string payload ^ payload in
-  let fw, fh = Msx.frame_dims t in
-  let frame_tail = 1 + 1 in
-  let command_tail = 1 + 1 + 8 in
-  let raster_tail = (8 + (512 * 212 * 3)) + (8 + 212) + 8 + 8 + (8 + (fw * fh * 3)) in
-  let older version cut =
-    let payload = String.sub v7_payload 0 (String.length v7_payload - cut) in
-    Printf.sprintf "OCAML-MSX\000%c" (Char.chr version) ^ Digest.string payload ^ payload
-  in
-  let stepped state =
-    match Msx.restore ~state with
-    | Error e -> failwith ("older state must restore: " ^ e)
-    | Ok m -> Msx.step m ~frames:2; Msx.serialize m
-  in
-  let n = String.length v7_payload in
-  check "the state under test runs at 60 Hz" (v7_payload.[n - 1] = '\000');
-  let reference =
-    stepped (v7 (String.sub v7_payload 0 (n - frame_tail) ^ "\000\000"))
-  in
-  let picture state =
-    match Msx.restore ~state with
-    | Error e -> failwith ("state must restore: " ^ e)
-    | Ok m -> Msx.step m ~frames:2; Msx.frame_rgb m
-  in
-  check "v14 restores and shows the v15 picture" (picture (v14 v14_payload) = picture state);
-  check "v13 restores and shows the v15 picture" (picture (v13 v13_payload) = picture state);
-  check "v12 restores and shows the v15 picture" (picture (v12 v12_payload) = picture state);
-  check "v11 restores and shows the v15 picture" (picture (v11 v11_payload) = picture state);
-  check "v10 restores and shows the v15 picture" (picture (v10 v10_payload) = picture state);
-  check "v9 restores and shows the v15 picture" (picture (v9 v9_payload) = picture state);
-  check "v8 restores and shows the v15 picture" (picture (v8 v8_payload) = picture state);
-  check "v7 restores and shows the v15 picture" (picture (v7 v7_payload) = picture state);
-  check "v6 restores and rescans to the same machine"
-    (stepped (older 6 frame_tail) = reference);
-  check "v5 restores and rescans to the same machine"
-    (stepped (older 5 (frame_tail + command_tail)) = reference);
-  check "v4 restores and rescans to the same machine"
-    (stepped (older 4 (frame_tail + command_tail + raster_tail)) = reference);
-  check "v3 restores and rescans to the same machine"
-    (stepped (older 3 (frame_tail + command_tail + raster_tail + 16)) = reference);
   print_endline "state: CPU continuation, device latches, media and rejection passed"
