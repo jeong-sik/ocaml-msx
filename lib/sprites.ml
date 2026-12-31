@@ -52,11 +52,10 @@ let pattern_base e =
   | Mode1 -> (e.regs.(6) land 0x07) lsl 11
   | Mode2 -> (e.regs.(6) land 0x3f) lsl 11
 
-(* 속성 테이블에서 목록에 든 번호들과, 목록을 끝낸 번호(종결자가 없으면 32). *)
+(* 속성 테이블에서 목록에 든 번호들. *)
 let entries e =
   let rec go i acc =
-    if i = 32 then (List.rev acc, 32)
-    else if e.vr (attr_addr e i 0) = terminator e.mode then (List.rev acc, i)
+    if i = 32 || e.vr (attr_addr e i 0) = terminator e.mode then List.rev acc
     else go (i + 1) (i :: acc)
   in
   go 0 []
@@ -85,8 +84,7 @@ let row_of e i line =
     ic = e.mode = Mode2 && cb land 0x20 <> 0;
   }
 
-(* [line] 에 걸리는 스프라이트 중 표시되는 앞쪽 몇 개의 행 정보(번호 순)와,
-   제한을 넘은 첫 번째 스프라이트(5번째 스프라이트 플래그의 번호). *)
+(* [line] 에 걸리는 스프라이트 중 표시되는 앞쪽 몇 개의 행 정보(번호 순). *)
 let displayed e indices line =
   (* R#23 은 스프라이트도 배경과 같이 옮긴다: 화면 줄 [line] 에는 줄
      (line + R#23) mod 256 에 걸린 스프라이트가 보인다 (openMSX
@@ -99,7 +97,7 @@ let displayed e indices line =
     | x :: rest when n > 0 -> x :: take (n - 1) rest
     | _ -> []
   in
-  (List.map (fun i -> row_of e i line) (take limit on), List.nth_opt on limit)
+  List.map (fun i -> row_of e i line) (take limit on)
 
 (* 켜진 점마다 x 를 [f] 에 준다(MAG 로 늘어난 점 포함, 화면 밖도 포함). *)
 let iter_dots e r f =
@@ -144,32 +142,42 @@ let paint e ~opaque0 rows px =
           end)
   done
 
-type scan = {
-  collided : bool;  (* S#0 bit5 *)
-  fifth : int option;  (* S#0 bit6 와 하위 5비트: 프레임에서 처음 걸린 번호 *)
-  stop : int;  (* 목록을 끝낸 번호, 하위 5비트(5번째가 없을 때)는 min 31 *)
+type check = {
+  stop : int;  (* the number of the end marker, 32 without one *)
+  over : int option;  (* the first sprite past those a line can show *)
+  collision : int option;  (* the leftmost x where two of those shown overlap *)
 }
 
-(* 한 프레임([lines] 줄)의 충돌과 5번째 스프라이트. 충돌은 화면 안(x 0..255)
-   에서 겹친 점만 센다. 컬러 0(TP=0)·CC·IC 스프라이트는 충돌하지 않고,
-   표시되지 않는 5번째 이후도 충돌하지 않는다. *)
-let scan e ~opaque0 ~lines =
-  let indices, stop = entries e in
-  let seen = Array.make 256 false in
-  let collided = ref false and fifth = ref None in
-  if indices <> [] then
-    for line = 0 to lines - 1 do
-      let rows, over = displayed e indices line in
-      (match (!fifth, over) with None, Some i -> fifth := Some i | _ -> ());
-      if rows <> [] then begin
-        Array.fill seen 0 256 false;
-        List.iter
-          (fun r ->
-            if drawn ~opaque0 r && (not r.cc) && not r.ic then
-              iter_dots e r (fun x ->
-                  if x >= 0 && x < 256 then
-                    if seen.(x) then collided := true else seen.(x) <- true))
-          rows
-      end
-    done;
-  { collided = !collided; fifth = !fifth; stop }
+(* What the VDP finds of the sprites of display line [line]. Colour 0 with TP
+   clear, CC and IC keep a sprite out of collisions, and so does a place outside
+   the picture. *)
+let check e ~opaque0 ~line =
+  let row = (line + e.regs.(23)) land 0xff in
+  let h = height e and limit = max_per_line e.mode in
+  let rec find i shown count over =
+    if i = 32 then (32, shown, over)
+    else begin
+      let y = e.vr (attr_addr e i 0) in
+      if y = terminator e.mode then (i, shown, over)
+      else if (row - y - 1) land 0xff >= h then find (i + 1) shown count over
+      else if count < limit then find (i + 1) (i :: shown) (count + 1) over
+      else find (i + 1) shown count (if over = None then Some i else over)
+    end
+  in
+  let stop, shown, over = find 0 [] 0 None in
+  let collision =
+    match shown with
+    | [] | [ _ ] -> None
+    | _ ->
+      let seen = Array.make 256 false and leftmost = ref 256 in
+      List.iter
+        (fun i ->
+          let r = row_of e i row in
+          if drawn ~opaque0 r && (not r.cc) && not r.ic then
+            iter_dots e r (fun x ->
+                if x >= 0 && x < !leftmost then
+                  if seen.(x) then leftmost := x else seen.(x) <- true))
+        shown;
+      if !leftmost = 256 then None else Some !leftmost
+  in
+  { stop; over; collision }

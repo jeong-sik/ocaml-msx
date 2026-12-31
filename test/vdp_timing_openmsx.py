@@ -19,6 +19,12 @@ LINE = 228  # cycles
 SCREEN_5 = [(0, 0x06), (1, 0x40), (2, 0x1F), (5, 0xEF), (6, 0x0F), (7, 0), (8, 0x0A), (9, 0),
             (11, 0), (15, 0), (18, 0), (19, 0), (23, 0)]
 TEXT = [(0, 0x00), (1, 0x50)]
+# The tables of the sprites in SCREEN 5, and in SCREEN 1, which shares nothing
+# with it
+PATTERNS, COLOURS, SPRITES = 0x7800, 0x7400, 0x7600
+PATTERNS_1, SPRITES_1 = 0x3800, 0x3000
+SPRITES_5 = [(8, 0x08)]
+SCREEN_1 = [(0, 0x00), (5, SPRITES_1 >> 7), (6, PATTERNS_1 >> 11), (8, 0x08)]
 
 
 def word(n):
@@ -33,7 +39,8 @@ def reg(r, v):  # LD A,v 8; OUT (99h),A 12; LD A,r 8; OUT (99h),A 12
 
 
 def spend(cycles):
-    """Code that takes 28 cycles or more. It changes A and B."""
+    """Code that takes no cycles, or 28 or more. It changes A and B."""
+    assert cycles == 0 or cycles >= 28, cycles
     code = b""
     while cycles >= 14 + 3 + 28:
         turns = min(256, (cycles - 3 - 28) // 14)
@@ -103,6 +110,49 @@ routine("until set", until(0x20))
 routine("until clear", until(0x28))
 
 
+def aim(address):
+    """For OUT (98h) to write from there on"""
+    low, high = address & 0xFF, 0x40 | address >> 8 & 0x3F
+    return reg(14, address >> 14) + bytes([0x3E, low, 0xD3, 0x99, 0x3E, high, 0xD3, 0x99])
+
+
+def fill(address, count, value):  # 50 a turn, which leaves the VDP the time it needs
+    turn = bytes([0x3E, value, 0xD3, 0x98, 0x0B, 0x78, 0xB1, 0x20, 0xF7])  # ...; DEC BC; JR NZ
+    return aim(address) + b"\x01" + word(count) + turn
+
+
+def copy(address, values):  # OTIR 23 a turn; HL, where the results go, stays
+    code = b"\xe5" + aim(address) + b"\x21\0\0" + bytes([0x01, 0x98, len(values)]) + b"\xed\xb3\xe1"
+    return code, values
+
+
+# 32 sprites of 8 x 8 solid dots in colour 4. R#8 VR first, since a change of it
+# moves what is in the VRAM.
+routine("tables", reg(8, 0x08) + fill(PATTERNS, 8, 0xFF) + fill(COLOURS, 512, 4) + fill(PATTERNS_1, 8, 0xFF))
+
+
+def sprites(name, places):
+    """A routine that puts sprites at these (Y, X), for both screens."""
+    body, tables = b"", b""
+    parts = [copy(at, bytes(x for place in places for x in (*place, 0, 4)) + bytes([end]))
+             for at, end in ((SPRITES, 0xD8), (SPRITES_1, 0xD0))]
+    table = ORIGIN + len(code) + sum(len(part) for part, _ in parts) + 1
+    for part, values in parts:
+        body += part.replace(b"\x21\0\0", b"\x21" + word(table))
+        tables += values
+        table += len(values)
+    routine(name, body)
+    code.extend(tables)
+
+
+sprites("no sprites", [])
+sprites("two that meet", [(99, 50), (99, 54)])
+sprites("nine in a line", [(99, 20 * n) for n in range(9)])
+sprites("two below line 191", [(191, 50), (191, 54)])
+sprites("two in line 230", [(229, 50), (229, 54)])
+sprites("32", [(209, 0)] * 32)
+
+
 def ready_at(text):
     leave = 12 + 8 + 13  # from a read to the next after it
     read = (HR_RISES[text] + 2 * leave) % LINE  # in the line in which VR falls
@@ -112,10 +162,12 @@ def ready_at(text):
 class Trial:
     """The code of a trial, step by step."""
 
-    def __init__(self, registers, status):
+    def __init__(self, registers, status, sprites=None):
         self.code = call("screen 5") + b"".join(reg(r, v) for r, v in registers)
+        if sprites:
+            self.code += call(sprites)
         self.code += call("ready") + reg(15, status)
-        self.now = ready_at((0, 0x00) in registers) + 40
+        self.now = ready_at((1, 0x50) in registers) + 40
         self.size = 0
 
     def at(self, line, cycle, step, to_access, cycles):
@@ -139,6 +191,12 @@ class Trial:
     def set(self, line, cycle, r, v):
         return self.at(line, cycle, reg(r, v), 28 + OUT_TO_PORT, 40)
 
+    def aim(self, line, cycle, address):
+        return self.at(line, cycle, aim(address), 0, 80)
+
+    def put(self, line, cycle, value):  # LD A,n 8; OUT (98h),A 12
+        return self.at(line, cycle, bytes([0x3E, value, 0xD3, 0x98]), 8 + OUT_TO_PORT, 20)
+
     def until(self, bit, set=True, times=1):
         """What comes after this cannot be [at] a cycle."""
         self.size += 2 * times
@@ -154,10 +212,11 @@ def add(name, bit, trial):
     trials.append((name, bit, trial))
 
 
-def around(name, registers, status, bit, line, cycle):
+def around(name, registers, status, bit, line, cycle, sprites=None):
     """One read in each frame, at the cycles before and after the bit changes."""
     for at in range(cycle - 2, cycle + 2):
-        add(f"{name}, line {line} cycle {at}", bit, Trial(registers, status).keep(line, at))
+        trial = Trial(registers, status, sprites).keep(line, at)
+        add(f"{name}, line {line} cycle {at}", bit, trial)
 
 
 def along(name, registers, status, bit, cycle):
@@ -225,14 +284,51 @@ for name, r9, line in [("in the picture", 0x80, 100), ("in the border", 0x80, 22
     add(f"HMMV {name}", 0xFF, trial.set(line, 100, 46, 0xC0).until(0x01, set=False))
 
 
+# The sprites: S#0 5S and C, and S#3 to S#6. The VDP looks for those of a line in
+# the line before, and S#0 read meanwhile has what it has found by then.
+READS = [(98, 220), (99, 50), (99, 110), (99, 165), (99, 220), (100, 50), (100, 200), (106, 220),
+         (107, 220), (120, 20), (191, 220), (192, 100), (262 + 98, 220), (262 + 107, 220)]
+for mode, registers, ninth in (("SCREEN 5", SPRITES_5, 74), ("SCREEN 1", SCREEN_1, 60)):
+    around(f"C in {mode}", registers, 0, 0x20, 99, 83, "two that meet")
+    around(f"5S in {mode}", registers, 0, 0x40, 99, ninth, "nine in a line")
+    for name in ("no sprites", "two that meet", "nine in a line", "32", "two below line 191"):
+        trial = Trial(registers, 0, name)
+        for line, cycle in READS:
+            trial.keep(line, cycle)
+        add(f"S#0 in {mode}, {name}", 0xFF, trial)
+        add(f"S#0 in {mode}, {name}, once", 0xFF, Trial(registers, 0, name).keep(150, 0))
+    trial = Trial(registers, 3, "two that meet").keep(98, 100).keep(99, 100).keep(100, 100)
+    for n, status in enumerate((4, 6, 5, 3, 4, 5, 6)):
+        trial.set(110 + n, 100, 15, status).keep(110 + n, 200)
+    add(f"S#3, S#4, S#6, S#5 and again in {mode}", 0xFF, trial)
+    # The second sprite goes away before the end of the line, and after it.
+    for line, cycle in ((99, 150), (100, 60)):
+        address = (SPRITES if registers == SPRITES_5 else SPRITES_1) + 4
+        trial = Trial(registers, 0, "two that meet").aim(90, 0, address).put(line, cycle, 150)
+        add(f"S#0 in {mode}, one moved in line {line}", 0xFF, trial.keep(100, 150).keep(120, 0))
+    # Without the screen or the sprites, S#0 keeps what it had.
+    for name, r, v in (("BL", 1, 0x00), ("SPD", 8, 0x0A)):
+        trial = Trial(registers, 0, "two that meet").set(50, 0, r, v).keep(80, 0).keep(150, 0)
+        add(f"S#0 in {mode}, {name} from line 50 on", 0xFF, trial)
+for name, line in (("the border", 0), ("the display that did not end", 200)):
+    trial = Trial([(9, 0x80), (8, 0x08)], 0, "two in line 230")
+    if line:
+        trial.set(line, 100, 9, 0x00)
+    add(f"S#0 in {name}", 0xFF, trial.keep(228, 100).keep(229, 100).keep(230, 100).keep(231, 100))
+
+
 def program():
     code[2:4] = word(ORIGIN + len(code))
-    code.extend(b"\xf3\x31\x00\xf0\x21" + word(RESULTS))  # DI; LD SP,F000h; LD HL,results
+    code.extend(b"\xf3\x31\x00\xf0")  # DI; LD SP,F000h
+    # Page 2 is the cartridge's too: IN A,(A8h); LD B,A; AND 0Ch; RLCA; RLCA; LD C,A;
+    # LD A,B; AND CFh; OR C; OUT (A8h),A
+    code.extend(b"\xdb\xa8\x47\xe6\x0c\x07\x07\x4f\x78\xe6\xcf\xb1\xd3\xa8")
+    code.extend(call("tables") + b"\x21" + word(RESULTS))  # LD HL,results
     for _, _, trial in trials:
         code.extend(trial.code)
     end = ORIGIN + len(code) + 5
     code.extend(b"\x3e\x5a\x32" + word(DONE) + b"\xc3" + word(end))  # LD (done),5Ah; JP to itself
-    assert len(code) <= 0x4000 and end == ORIGIN + len(code) - 3, len(code)
+    assert len(code) <= 0x8000 and end == ORIGIN + len(code) - 3, len(code)
     return bytes(code)
 
 
@@ -259,7 +355,7 @@ def main():
     with tempfile.TemporaryDirectory() as folder:
         folder = pathlib.Path(folder)
         cart, script, result = folder / "cart.rom", folder / "look.tcl", folder / "result"
-        cart.write_bytes(code.ljust(0x4000, b"\0"))
+        cart.write_bytes(code.ljust(0x8000, b"\0"))
         script.write_text(TCL % (DONE, result, RESULTS, size))
         subprocess.run(
             [sys.argv[1], "-machine", "C-BIOS_MSX2", "-carta", cart, "-script", script],

@@ -16,8 +16,9 @@ val io_write : t -> port:int -> int -> unit
     인덱스 / 0x9B 팔레트 데이터. *)
 
 val io_read : t -> port:int -> int
-(** 0x98 VRAM 읽기(버퍼) / 0x99 status0 — 읽으면 VBlank 비트와
-    인터럽트 요청이 지워진다. *)
+(** 0x98 VRAM 읽기(버퍼) / 0x99 R#15 가 고른 상태 레지스터. S#0 을 읽으면
+    VBlank·5번째 스프라이트·충돌 비트와 인터럽트 요청이 지워지고, 하위 5비트는
+    남는다. S#5 를 읽으면 충돌 좌표(S#3-S#6)가 지워진다. *)
 
 val interrupt_accepted : t -> unit
 (** CPU 가 VBlank 인터럽트를 받은 시점에 상태 레지스터 선택(R#15)을 0 으로
@@ -138,6 +139,13 @@ val read_adjust : State_codec.reader -> t -> unit
 val write_waiting : State_codec.writer -> t -> unit
 
 val read_waiting : State_codec.reader -> t -> unit
+
+(** The place of the last sprite collision, and what S#0 has told of this
+    line's sprites. {!write_state} does not hold them: a VDP read without them
+    has neither. *)
+val write_sprites : State_codec.writer -> t -> unit
+
+val read_sprites : State_codec.reader -> t -> unit
 
 val write_search_state : State_codec.writer -> t -> unit
 val read_search_state : State_codec.reader -> t -> unit

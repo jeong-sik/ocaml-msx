@@ -28,6 +28,7 @@ type t =
           all came 262 or 313 lines apart; read, no longer written *)
   | Vdp_frame  (** where the frame and its display line counter are *)
   | Vdp_waiting  (** the register bits that wait for the next line *)
+  | Vdp_sprites  (** where the last sprite collision was *)
   | Vdp_command_time
       (** the time a VDP block command had left in the builds that wrote its
           result when it started; read, no longer written *)

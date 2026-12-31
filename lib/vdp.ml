@@ -61,6 +61,12 @@ type t = {
   palette : int array;
   mutable status0 : int;
   mutable status1 : int;
+  mutable collision_x : int;  (* S#3 and S#4 *)
+  mutable collision_y : int;  (* S#5 and S#6 *)
+  (* What a read of S#0 has found of this line's sprites before the line's end,
+     where the rest comes *)
+  mutable fifth_told : bool;
+  mutable collision_told : bool;
   (* The display line counter: 0 in display line 0. It goes on below the picture
      and in the border above the next one until its reset there, which takes it
      back as many lines as the picture is away. *)
@@ -176,6 +182,10 @@ let create () =
     palette = pal;
     status0 = 0;
     status1 = 0;
+    collision_x = 0;
+    collision_y = 0;
+    fifth_told = false;
+    collision_told = false;
     line = 0;
     cycle_in_line = 0;
     frame_line = 0;
@@ -973,6 +983,94 @@ let io_write t ~port v =
     if p land 0x80 = 0 then t.regs.(17) <- (p + 1) land 0x3f
   | _ -> ()
 
+(* 스프라이트 모드: SCREEN1~3 은 모드 1, SCREEN4~7 은 모드 2, 텍스트는 없다. *)
+let sprite_mode t =
+  match display_mode t with
+  | Graphic1 | Graphic2 | Multicolor -> Some Sprites.Mode1
+  | Graphic3 | Graphic4 | Graphic5 | Graphic6 | Graphic7 -> Some Sprites.Mode2
+  | Text1 | Text2 | Undefined _ -> None
+
+let sprite_env t mode =
+  { Sprites.regs = t.regs;
+    vr = (fun a -> Char.code (Bytes.get t.vram (physical_addr t a)));
+    mode }
+
+(* In each line the VDP looks for the sprites of the next one, from the line
+   above the display on. None with the screen or the sprites off. *)
+let next_line_sprites t =
+  match sprite_mode t with
+  | Some mode when t.in_display && t.regs.(1) land 0x40 <> 0 && t.regs.(8) land 0x02 = 0 ->
+    Some
+      (Sprites.check (sprite_env t mode) ~opaque0:(t.regs.(8) land 0x20 <> 0) ~line:(t.line + 1))
+  | _ -> None
+
+(* S#0: F, 5S (the ninth sprite in mode 2) and C, and in the low five bits the
+   number of the sprite that 5S is about or, without it, of the last one the VDP
+   has read. 5S waits until F is read. *)
+let s0_f = 0x80
+let s0_5s = 0x40
+let s0_c = 0x20
+
+let tell_fifth t sprite =
+  if t.status0 land (s0_f lor s0_5s) = 0 && not t.fifth_told then begin
+    t.status0 <- s0_5s lor (t.status0 land s0_c) lor sprite;
+    true
+  end
+  else false
+
+(* S#3 to S#6 count from a place outside the picture. *)
+let collision_x_offset = 12
+let collision_y_offset = 8
+
+let tell_collision t x =
+  if t.status0 land s0_c = 0 && not t.collision_told then begin
+    t.status0 <- t.status0 lor s0_c;
+    t.collision_x <- x + collision_x_offset;
+    t.collision_y <- t.line + collision_y_offset;
+    true
+  end
+  else false
+
+(* The end of a line (openMSX SpriteChecker::updateSprites1 and 2). *)
+let check_sprites t =
+  Option.iter
+    (fun (found : Sprites.check) ->
+      Option.iter (fun sprite -> ignore (tell_fifth t sprite)) found.over;
+      if t.status0 land s0_5s = 0 then
+        t.status0 <- t.status0 land (s0_f lor s0_c) lor min 31 found.stop;
+      Option.iter (fun x -> ignore (tell_collision t x)) found.collision)
+    (next_line_sprites t);
+  t.fifth_told <- false;
+  t.collision_told <- false
+
+(* Within a line 5S comes once the VDP has read the Y of its sprite, one every 32
+   ticks, and C five dots behind the place of the collision (measured, openMSX
+   SpriteChecker::checkStatusEarly). *)
+let fifth_tick t sprite =
+  let first_read =
+    match display_mode t with
+    | Graphic4 | Graphic5 | Graphic6 | Graphic7 -> 182
+    | Text1 | Text2 | Multicolor | Graphic1 | Graphic2 | Graphic3 | Undefined _ -> 226
+  in
+  first_read + (32 * sprite) + 6
+
+let ticks_per_dot = 4
+let collision_tick t x = left_edge t + ((x + 5) * ticks_per_dot)
+
+let check_sprites_so_far t =
+  Option.iter
+    (fun (found : Sprites.check) ->
+      let now = now_tick t in
+      Option.iter
+        (fun sprite ->
+          if now >= fifth_tick t sprite && tell_fifth t sprite then t.fifth_told <- true)
+        found.over;
+      Option.iter
+        (fun x ->
+          if now >= collision_tick t x && tell_collision t x then t.collision_told <- true)
+        found.collision)
+    (next_line_sprites t)
+
 let io_read t ~port =
   match port with
   | 0x98 ->
@@ -984,8 +1082,9 @@ let io_read t ~port =
     let s =
       match t.regs.(15) land 0x0f with
       | 0 ->
+        check_sprites_so_far t;
         let x = t.status0 in
-        t.status0 <- 0;
+        t.status0 <- x land 0x1f;
         t.int_pending <- false;
         x
       | 1 ->
@@ -1008,6 +1107,14 @@ let io_read t ~port =
         in
         if not t.tx_active then t.cmd_tr <- false;
         v
+      | 3 -> t.collision_x land 0xff
+      | 4 -> (t.collision_x asr 8) land 0xff lor 0xfe
+      | 5 ->
+        let v = t.collision_y land 0xff in
+        t.collision_x <- 0;
+        t.collision_y <- 0;
+        v
+      | 6 -> (t.collision_y asr 8) land 0xff lor 0xfc
       | 7 ->
         let v = t.regs.(44) in
         if lmcm_active t then lmcm_fetch t else t.cmd_tr <- false;
@@ -1021,42 +1128,6 @@ let io_read t ~port =
     t.latch_first <- true;
     s
   | _ -> 0xff
-
-(* 스프라이트 모드: SCREEN1~3 은 모드 1, SCREEN4~7 은 모드 2, 텍스트는 없다. *)
-let sprite_mode t =
-  match display_mode t with
-  | Graphic1 | Graphic2 | Multicolor -> Some Sprites.Mode1
-  | Graphic3 | Graphic4 | Graphic5 | Graphic6 | Graphic7 -> Some Sprites.Mode2
-  | Text1 | Text2 | Undefined _ -> None
-
-let sprite_env t mode =
-  { Sprites.regs = t.regs;
-    vr = (fun a -> Char.code (Bytes.get t.vram (physical_addr t a)));
-    mode }
-
-(* 프레임 끝에서 S#0 의 스프라이트 비트를 갱신한다. 충돌(bit5)은 읽기 전까지
-   쌓이고, 5번째 스프라이트(bit6 + 하위 5비트 번호)는 읽기 전까지 처음 값이
-   남는다. 5번째가 없으면 하위 5비트는 목록을 끝낸 번호(종결자가 없으면
-   31)다. 스프라이트를 처리하지 않는 상태(SPD, 표시 끔, 텍스트)는 31.
-   플래그는 프레임이 끝날 때의 VRAM 으로 한 번에 계산한다 — 화면 중간에
-   속성 테이블을 바꾸는 게임은 그 줄의 충돌을 놓친다. *)
-let sprite_status t s0 =
-  let with_low n = (s0 land lnot 0x1f) lor n in
-  let frozen = s0 land 0x40 <> 0 in
-  match sprite_mode t with
-  | Some mode when t.regs.(8) land 0x02 = 0 && t.regs.(1) land 0x40 <> 0 ->
-      let scan =
-        Sprites.scan (sprite_env t mode)
-          ~opaque0:(t.regs.(8) land 0x20 <> 0)
-          ~lines:(visible_lines t)
-      in
-      let s0 = if scan.collided then s0 lor 0x20 else s0 in
-      if frozen then s0
-      else (
-        match scan.fifth with
-        | Some i -> (s0 land lnot 0x1f) lor 0x40 lor i
-        | None -> (s0 land lnot 0x1f) lor min 31 scan.stop)
-  | _ -> if frozen then s0 else with_low 0x1f
 
 (* 표시가 시작되는 순간에 쓴 값까지 그 줄에 들어간다. *)
 let capture_cycle t = (left_edge t / ticks_per_cycle) + 1
@@ -1110,6 +1181,7 @@ let advance t ~cycles =
     end
   in
   let next_line () =
+    check_sprites t;
     t.cycle_in_line <- 0;
     engine_next_line t;
     t.line <- t.line + 1;
@@ -1143,7 +1215,7 @@ let advance t ~cycles =
         else if t.line = visible_lines t then t.in_display <- false;
       if upto = border_cycle && t.line = visible_lines t then begin
         t.in_display <- false;
-        t.status0 <- sprite_status t t.status0 lor 0x80;
+        t.status0 <- t.status0 lor 0x80;
         interrupt ()
       end;
       line_events ~from ~upto;
@@ -1224,10 +1296,10 @@ let render_sprites t ~lo ~hi ~dot put =
   | Some mode when t.regs.(8) land 0x02 = 0 ->
       let e = sprite_env t mode in
       let opaque0 = t.regs.(8) land 0x20 <> 0 in
-      let indices, _ = Sprites.entries e in
+      let indices = Sprites.entries e in
       let px = Array.make 256 (-1) in
       for line = lo to hi - 1 do
-        let rows, _ = Sprites.displayed e indices line in
+        let rows = Sprites.displayed e indices line in
         if rows <> [] then begin
           Sprites.paint e ~opaque0 rows px;
           for x = 0 to 255 do
@@ -1578,6 +1650,12 @@ let write_frame w t =
   State_codec.put_bool w (Option.is_some t.counter_reset);
   Option.iter (State_codec.put_int w) t.counter_reset
 
+let write_sprites w t =
+  State_codec.put_bool w t.fifth_told;
+  State_codec.put_bool w t.collision_told;
+  State_codec.put_int w t.collision_x;
+  State_codec.put_int w t.collision_y
+
 let write_search_state w t =
   State_codec.put_bool w t.cmd_bd;
   State_codec.put_int w t.cmd_asx
@@ -1734,6 +1812,13 @@ let read_frame r t =
   t.counter_reset <-
     (if State_codec.get_bool r then Some (State_codec.get_int r ~min:0 ~max:23) else None);
   fill_all_lines t
+
+let read_sprites r t =
+  t.fifth_told <- State_codec.get_bool r;
+  t.collision_told <- State_codec.get_bool r;
+  t.collision_x <- State_codec.get_int r ~min:0 ~max:(255 + collision_x_offset);
+  t.collision_y <-
+    State_codec.get_int r ~min:(-54 + collision_y_offset) ~max:(pal_lines + collision_y_offset)
 
 let read_search_state r t =
   t.cmd_bd <- State_codec.get_bool r;

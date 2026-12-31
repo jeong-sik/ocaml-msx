@@ -156,7 +156,7 @@ val when_absent : section -> when_absent  (* 모든 생성자를 match 로 적�
 1. 이 RFC 를 검토받아요.
 2. v19 구역 형식만 넣는 PR 하나를 만들어요. 기능은 바꾸지 않아요. → 확인: 위 시험 1~7 통과.
 3. 막힌 PR 6개를 하나씩 v19 위로 다시 올려요. 각자 자기 구역을 더해요. 순서는 상관없어요.
-   - #54: `Vdp_collision`, #58: `Vdp_raster`, #117: `Z80_irq_window`, #171: `Vdp_command_time`
+   - #54: `Vdp_collision`(#119 의 `Vdp_sprites` 가 충돌 좌표를 담아요), #58: `Vdp_raster`, #117: `Z80_irq_window`, #171: `Vdp_command_time`
      (명령을 슬롯마다 돌리게 되면서 `Vdp_engine` 이 대신해요. `From Vdp_command_time`. 옛 구역의 명령은 결과를 이미 다 썼으니 끝난 것으로 읽어요)
    - #70: `Vdp_blink`(`Fill`. 없으면 R#13 을 막 쓴 것처럼 깜빡임을 시작해요)
    - #72: `Vdp_adjust`(`Fill`. 없으면 화면이 R#18 이 가리키는 자리에 있어요)

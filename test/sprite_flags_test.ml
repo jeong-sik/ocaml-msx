@@ -81,6 +81,11 @@ let scenarios =
 
 let status_after_two_frames (mode, size16, regs, sprites) =
   let t = Vdp.create () in
+  (* The BIOS leaves 32 sprites below the picture and no end marker. A screen
+     without sprites keeps what that makes of S#0. *)
+  List.iter (fun (r, v) -> set_reg t r v) [ (1, 0x40); (5, 0x76); (6, 7) ];
+  for i = 0 to 31 do vram_w t (0x3b00 + (i * 4)) 209 done;
+  ignore (Vdp.advance t ~cycles:cycles_per_frame);
   let r1 = 0xe0 lor if size16 then 2 else 0 in
   let base =
     if mode = 1 then

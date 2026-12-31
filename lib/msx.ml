@@ -3479,6 +3479,7 @@ let write_section t (section : State_section.t) w =
   | Vdp_adjust -> invalid_arg "Msx.write_section: Vdp_frame took the place of Vdp_adjust"
   | Vdp_frame -> Vdp.write_frame w t.vdp
   | Vdp_waiting -> Vdp.write_waiting w t.vdp
+  | Vdp_sprites -> Vdp.write_sprites w t.vdp
   | Vdp_command_time ->
     invalid_arg "Msx.write_section: Vdp_engine took the place of Vdp_command_time"
   | Vdp_engine -> Vdp.write_engine w t.vdp
@@ -3516,6 +3517,7 @@ let restore_sections ~state =
       | Vdp_adjust -> read (fun t r -> Vdp.read_adjust r t.vdp)
       | Vdp_frame -> read (fun t r -> Vdp.read_frame r t.vdp)
       | Vdp_waiting -> read (fun t r -> Vdp.read_waiting r t.vdp)
+      | Vdp_sprites -> read (fun t r -> Vdp.read_sprites r t.vdp)
       | Vdp_command_time -> read (fun t r -> Vdp.read_finished_command r t.vdp)
       | Vdp_engine -> read (fun t r -> Vdp.read_engine r t.vdp)
       | Cassette -> read read_cassette
