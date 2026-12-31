@@ -817,8 +817,7 @@ let cart_sound_write m a v =
       Scc_plus.write kind ~ram:m.cart ~banks:m.cart_banks ~mode:m.scc_plus_mode m.scc ~at a v;
     true
   | Plain _ | Konami | Ascii8 | Ascii16 | Ascii8_sram _ | Ascii16_sram _ | Generic8 | Generic16
-  | R_type | Harry_fox | Cross_blaim | Wonder_kid | Super_lode_runner | Majutsushi | Neo8 | Neo16
-  | Ram64 -> false
+  | R_type | Harry_fox | Cross_blaim | Wonder_kid | Super_lode_runner | Neo8 | Neo16 | Ram64 -> false
 
 (* An FM-PAC YM2413 data write (0x7FF5, or port 0x7D while enabled): the
    register the latch names, when it names one, takes [v] after the mix has
