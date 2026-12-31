@@ -400,3 +400,8 @@
  (name vdp_vr_test)
  (modules vdp_vr_test)
  (libraries vdpcore))
+
+(test
+ (name dos1_kernel_test)
+ (modules dos1_kernel_test)
+ (libraries msx))

@@ -32,7 +32,10 @@ let machines = [ ("a bare machine", bare ()); ("a loaded machine", loaded ()) ]
 (* The sections a state may have been saved without: what the machine then
    has in one, and another body that a restored machine must keep. *)
 let added : (State_section.t * (string * string)) list =
-  [ (* whether the last instruction was LD A,I or LD A,R *)
+  [ (* no call is pending, so nothing else fits these machines:
+       dos1_kernel_test saves one in a call *)
+    (Slot_return_targets, Save_formats.(int 0, int 0));
+    (* whether the last instruction was LD A,I or LD A,R *)
     (Z80_irq_window, ("\000", "\001"));
     (* the command, the ticks before its first unit, the units to go: none
        runs, and the last one was a YMMM *)
