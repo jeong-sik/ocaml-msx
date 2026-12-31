@@ -144,7 +144,7 @@ def display(rows, wide, lines):
 
 
 TCL = """
-after realtime 60 exit
+after realtime 240 exit
 set save_settings_on_exit false
 foreach {setting value} {
   renderer SDLGL-PP fullscreen off scale_factor 1 gamma 1.0 brightness 0
@@ -164,6 +164,13 @@ proc shoot {scene shots shot} {
     scene [expr {$scene + 1}]
   }
 }
+proc show {scene r1 shots} {
+  set f [open $::dir/$scene.vram rb]
+  debug write_block VRAM 0 [read $f]
+  close $f
+  debug write {VDP regs} 1 $r1
+  after time 0.06 [list after frame [list shoot $scene $shots 0]]
+}
 proc scene {n} {
   if {$n == $::scenes} { exit } else { source $::dir/$n.tcl }
 }
@@ -182,19 +189,15 @@ def take_pictures(openmsx, folder):
         registers = {**DEFAULTS, **registers}
         script = ["debug write {VDP regs} 1 0"]
         script += [f"debug write {{VDP regs}} {r} {v}" for r, v in registers.items() if r != 1]
-        script += [
-            f"set f [open $::dir/{n}.vram rb]",
-            "debug write_block VRAM 0 [read $f]",
-            "close $f",
-            f"debug write {{VDP regs}} 1 {registers[1]}",
-            f"after time 0.06 {{ after frame {{ shoot {n} {shots} 0 }} }}",
-        ]
+        # The mode, and with it the order of the bytes in VRAM, changes a line
+        # after the registers do.
+        script.append(f"after time 0.001 {{ show {n} {registers[1]} {shots} }}")
         (folder / f"{n}.tcl").write_text("\n".join(script))
     head = f"set dir {{{folder}}}\nset scenes {len(SCENES)}\n"
     (folder / "go.tcl").write_text(head + TCL)
     subprocess.run(
         [openmsx, "-machine", "C-BIOS_MSX2", "-carta", folder / "cart.rom", "-script", folder / "go.tcl"],
-        check=True, capture_output=True, timeout=80,
+        check=True, capture_output=True, timeout=300,
         env={"HOME": str(folder), "PATH": "/usr/bin:/bin", "SDL_MAC_BACKGROUND_APP": "1"},
     )
 
