@@ -36,6 +36,7 @@ let read_sector = 0x80
 let write_sector = 0xa0
 let write_multi = 0xb0
 let record_not_found = 0x10
+let lost_data = 0x04
 let error_bits = 0x5c (* write protect, record not found, CRC, lost data *)
 
 (* A two-pass assembler for the few instructions the programs need. *)
@@ -276,10 +277,10 @@ let () =
       ~machine:{ ram_kb = 512; vram_kb = 128; roms = [ Bytes.to_string rom; ""; "" ] }
   in
   Msx.load_disk t (blank ());
-  (* Page 0 on slot 0, page 1 on slot 2 (the HLE interface ROM and the
+  (* Page 0 on slot 0, page 1 on slot 3-3 (the HLE interface ROM and the
      window), page 3 on slot 3-2. *)
-  Msx.port_out t 0xA8 0xC8;
-  Msx.mem_write t 0xffff 0x80;
+  Msx.port_out t 0xA8 0xCC;
+  Msx.mem_write t 0xffff 0x8C;
   let data = pattern 41 in
   String.iteri (fun i c -> Msx.mem_write t (source + i) (Char.code c)) (String.sub data 0 sector_bytes);
   run_to_end t;
@@ -288,7 +289,35 @@ let () =
   check "HLE: DSKIO wrote the image" (sector_of t 0 = String.sub data 0 sector_bytes);
   check "HLE: the read after DSKIO sees the new bytes" (read_at second = String.sub data 0 sector_bytes);
 
-  (* 8. Register 5 bit 2 reads 0 once after a disk goes in: at power-on
+  (* 8. The builds whose controller kept no time gave the bytes of a sector
+     as fast as the program read them. A save one of them took in the middle
+     of a sector restores with the command ended and lost data in the
+     status, so the program knows that it does not have the sector. *)
+  let untimed_mid_sector ~cmd ~track ~sector =
+    let t = machine ~code:(program ~cmd ~track ~side:0 ~sector) (blank ()) in
+    fill t (pattern 53);
+    step_into_transfer t;
+    let position = moved t in
+    let state =
+      Save_formats.with_untimed_fdc (Msx.serialize t)
+        { Save_formats.fdc_at_power_on with
+          Save_formats.changed = false; command = cmd; track; sector; motor = true; busy = true;
+          drq = true; position; drive_reg = 0x80 }
+    in
+    let r = match Msx.restore ~state with Ok r -> r | Error e -> failwith e in
+    run_to_end r;
+    (* The save may fall between a DRQ the program saw and its byte. *)
+    check (Printf.sprintf "untimed save, command %02x: the transfer does not go on" cmd)
+      (moved r <= position + 1);
+    check (Printf.sprintf "untimed save, command %02x: ends with lost data only" cmd)
+      (status r land error_bits = lost_data);
+    r
+  in
+  ignore (untimed_mid_sector ~cmd:read_sector ~track:1 ~sector:7);
+  let r = untimed_mid_sector ~cmd:write_sector ~track:4 ~sector:2 in
+  check "untimed save, mid-write: the half sector is not on the disk" (image r = blank ());
+
+  (* 9. Register 5 bit 2 reads 0 once after a disk goes in: at power-on
      with a disk, and after change_disk (openMSX DiskChanger). *)
   let t = machine ~code:(assemble finish) (blank ()) in
   let changed () = Msx.mem_read t drive_reg land 0x04 = 0 in

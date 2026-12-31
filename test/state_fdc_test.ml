@@ -1,8 +1,8 @@
-(* Save states and the disk controller. Since format v4 a state carries the
-   timed WD2793 (lib/wd2793.ml): its registers, the drive and any command
-   in flight. A v3 state held the instant model's registers instead; it
-   restores with the controller as at power-on. (Resuming a transfer in
-   flight is in fdc_write_test, where Z80 code drives one.) *)
+(* Save states and the disk controller. A state carries the timed WD2793
+   (lib/wd2793.ml): its registers, the drive and any command in flight. The
+   builds before it saved a controller that kept no time; its registers,
+   motor and head carry on. (Transfers in flight, of both, are in
+   fdc_write_test, where Z80 code drives them.) *)
 
 let check name cond = if not cond then failwith name
 
@@ -10,8 +10,9 @@ let restored state = match Msx.restore ~state with Ok t -> t | Error e -> failwi
 
 (* Window registers, read and written at 0x7FF8 + r. *)
 let window = 0x7ff8
-let status = 0 and track = 1 and sector = 2 and side = 4 and drive = 5
-let busy = 0x01
+let status = 0 and track = 1 and sector = 2 and data = 3 and side = 4 and drive = 5
+let busy = 0x01 and track_0 = 0x04
+let seek_6ms = 0x10
 let drive_bits = 0x83 (* motor and drive select; bit 2 reports a disk change *)
 
 (* The real-ROM wiring: the disk ROM and its window in slot 3-3 page 1. *)
@@ -158,19 +159,34 @@ let () =
   check "side register survives" (rd a' side land 1 = 1);
   check "drive register and motor survive" (rd a' drive land drive_bits = 0x80);
 
-  (* 2. A v3 state restores with the controller as at power-on: the old
-     registers are dropped and the power-on RESTORE runs from time 0,
-     30 ms a step with the motor off, until the track register counts down
-     to 0 at 7.65 s. *)
+  (* 2. A real v3 state: the motor is on and the head on track 5. *)
   check "fixture is a v3 envelope" (String.sub v3_state 0 11 = "OCAML-MSX\000\003");
   let t = restored v3_state in
   (* The interface ROM and its window sit in slot 2 on this path. *)
   Msx.port_out t 0xA8 0x08;
-  check "v3: the controller starts busy with the power-on RESTORE" (rd t status land busy <> 0);
-  Msx.step t ~frames:480;
-  check "v3: after 8 s the RESTORE is over" (rd t status land busy = 0);
-  check "v3: the old track register 5 is gone" (rd t track = 0);
+  check "v3: the track register is 5" (rd t track = 5);
+  check "v3: nothing runs, and the head is off track 0" (rd t status land (busy lor track_0) = 0);
   let s = Msx.serialize t in
-  check "v3: re-serialized as v4" (String.sub s 0 11 = "OCAML-MSX\000\004");
-  check "v3: the v4 round trip is stable" (Msx.serialize (restored s) = s);
+  check "v3: saved again in the current format"
+    (s.[String.length Save_formats.magic] = Char.chr State_codec.format);
+  check "v3: that round trip is stable" (Msx.serialize (restored s) = s);
+  (* Five steps of 6 ms to track 0: one frame (16.7 ms) is too short, two
+     are long enough. *)
+  wr t data 0;
+  wr t status seek_6ms;
+  Msx.step t ~frames:1;
+  check "v3: a seek to track 0 is still stepping after a frame" (rd t status land busy <> 0);
+  Msx.step t ~frames:1;
+  check "v3: and is there after two" (rd t status land (busy lor track_0) = track_0);
+
+  (* 3. The same from the section the first sectioned states had. *)
+  let used =
+    { Save_formats.fdc_at_power_on with
+      Save_formats.changed = false; track = 5; sector = 7; data = 9; side = 1; motor = true; side_reg = 1;
+      drive_reg = 0x80 }
+  in
+  let t = restored (Save_formats.with_untimed_fdc (Msx.serialize (machine disk)) used) in
+  check "fdc: the registers carry on"
+    (List.map (rd t) [ track; sector; data; side; drive ] = [ 5; 7; 9; 1; 0x84 ]);
+  check "fdc: nothing runs" (rd t status land busy = 0);
   print_endline "state_fdc_test: all passed"

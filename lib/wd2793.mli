@@ -52,5 +52,16 @@ val disk_changed : t -> unit
 (** A new image went into drive A: the controller drops the track it
     holds, and the next read of register 5 reports the change. *)
 
+val set_disk_changed : t -> bool -> unit
+(** Whether the next read of register 5 reports a change. States from
+    before {!write_state} keep this apart from the controller. *)
+
 val write_state : State_codec.writer -> t -> unit
 val read_state : State_codec.reader -> t -> unit
+
+val read_untimed_state : State_codec.reader -> t -> unit
+(** Into a controller at power-on, one saved by the builds whose controller
+    kept no time. The registers, the motor and the head carry on. A sector
+    that was on its way does not: its command ends with INTRQ and the lost
+    data bit, so the program reads or writes the sector again. A controller
+    no program had used is left at power-on. *)

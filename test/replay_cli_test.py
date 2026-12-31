@@ -31,14 +31,19 @@ def ledger(path, edges):
 
 def ram(path):
     state = path.read_bytes()
-    magic = b"OCAML-MSX\0\4"
-    assert state.startswith(magic), "saved state header"
-    digest_end = len(magic) + 16
+    prefix = b"OCAML-MSX\0"
+    assert state.startswith(prefix), "saved state header"
+    digest_end = len(prefix) + 1 + 16
     payload = state[digest_end:]
-    assert state[len(magic):digest_end] == hashlib.md5(payload).digest(), "saved state checksum"
-    size = struct.unpack_from(">q", payload)[0]
+    assert state[digest_end - 16:digest_end] == hashlib.md5(payload).digest(), "saved state checksum"
+    # The first section is the memory, and the RAM comes first in it.
+    name = b"memory"
+    start = struct.pack(">q", len(name)) + name
+    assert payload.startswith(start), "first saved section"
+    size_at = len(start) + 8
+    size = struct.unpack_from(">q", payload, size_at)[0]
     assert size == 512 * 1024, "synthetic machine RAM size"
-    return payload[8:8 + size]
+    return payload[size_at + 8:size_at + 8 + size]
 
 
 def main():

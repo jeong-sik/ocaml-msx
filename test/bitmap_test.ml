@@ -8,7 +8,9 @@ let seek t ~write a =
   Vdp.io_write t ~port:0x99 (((a lsr 8) land 63) lor if write then 64 else 0)
 let data t xs = List.iter (Vdp.io_write t ~port:0x98) xs
 let raw t a = Vdp.vram_read t a
-let fresh mode = let t = Vdp.create () in reg t 0 mode; reg t 1 0x40; t
+(* R#8 VR = 1 (64K DRAM wiring), as the BIOS leaves it: at power-on R#8 is 0
+   and the VDP reaches only 0x0000-0x7FFF. *)
+let fresh mode = let t = Vdp.create () in reg t 8 0x08; reg t 0 mode; reg t 1 0x40; t
 let xy t r x = reg t r (x land 255); reg t (r + 1) (x lsr 8)
 let command t ~cmd ~dx ~dy ~nx ~ny ~arg ~color =
   xy t 36 dx; xy t 38 dy; xy t 40 nx; xy t 42 ny;
@@ -55,10 +57,12 @@ let () =
   reg t 23 211;
   check "vertical scroll uses selected display page" (pixel t 511 0 = (255,255,255));
   (* R2 selects page 3 in SCREEN5/6, page 1 in SCREEN7/8. Scroll
-     wraps from line 255 to line 0 within that page, not into page 0. *)
-  List.iter (fun (name, mode, page_base, stride, last_physical, first_physical, color, rgb) ->
+     wraps from line 255 to line 0 within that page, not into page 0.
+     SCREEN7/8 have two pages and read bit 5 alone: 0x3F is page 1, and
+     0x5F, with bit 6 alone, is still page 0. *)
+  List.iter (fun (name, mode, last_page, page_zero, page_base, stride, last_physical, first_physical, color, rgb) ->
     let t = fresh mode in white t;
-    reg t 2 0x60;
+    reg t 2 last_page;
     seek t ~write:true (page_base + 255 * stride); data t [color];
     seek t ~write:true page_base; data t [color];
     check (name ^ " selected page physical addresses")
@@ -66,13 +70,13 @@ let () =
     reg t 23 255;
     check (name ^ " scroll selects last line of nonzero page") (pixel t 0 0 = rgb);
     check (name ^ " scroll wraps within nonzero page") (pixel t 0 1 = rgb);
-    reg t 2 0;
+    reg t 2 page_zero;
     check (name ^ " page zero remains distinct")
       (pixel t 0 0 = (0,0,0) && pixel t 0 1 = (0,0,0))
-  ) [ "SCREEN5", 0x06, 0x18000, 128, 0x1ff80, 0x18000, 0x10, (255,255,255);
-      "SCREEN6", 0x08, 0x18000, 128, 0x1ff80, 0x18000, 0x40, (255,255,255);
-      "SCREEN7", 0x0a, 0x10000, 256, 0x0ff80, 0x08000, 0x10, (255,255,255);
-      "SCREEN8", 0x0e, 0x10000, 256, 0x0ff80, 0x08000, 0x1c, (255,0,0) ];
+  ) [ "SCREEN5", 0x06, 0x7f, 0x1f, 0x18000, 128, 0x1ff80, 0x18000, 0x10, (255,255,255);
+      "SCREEN6", 0x08, 0x7f, 0x1f, 0x18000, 128, 0x1ff80, 0x18000, 0x40, (255,255,255);
+      "SCREEN7", 0x0a, 0x3f, 0x5f, 0x10000, 256, 0x0ff80, 0x08000, 0x10, (255,255,255);
+      "SCREEN8", 0x0e, 0x3f, 0x5f, 0x10000, 256, 0x0ff80, 0x08000, 0x1c, (255,0,0) ];
   (* NX is pixels even for byte transfer commands. Two bytes, not four. *)
   let t = fresh 0x0a in
   command t ~cmd:0xf0 ~dx:0 ~dy:0 ~nx:4 ~ny:1 ~arg:0 ~color:0x12;
@@ -125,6 +129,10 @@ let () =
   ignore (Vdp.advance t ~cycles:(20*228));
   check "212-line vblank begins at 212" (Vdp.status0 t land 0x80 <> 0);
   let t = fresh 0x06 in reg t 0 0x16; reg t 19 10;
-  ignore (Vdp.advance t ~cycles:(10*228));
+  (* 줄 인터럽트는 R#19 줄의 오른쪽 가장자리(openMSX getRightBorder = 1282 틱
+     = 213.67 사이클)에서 걸린다. *)
+  ignore (Vdp.advance t ~cycles:((10*228) + 213));
+  check "line interrupt waits for the right edge of line R#19" (not (Vdp.int_active t));
+  ignore (Vdp.advance t ~cycles:1);
   check "line interrupt enable is R0 bit4" (Vdp.int_active t);
   print_endline "bitmap: native pixels, VRAM ports, commands and interrupts passed"

@@ -172,6 +172,55 @@ let () =
   let t = first + byte_ticks in
   check "restored controller reads byte 1"
     (Wd2793.read restored ~disk ~time:t data = sector_byte ~logical:0 1);
+  (* The controller of the builds that kept no time: its registers, motor and
+     head carry on, a sector on its way does not. *)
+  let restored_untimed f =
+    let r =
+      State_codec.reader (Save_formats.wrap ~version:State_codec.format (Save_formats.fdc_body f))
+    in
+    let fdc = Wd2793.create () in
+    Wd2793.set_disk_changed fdc (State_codec.get_bool r);
+    Wd2793.read_untimed_state r fdc;
+    State_codec.end_of_input r;
+    fdc
+  in
+  let saved fdc =
+    let w = State_codec.writer () in
+    Wd2793.write_state w fdc;
+    State_codec.finish w
+  in
+  let unused = Save_formats.fdc_at_power_on in
+  check "untimed: a controller nothing used is at power-on"
+    (saved (restored_untimed unused) = saved (Wd2793.create ()));
+  let on_track_1 =
+    { unused with Save_formats.changed = false; track = 1; sector = 3; side = 1; motor = true; side_reg = 1;
+      drive_reg = motor_on_a }
+  in
+  let at = 10 * turn in
+  let fdc = restored_untimed on_track_1 in
+  check "untimed: an idle controller has no INTRQ and no DRQ"
+    (not (intrq fdc ~disk ~time:at || drq fdc ~disk ~time:at));
+  check "untimed: the disk change was read" (Wd2793.read fdc ~disk ~time:at drive = motor_on_a lor 0x04);
+  Wd2793.write fdc ~disk ~time:at status 0x80;
+  (match poll ~from:at ~step:(byte_ticks / 4) ~limit:40_000 (fun t -> drq fdc ~disk ~time:t) with
+   | None -> check "untimed: the next READ SECTOR finds its sector" false
+   | Some t ->
+     check "untimed: the head is on track 1, side 1"
+       (Wd2793.read fdc ~disk ~time:t data = sector_byte ~logical:29 0));
+  let fdc = restored_untimed { on_track_1 with Save_formats.intrq = true } in
+  check "untimed: an INTRQ not read yet is up" (intrq fdc ~disk ~time:at);
+  check "untimed: without an error" (Wd2793.read fdc ~disk ~time:at status land 0x9c = 0);
+  check "untimed: and the status read takes it" (not (intrq fdc ~disk ~time:at));
+  List.iter
+    (fun command ->
+      let what = Printf.sprintf "untimed, command %02x on its way: " command in
+      let fdc =
+        restored_untimed
+          { on_track_1 with Save_formats.command; busy = true; drq = true; position = 300 }
+      in
+      check (what ^ "INTRQ and no DRQ") (intrq fdc ~disk ~time:at && not (drq fdc ~disk ~time:at));
+      check (what ^ "the status is lost data") (Wd2793.read fdc ~disk ~time:at status = 0x04))
+    [ 0x80; 0x90; 0xa0; 0xb0 ];
   (* The header search skips an ID field less than four bytes ahead.
      Sector 2's FE is byte 819 and its C byte 820 (angle 26240). At angle
      26080 the head is at byte 815, four bytes before the FE: sector 2 is

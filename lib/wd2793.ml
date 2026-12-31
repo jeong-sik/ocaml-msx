@@ -909,9 +909,11 @@ let image_written t =
   t.a.valid <- false;
   t.a.dirty <- false
 
+let set_disk_changed t changed = t.a.changed <- changed
+
 let disk_changed t =
   image_written t;
-  t.a.changed <- true
+  set_disk_changed t true
 
 let restore_slowest = 0x03
 
@@ -1032,3 +1034,55 @@ let read_state r t =
      | code ->
        let ev = event_of_code code in
        Some (ev, time ()))
+
+(* The controller before it kept time ended each command as it was given,
+   and gave and took the bytes of a sector as fast as the program moved
+   them. The head was where the track register said. *)
+let read_untimed_state r t =
+  let module C = State_codec in
+  let byte () = C.get_int r ~min:0 ~max:0xff in
+  let bool () = C.get_bool r in
+  let command = byte () in
+  let track = byte () in
+  let sector = byte () in
+  let data = byte () in
+  let side = C.get_int r ~min:0 ~max:1 in
+  let motor = bool () in
+  let step_out = bool () in
+  let busy_flag = bool () in
+  let transferring = bool () in
+  let intrq = bool () in
+  if Bytes.length (C.get_bytes r) <> sector_size then C.fail "invalid FDC sector buffer size";
+  let (_ : int) = C.get_int r ~min:0 ~max:sector_size in  (* the place in the buffer *)
+  let side_reg = byte () in
+  let drive_reg = byte () in
+  let (_ : bool) = bool () in  (* a flag nothing read *)
+  let at_power_on =
+    command = 0 && track = 0 && sector = 1 && data = 0 && side = 0 && side_reg = 0
+    && drive_reg = 0
+    && not (motor || step_out || busy_flag || transferring || intrq)
+  in
+  if not at_power_on then begin
+    t.event <- None;
+    t.command <- command;
+    t.track_reg <- track;
+    t.sector_reg <- sector;
+    t.data_reg <- data;
+    t.direction_in <- not step_out;
+    t.side_reg <- side_reg;
+    t.drive_reg <- drive_reg;
+    t.selected <- drive_of_reg drive_reg;
+    t.mux_side <- side;
+    t.mux_motor <- motor;
+    t.a.side <- side;
+    t.a.head_pos <- min max_track track;
+    t.a.motor <- motor && on_a t;
+    (* The rest of a sector on its way cannot come at the disk's pace from
+       here, so the command ends and reports lost data. The disk ROM looks
+       at that bit and starts the sector again; without it the program
+       would take half a sector for a whole one. *)
+    t.status <- (if transferring then lost_data else 0);
+    t.drq_time <- never;
+    t.irq_time <- (if transferring || intrq then 0 else never);
+    t.hld_time <- never
+  end
