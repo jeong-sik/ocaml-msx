@@ -39,7 +39,8 @@ def reg(r, v):  # LD A,v 8; OUT (99h),A 12; LD A,r 8; OUT (99h),A 12
 
 
 def spend(cycles):
-    """Code that takes 28 cycles or more. It changes A and B."""
+    """Code that takes no cycles, or 28 or more. It changes A and B."""
+    assert cycles == 0 or cycles >= 28, cycles
     code = b""
     while cycles >= 14 + 3 + 28:
         turns = min(256, (cycles - 3 - 28) // 14)
@@ -125,8 +126,9 @@ def copy(address, values):  # OTIR 23 a turn; HL, where the results go, stays
     return code, values
 
 
-# 32 sprites of 8 x 8 solid dots in colour 4
-routine("tables", fill(PATTERNS, 8, 0xFF) + fill(COLOURS, 512, 4) + fill(PATTERNS_1, 8, 0xFF))
+# 32 sprites of 8 x 8 solid dots in colour 4. R#8 VR first, since a change of it
+# moves what is in the VRAM.
+routine("tables", reg(8, 0x08) + fill(PATTERNS, 8, 0xFF) + fill(COLOURS, 512, 4) + fill(PATTERNS_1, 8, 0xFF))
 
 
 def sprites(name, places):
@@ -284,7 +286,7 @@ for name, r9, line in [("in the picture", 0x80, 100), ("in the border", 0x80, 22
 
 # The sprites: S#0 5S and C, and S#3 to S#6. The VDP looks for those of a line in
 # the line before, and S#0 read meanwhile has what it has found by then.
-READS = [(98, 220), (99, 40), (99, 100), (99, 150), (99, 220), (100, 20), (100, 200), (106, 220),
+READS = [(98, 220), (99, 50), (99, 110), (99, 165), (99, 220), (100, 50), (100, 200), (106, 220),
          (107, 220), (120, 20), (191, 220), (192, 100), (262 + 98, 220), (262 + 107, 220)]
 for mode, registers, ninth in (("SCREEN 5", SPRITES_5, 74), ("SCREEN 1", SCREEN_1, 60)):
     around(f"C in {mode}", registers, 0, 0x20, 99, 83, "two that meet")
