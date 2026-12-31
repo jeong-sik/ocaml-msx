@@ -9,6 +9,7 @@
 type t
 
 val create : unit -> t
+(** 막 켠 VDP. 프레임이 시작되는 줄에 있다: 표시 줄 0 의 42 줄 위다. *)
 
 val io_write : t -> port:int -> int -> unit
 (** 0x98 VRAM 데이터 쓰기 / 0x99 주소·레지스터 래치 / 0x9A 팔레트
@@ -40,7 +41,9 @@ val is_pal : t -> bool
     읽어 두므로 프레임 중간에 R#9 를 바꿔도 다음 프레임부터 바뀐다. *)
 
 val cycles_to_frame_end : t -> int
-(** 지금 프레임이 끝날 때까지 남은 사이클. *)
+(** 지금 프레임이 끝날 때까지 남은 사이클. 프레임은 화면 위 테두리에서 시작해
+    늘 262 줄 또는 313 줄이다. R#9 LN 과 R#18 은 그 안에서 화면의 자리만
+    옮긴다. *)
 
 val int_active : t -> bool
 (** 인터럽트 라인 상태 — IE 가 켜져 있고 status0 비트7 이 서 있는 동안. *)
@@ -56,8 +59,8 @@ val frame_rgb : t -> string
     모든 줄이 지금 값이다. BLANK(R1 bit6) 꺼진 줄은 테두리 색(R#7)이다.
 
     보여 주는 자리는 R#18 = 0 일 때의 표시 영역이다. R#18 은 그 안에서 화면을
-    옮기고, 드러난 가장자리는 테두리 색이다. 가로는 줄마다, 세로는 다음
-    화면부터 바뀐다. *)
+    옮기고, 드러난 가장자리는 테두리 색이다. 가로는 줄마다, 세로는 화면마다
+    바뀐다. *)
 
 val vram : t -> Bytes.t
 (** VRAM 원본 — 하네스 검사용. *)
@@ -78,7 +81,9 @@ val status0 : t -> int
 (** S#0 현재값 — 인터럽트 디버깅용. *)
 
 val line_now : t -> int * int
-(** (현재 라인, 라인 내 사이클) — 인터럽트 미발사 진단용. *)
+(** (현재 라인, 라인 내 사이클) — 인터럽트 미발사 진단용. 라인은 표시 줄 0
+    부터 세는 표시 줄 카운터다. 화면 아래에서도 계속 세다가 다음 화면 위
+    테두리에서 음수로 돌아간다. *)
 
 val write_log : t -> (int * int * int) list
 (** 최근 4096 포트 쓰기 (port, 래치주소, 값) — 부트 디버깅용. *)
@@ -117,11 +122,16 @@ val write_blink : State_codec.writer -> t -> unit
 
 val read_blink : State_codec.reader -> t -> unit
 
-(** How far down R#18 has moved this picture and the next. {!write_state} does
-    not hold it: a VDP read without it has the picture where R#18 says. *)
-val write_adjust : State_codec.writer -> t -> unit
+(** Where the frame and its display line counter are. {!write_state} has only the
+    line, from which a VDP read without this works them out: its picture is where
+    R#18 says. *)
+val write_frame : State_codec.writer -> t -> unit
+
+val read_frame : State_codec.reader -> t -> unit
 
 val read_adjust : State_codec.reader -> t -> unit
+(** What the builds before {!write_frame} saved: how far down R#18 had moved
+    the picture and the next one. *)
 
 (** The register bits that wait for the next line. {!write_state} does not hold
     them: a VDP read without them has none waiting. *)

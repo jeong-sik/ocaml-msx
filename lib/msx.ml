@@ -3476,7 +3476,8 @@ let write_section t (section : State_section.t) w =
   | Z80_irq_window -> Z80.write_irq_window w t.cpu
   | Vdp -> write_vdp t w
   | Vdp_blink -> Vdp.write_blink w t.vdp
-  | Vdp_adjust -> Vdp.write_adjust w t.vdp
+  | Vdp_adjust -> invalid_arg "Msx.write_section: Vdp_frame took the place of Vdp_adjust"
+  | Vdp_frame -> Vdp.write_frame w t.vdp
   | Vdp_waiting -> Vdp.write_waiting w t.vdp
   | Vdp_command_time ->
     invalid_arg "Msx.write_section: Vdp_engine took the place of Vdp_command_time"
@@ -3513,6 +3514,7 @@ let restore_sections ~state =
       | Vdp -> read read_vdp
       | Vdp_blink -> read (fun t r -> Vdp.read_blink r t.vdp)
       | Vdp_adjust -> read (fun t r -> Vdp.read_adjust r t.vdp)
+      | Vdp_frame -> read (fun t r -> Vdp.read_frame r t.vdp)
       | Vdp_waiting -> read (fun t r -> Vdp.read_waiting r t.vdp)
       | Vdp_command_time -> read (fun t r -> Vdp.read_finished_command r t.vdp)
       | Vdp_engine -> read (fun t r -> Vdp.read_engine r t.vdp)

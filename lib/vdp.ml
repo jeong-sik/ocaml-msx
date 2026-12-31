@@ -42,7 +42,7 @@ type phase = {
       (* the ON period of R#13: TEXT2 shows the marked characters in the R#12
          colours, and a bitmap mode shows the even page *)
   odd_field : bool;  (* S#2 EO *)
-  down : int;  (* the lines R#18 has moved the picture down, -7 to 8 *)
+  down : int;  (* the lines from the usual place of the picture down to it *)
 }
 
 type t = {
@@ -61,12 +61,17 @@ type t = {
   palette : int array;
   mutable status0 : int;
   mutable status1 : int;
-  mutable line : int;  (* from display line 0 *)
+  (* The display line counter: 0 in display line 0. It goes on below the picture
+     and in the border above the next one until its reset there, which takes it
+     back as many lines as the picture is away. *)
+  mutable line : int;
   mutable cycle_in_line : int;  (* from the horizontal sync *)
+  mutable frame_line : int;  (* from the start of the frame *)
+  mutable counter_reset : int option;  (* the [frame_line] of the next reset in this frame *)
+  mutable in_display : bool;  (* the slots are those of the display *)
   mutable pal : bool;
   mutable phase : phase;
   mutable blink_count : int;  (* the frames left of this R#13 period; 0: it does not end *)
-  mutable next_down : int option;  (* [down] of the next picture, once its place is set *)
   (* 화면 줄마다 그 줄의 표시가 시작될 때의 레지스터와 팔레트. 화면은 프레임
      끝의 값이 아니라 줄마다 이 값으로 그린다 (openMSX 는 레지스터 쓰기 시각
      까지의 픽셀을 옛 값으로 그린다). 줄 y 의 값은 line_regs.(y * reg_count ..)
@@ -124,17 +129,14 @@ let adjust_down t = adjust (t.regs.(18) lsr 4)
 (* A frame starts in the border above the picture. Its line counter resets 15
    lines later, or as many more or fewer as R#18 then moves the picture down;
    display line 0 follows 17 (NTSC) or 44 (PAL) lines after that, 10 more with
-   192 lines (openMSX scheduleLineCountReset, execLineCountReset). On a VDP the
-   time between two pictures changes with their places; here it does not. *)
-let frame_start_to_reset = 15
+   192 lines (openMSX scheduleLineCountReset, execLineCountReset). *)
+let usual_reset = 15
 
-let reset_to_display t =
-  (if t.pal then 44 else 17) + (if visible_lines t = 212 then 0 else 10)
+let reset_to_display t ~pal =
+  (if pal then 44 else 17) + if visible_lines t = 212 then 0 else 10
 
-let frame_start_line t =
-  frame_lines t - frame_start_to_reset - reset_to_display t - t.phase.down
-
-let counter_reset_line t = frame_start_line t + frame_start_to_reset + adjust_down t
+(* The frame line of display line 0 with R#18 = 0 *)
+let usual_place t = usual_reset + reset_to_display t ~pal:t.pal
 
 (* V9938 초기 팔레트 (data book appendix 8) — GGRRBB 3비트 채널. *)
 let default_palette =
@@ -155,10 +157,12 @@ let max_snap_lines = 256
 
 let first_phase = { blink_on = false; odd_field = true; down = 0 }
 
+(* At the start of a frame (openMSX VDP::reset), with R#0 to R#46 at 0. The line
+   counter stands as if frames had gone before. *)
 let create () =
   let pal = Array.make 16 0 in
   Array.iteri (fun i v -> pal.(i) <- v) default_palette;
-  {
+  let t = {
     regs = Array.make reg_count 0;
     waiting = [];
     vram = Bytes.make 0x20000 '\000';
@@ -174,10 +178,12 @@ let create () =
     status1 = 0;
     line = 0;
     cycle_in_line = 0;
+    frame_line = 0;
+    counter_reset = Some usual_reset;
+    in_display = false;
     pal = false;
     phase = first_phase;
     blink_count = 0;
-    next_down = None;
     line_regs = Array.make (max_snap_lines * reg_count) 0;
     line_pal = Array.make (max_snap_lines * 16) 0;
     line_phase = Array.make max_snap_lines first_phase;
@@ -199,7 +205,9 @@ let create () =
     wlog = Array.make 65536 (0, 0, 0);
     wlog_i = 0;
     cmd_log = [];
-  }
+  } in
+  t.line <- frame_lines t - usual_place t;
+  t
 
 (* V9938 화면 모드표 (application manual 표 "screen mode register bits";
    openMSX DisplayMode 의 base 코드와 같은 비트 배치 M1=bit0 … M5=bit4).
@@ -273,12 +281,11 @@ let horizontal_retrace t =
   (since + Vdp_slots.ticks_per_line) mod Vdp_slots.ticks_per_line
   < if text_timing t then 404 else 312
 
-(* S#2 VR (bit 6) is 1 from the left border of the line after the display to
-   that of the line before the next (openMSX peekStatusReg). It rises with S#0
-   F. *)
+(* S#2 VR (bit 6) is 0 from the left border of the line before the display to
+   that of the line after it, where S#0 F rises (openMSX peekStatusReg). *)
 let vertical_retrace t =
   let since line = t.line > line || (t.line = line && t.cycle_in_line >= border_cycle) in
-  since (visible_lines t) && not (since (frame_lines t - 1))
+  since (visible_lines t) || not (since (-1))
 
 let display_mode_to_string = function
   | Text1 -> "TEXT1"
@@ -610,16 +617,8 @@ let engine_step t e =
 (* The place in its line of a tick that may be in the next. *)
 let tick_in_line tick = tick mod Vdp_slots.ticks_per_line
 
-(* The slots change with the sprite fetch, which starts in the line before the
-   first display line and ends as far into the line after the last (openMSX
-   isSlotTableDisplayEnabled). *)
 let slot_table t =
-  let visible = visible_lines t in
-  let display =
-    if t.cycle_in_line < slots_cycle then t.line <= visible
-    else t.line < visible || t.line = frame_lines t - 1
-  in
-  if t.regs.(1) land 0x40 = 0 || not display then Vdp_slots.screen_off
+  if t.regs.(1) land 0x40 = 0 || not t.in_display then Vdp_slots.screen_off
   else if t.regs.(8) land 0x02 <> 0 then Vdp_slots.sprites_off
   else Vdp_slots.sprites_on
 
@@ -817,9 +816,23 @@ let restart_blink t =
   t.phase <- { t.phase with blink_on = on > 0 };
   t.blink_count <- (if on > 0 && off > 0 then on else 0)
 
-(* The field changes with every frame, the blink when its period is over
-   (openMSX frameStart). *)
+(* R#18 sets the line of the reset as long as that line has not come. A reset
+   that a write would put behind stays where it is (openMSX
+   scheduleLineCountReset). *)
+let place_counter_reset t =
+  let at = usual_reset + adjust_down t in
+  if (t.frame_line, t.cycle_in_line) < (at, line_start_cycle) then t.counter_reset <- Some at
+
+let reset_counter t =
+  t.counter_reset <- None;
+  t.line <- - reset_to_display t ~pal:(t.regs.(9) land 0x02 <> 0)
+
+(* The field changes with every frame, the blink when its period is over. 50 or
+   60 Hz counts from here for the length of the frame (openMSX frameStart). *)
 let start_frame t =
+  t.frame_line <- 0;
+  t.pal <- t.regs.(9) land 0x02 <> 0;
+  place_counter_reset t;
   let ends = t.blink_count = 1 in
   let blink_on = if ends then not t.phase.blink_on else t.phase.blink_on in
   t.phase <- { t.phase with blink_on; odd_field = not t.phase.odd_field };
@@ -859,6 +872,7 @@ let write_reg t r v =
   end
   else if r = 46 then start_command t
   else if r = 13 then restart_blink t
+  else if r = 18 then place_counter_reset t
   else if r = 16 then begin
     (* R#16 이 팔레트 인덱스를 다시 고르면 진행 중이던 첫 바이트는 버린다.
        흘러들면 다음 색의 채널이 한 칸 어긋난다. *)
@@ -1081,14 +1095,14 @@ let advance t ~cycles =
      있을 때만 래치된다 — V9938 정본(openMSX execHScan: "if (controlRegs[0] &
      0x10)"). IE1 없이도 세우면 IE1=0 으로 라인 인터럽트를 쓰지 않는 게임이
      매 프레임 S#1 읽기에서 1 을 본다. 비교 줄은 R#19 - R#23 (openMSX
-     scheduleHScan: 표시 줄 카운터가 R#19 - R#23 과 같을 때). *)
+     scheduleHScan: 표시 줄 카운터가 R#19 - R#23 과 같을 때). 테두리 줄에서도
+     같으면 선다. *)
   let line_events ~from ~upto =
     let passes cycle = from < cycle && upto >= cycle in
     if passes (capture_cycle t) then capture_line t;
     if
       passes (cycle_at (right_edge t))
       && t.regs.(0) land 0x10 <> 0
-      && t.line < visible_lines t
       && t.line = (t.regs.(19) - t.regs.(23)) land 0xff
     then begin
       t.status1 <- t.status1 lor 1;
@@ -1099,13 +1113,9 @@ let advance t ~cycles =
     t.cycle_in_line <- 0;
     engine_next_line t;
     t.line <- t.line + 1;
-    if t.line = frame_start_line t then start_frame t;
-    if t.line >= frame_lines t then begin
-      t.line <- 0;
-      Option.iter (fun down -> t.phase <- { t.phase with down }) t.next_down;
-      t.next_down <- None;
-      t.pal <- t.regs.(9) land 0x02 <> 0
-    end
+    t.frame_line <- t.frame_line + 1;
+    if t.frame_line = frame_lines t then start_frame t;
+    if t.line = 0 then t.phase <- { t.phase with down = t.frame_line - usual_place t }
   in
   let rec run left =
     if left > 0 then begin
@@ -1123,9 +1133,16 @@ let advance t ~cycles =
       t.cycle_in_line <- upto;
       if upto = line_start_cycle then begin
         start_line t;
-        if t.line = counter_reset_line t then t.next_down <- Some (adjust_down t)
+        if t.counter_reset = Some t.frame_line then reset_counter t
       end;
+      (* The slots change with the sprite fetch, which starts in the line before
+         display line 0 (openMSX execSlotTableStart, execSlotTableEnd). When R#9
+         LN makes the display end behind the beam, it does not. *)
+      if upto = slots_cycle then
+        if t.line = -1 then t.in_display <- true
+        else if t.line = visible_lines t then t.in_display <- false;
       if upto = border_cycle && t.line = visible_lines t then begin
+        t.in_display <- false;
         t.status0 <- sprite_status t t.status0 lor 0x80;
         interrupt ()
       end;
@@ -1158,7 +1175,7 @@ let status0 t = t.status0
 let line_now t = (t.line, t.cycle_in_line)
 let is_pal t = t.pal
 let cycles_to_frame_end t =
-  ((frame_lines t - t.line) * cycles_per_line) - t.cycle_in_line
+  ((frame_lines t - t.frame_line) * cycles_per_line) - t.cycle_in_line
 
 let write_log t =
   let n = min t.wlog_i 65536 in
@@ -1523,9 +1540,11 @@ let write_state w t =
   State_codec.put_int w t.pal_idx;
   State_codec.put_int w t.status0;
   State_codec.put_int w t.status1;
-  (* Legacy states encode an NTSC line directly. The PAL range stores the
-     current frame latch independently of the next frame's R#9 setting. *)
-  State_codec.put_int w (if t.pal then ntsc_lines + t.line else t.line);
+  (* An NTSC line as it is, and a PAL line after those: the frame's own setting,
+     not R#9, which is the next one's. The lines above the picture count on from
+     the last one here. [write_frame] has the exact place. *)
+  let line = min (frame_lines t - 1) (if t.line < 0 then t.line + frame_lines t else t.line) in
+  State_codec.put_int w (if t.pal then ntsc_lines + line else line);
   State_codec.put_int w t.cycle_in_line;
   State_codec.put_int w t.tx_dx;
   State_codec.put_int w t.tx_adx;
@@ -1551,10 +1570,13 @@ let write_waiting w t =
   State_codec.put_int w (List.length t.waiting);
   List.iter (fun (r, bits) -> State_codec.put_int w r; State_codec.put_int w bits) t.waiting
 
-let write_adjust w t =
+let write_frame w t =
+  State_codec.put_int w t.line;
+  State_codec.put_int w t.frame_line;
+  State_codec.put_bool w t.in_display;
   State_codec.put_int w t.phase.down;
-  State_codec.put_bool w (Option.is_some t.next_down);
-  Option.iter (State_codec.put_int w) t.next_down
+  State_codec.put_bool w (Option.is_some t.counter_reset);
+  Option.iter (State_codec.put_int w) t.counter_reset
 
 let write_search_state w t =
   State_codec.put_bool w t.cmd_bd;
@@ -1612,6 +1634,24 @@ let write_engine w t =
       List.iter (State_codec.put_int w) e.cpu_slots)
     t.engine
 
+(* States without [write_frame]'s section have a line that counts from display
+   line 0 to the end of a frame of 262 or 313 lines. The picture came [down]
+   lines below its usual place, and the next one comes [next_down] lines below it
+   if the counter's reset has been. *)
+let place_from_display t ~line ~down ~next_down =
+  let started = line - (frame_lines t - usual_place t - down) in
+  t.phase <- { t.phase with down };
+  t.line <- line;
+  t.counter_reset <- None;
+  t.frame_line <- (if started < 0 then started + frame_lines t else started);
+  if started >= 0 then begin
+    let next = Option.value next_down ~default:(adjust_down t) in
+    if next_down = None then place_counter_reset t;
+    if t.counter_reset = None then t.line <- started - usual_place t - next
+  end;
+  let now = (t.line, t.cycle_in_line) in
+  t.in_display <- now >= (-1, slots_cycle) && now < (visible_lines t, slots_cycle)
+
 let read_state r t =
   State_codec.fill_int_array r ~min:0 ~max:255 t.regs;
   let vram = State_codec.get_bytes r in
@@ -1621,11 +1661,7 @@ let read_state r t =
   (* As if R#13 had just been written, unless the state holds [read_blink]'s
      section too. *)
   restart_blink t;
-  (* And as if R#18 had not changed since the picture got its place. *)
-  t.phase <- { t.phase with down = adjust_down t };
-  t.next_down <- None;
   t.waiting <- [];
-  fill_all_lines t;
   t.pal_first <- (if State_codec.get_bool r then Some (State_codec.get_int r ~min:0 ~max:255) else None);
   t.addr <- State_codec.get_int r ~min:(0) ~max:16383;
   t.latch_lo <- State_codec.get_int r ~min:(0) ~max:255;
@@ -1635,8 +1671,11 @@ let read_state r t =
   t.status1 <- State_codec.get_int r ~min:(0) ~max:255;
   let saved_line = State_codec.get_int r ~min:0 ~max:(ntsc_lines + pal_lines - 1) in
   t.pal <- saved_line >= ntsc_lines;
-  t.line <- if t.pal then saved_line - ntsc_lines else saved_line;
   t.cycle_in_line <- State_codec.get_int r ~min:(0) ~max:227;
+  (* As if R#18 had not changed since the picture got its place. *)
+  place_from_display t ~down:(adjust_down t) ~next_down:None
+    ~line:(if t.pal then saved_line - ntsc_lines else saved_line);
+  fill_all_lines t;
   t.tx_dx <- State_codec.get_int r ~min:(0) ~max:511;
   (* ARG and mode can change during a transfer: permit every coordinate
      reachable across 512 units at up to four pixels per byte. *)
@@ -1675,10 +1714,25 @@ let read_waiting r t =
   in
   t.waiting <- List.init (State_codec.get_int r ~min:0 ~max:4) entry
 
+(* The section of the builds that kept every picture 262 or 313 lines from the
+   last. [read_state] has placed the frame by R#18; this takes that back. *)
 let read_adjust r t =
-  let down () = State_codec.get_int r ~min:(-7) ~max:8 in
-  t.phase <- { t.phase with down = down () };
-  t.next_down <- (if State_codec.get_bool r then Some (down ()) else None);
+  let get_down () = State_codec.get_int r ~min:(-7) ~max:8 in
+  let down = get_down () in
+  let next_down = if State_codec.get_bool r then Some (get_down ()) else None in
+  place_from_display t ~down ~next_down
+    ~line:(if t.line < 0 then t.line + frame_lines t else t.line);
+  fill_all_lines t
+
+(* The counter resets on lines 8 to 23 of a frame, 17 to 54 lines above the
+   picture, and a frame has 262 or 313 lines. *)
+let read_frame r t =
+  t.line <- State_codec.get_int r ~min:(-54) ~max:(pal_lines - 1);
+  t.frame_line <- State_codec.get_int r ~min:0 ~max:(frame_lines t - 1);
+  t.in_display <- State_codec.get_bool r;
+  t.phase <- { t.phase with down = State_codec.get_int r ~min:(-pal_lines) ~max:pal_lines };
+  t.counter_reset <-
+    (if State_codec.get_bool r then Some (State_codec.get_int r ~min:0 ~max:23) else None);
   fill_all_lines t
 
 let read_search_state r t =

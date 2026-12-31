@@ -34,16 +34,16 @@ let () =
   set_reg t 9 0x02;
   check "the write does not change the running frame" (not (Vdp.is_pal t));
   advance t (ntsc - 1);
-  check "the NTSC frame ends at line 262" (Vdp.line_now t = (261, 227));
+  check "the NTSC frame ends after 262 lines" (Vdp.cycles_to_frame_end t = 1);
   advance t 1;
-  check "the next frame is PAL" (Vdp.is_pal t && Vdp.line_now t = (0, 0));
+  check "the next frame is PAL" (Vdp.is_pal t);
   check "a PAL frame has 313 lines" (Vdp.cycles_to_frame_end t = pal);
   advance t (pal - 1);
-  check "the PAL frame ends at line 313" (Vdp.line_now t = (312, 227));
+  check "the PAL frame ends after 313 lines" (Vdp.cycles_to_frame_end t = 1);
   set_reg t 9 0x00;
   check "clearing NT mid-frame keeps this frame PAL" (Vdp.is_pal t);
   advance t 1;
-  check "the frame after the clear is NTSC" (not (Vdp.is_pal t) && Vdp.line_now t = (0, 0));
+  check "the frame after the clear is NTSC" (not (Vdp.is_pal t) && Vdp.cycles_to_frame_end t = ntsc);
   (* The remaining time counts from the position inside the frame. *)
   advance t ((100 * line) + 5);
   check "cycles to the end of an NTSC frame from line 100 cycle 5"
@@ -58,8 +58,10 @@ let () =
   let r = Vdp.create () in
   Vdp.read_state (State_codec.reader (State_codec.finish w)) r;
   check "a restored PAL VDP is PAL" (Vdp.is_pal r);
-  check "and keeps its position" (Vdp.line_now r = (50, 0) && Vdp.cycles_to_frame_end r = (263 * line));
-  (* Lines 262..312 exist only in a PAL frame: a save taken there restores. *)
+  check "and keeps its position"
+    (Vdp.line_now r = Vdp.line_now t && Vdp.cycles_to_frame_end r = (263 * line));
+  (* Lines 262..312 of a frame exist only in a PAL frame: a save taken there
+     restores. *)
   let saved_at_line n =
     let t = Vdp.create () in
     set_reg t 9 0x02;
@@ -75,9 +77,9 @@ let () =
     r
   in
   let late = restore (saved_at_line 300) in
-  check "a PAL save at line 300 keeps its position" (Vdp.line_now late = (300, 7));
+  check "a PAL save at line 300 keeps its position" (Vdp.cycles_to_frame_end late = (13 * line) - 7);
   let last = restore (saved_at_line 312) in
-  check "a PAL save at line 312 keeps its position" (Vdp.line_now last = (312, 7));
+  check "a PAL save at line 312 keeps its position" (Vdp.cycles_to_frame_end last = line - 7);
   let round_trip t =
     let w = State_codec.writer () in
     Vdp.write_state w t;
@@ -88,13 +90,13 @@ let () =
   set_reg t 9 0x02;
   let r = round_trip t in
   check "pending PAL change keeps the restored current frame NTSC"
-    (not (Vdp.is_pal r) && Vdp.line_now r = (261, 7));
+    (not (Vdp.is_pal r) && Vdp.cycles_to_frame_end r = line - 7);
   advance r (line - 7);
   check "the pending PAL setting applies at the next boundary" (Vdp.is_pal r);
   set_reg last 9 0;
   let r = round_trip last in
   check "pending NTSC change restores the late PAL scanline"
-    (Vdp.is_pal r && Vdp.line_now r = (312, 7));
+    (Vdp.is_pal r && Vdp.cycles_to_frame_end r = line - 7);
   advance r (line - 7);
   check "the pending NTSC setting applies at the next boundary" (not (Vdp.is_pal r));
   (* A machine: Msx.step ends a frame at the VDP's frame end. *)

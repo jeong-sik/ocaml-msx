@@ -36,6 +36,10 @@ let pixel t x y =
   (Char.code rgb.[i], Char.code rgb.[i + 1], Char.code rgb.[i + 2])
 let white t = reg t 16 1; Vdp.io_write t ~port:0x9a 0x77; Vdp.io_write t ~port:0x9a 7
 
+(* A new VDP is at the start of a frame, some lines above the display. *)
+let to_display t =
+  while fst (Vdp.line_now t) <> 0 do ignore (Vdp.advance t ~cycles:228) done
+
 let () =
   List.iter (fun (mode, width) ->
     let t = fresh mode in
@@ -139,6 +143,7 @@ let () =
   command t ~cmd:0xc0 ~dx:0 ~dy:0 ~nx:2 ~ny:1 ~arg:0x20 ~color:0xff;
   check "absent expansion VRAM does not overwrite display" (raw t 0 = 0 && raw t 0x10000 = 0);
   let t = fresh 0x06 in reg t 9 0x80;
+  to_display t;
   ignore (Vdp.advance t ~cycles:(192*228));
   check "212-line vblank does not begin at 192" (Vdp.status0 t land 0x80 = 0);
   (* The left border of line 212: tick 202, cycle 34. *)
@@ -147,6 +152,7 @@ let () =
   ignore (Vdp.advance t ~cycles:1);
   check "212-line vblank begins at 212" (Vdp.status0 t land 0x80 <> 0);
   let t = fresh 0x06 in reg t 0 0x16; reg t 19 10;
+  to_display t;
   (* 줄 인터럽트는 R#19 줄의 오른쪽 가장자리(openMSX getRightBorder = 1282 틱
      = 213.67 사이클)에서 걸린다. *)
   ignore (Vdp.advance t ~cycles:((10*228) + 213 - line_start));

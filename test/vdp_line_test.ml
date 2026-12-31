@@ -156,7 +156,10 @@ let () =
     let t = ram_machine () in
     set_reg t 1 0x20;
     load t ~at:0 [ 0xed; 0x56; 0xfb; 0xc3; 0x00; 0x01 ];
-    load t ~at:0x100 (List.init 9000 (fun _ -> 0x00) @ [ 0xc3; 0x28; 0x24 ]);
+    (* More NOPs than fit before F *)
+    let nops = f_at / 5 in
+    let stop = 0x100 + nops in
+    load t ~at:0x100 (List.init nops (fun _ -> 0x00) @ [ 0xc3; stop land 0xff; stop lsr 8 ]);
     let ack = 26 + (5 * ((f_at - 26 + 4) / 5)) in
     let code, stop = read_at ~at:0x3a ~now:(ack + 13 + 12) ~target:(f_next - lead) in
     load t ~at:0x38 (0xdb :: 0x99 :: code);

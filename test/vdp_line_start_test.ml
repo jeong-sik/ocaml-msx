@@ -21,6 +21,10 @@ let lines_per_frame = 262
 let line_start = 24
 let run t cycles = ignore (Vdp.advance t ~cycles)
 
+(* A new VDP is at the start of a frame, some lines above the display. *)
+let to_display t =
+  while fst (Vdp.line_now t) <> 0 do ignore (Vdp.advance t ~cycles:cycles_per_line) done
+
 (* SCREEN 5, every dot in colour 9 and the border in colour 10, with a column of
    16x16 sprites in colour 4 over the dots 100 to 115 of lines 80 to 143. *)
 let screen () =
@@ -36,6 +40,7 @@ let screen () =
       [ 79 + (sprite * 16); 100; 0; 0 ]
   done;
   poke t (0x7600 + 16) 216;
+  to_display t;
   t
 
 type dot = Picture | Border | Sprite | Other
@@ -137,6 +142,7 @@ let () =
       for start = 0 to 45 do
         let t = Vdp.create () in
         List.iter (fun (r, v) -> reg t r v) [ (0, r0); (1, 0x40); (8, 0x0a) ];
+        to_display t;
         run t ((200 * cycles_per_line) + 60 + start);
         List.iter (fun (r, v) -> reg t r v)
           [ (36, 0); (37, 0); (38, 0); (39, 1); (40, 0); (41, 0); (42, 200); (43, 0); (44, 0x55);
@@ -159,7 +165,7 @@ let () =
   let picture step =
     let t = written ~cycle:0 18 0x08 in
     let line, cycle = Vdp.line_now t in
-    check "at the start of a frame" ((line, cycle) = (0, 0));
+    check "at the start of a picture" ((line, cycle) = (0, 0));
     let total = lines_per_frame * cycles_per_line in
     let rec go at =
       if at < total then begin

@@ -25,11 +25,16 @@ let cycles_per_frame = 262 * cycles_per_line
 
 let advance t n = ignore (Vdp.advance t ~cycles:n)
 
+(* A new VDP is at the start of a frame, some lines above the display. *)
+let to_display t =
+  while fst (Vdp.line_now t) <> 0 do ignore (Vdp.advance t ~cycles:cycles_per_line) done
+
 (* SCREEN5 가득 컬러 0: TP=0 이라 모든 픽셀이 R#7 하위 4비트의 백드롭 색이다. *)
 let g4 () =
   let t = Vdp.create () in
   List.iter (fun (r, v) -> set_reg t r v)
     [ (0, 0x06); (1, 0x40); (2, 0x1f); (7, 0x0a); (8, 0x00); (9, 0x80) ];
+  to_display t;
   t
 
 let pixel t x y =
@@ -116,6 +121,7 @@ let () =
      사이클(1254 틱)이다. *)
   let t = Vdp.create () in
   set_reg t 0 0x10; set_reg t 1 0x50; set_reg t 19 100;
+  to_display t;
   advance t ((100 * cycles_per_line) + 208);
   check "text line interrupt: not before cycle 209" (not (Vdp.int_active t));
   advance t 1;

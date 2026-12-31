@@ -31,6 +31,10 @@ let status t n =
   reg t 15 0;
   v
 
+(* A new VDP is at the start of a frame, some lines above the display. *)
+let to_display t =
+  while fst (Vdp.line_now t) <> 0 do ignore (Vdp.advance t ~cycles:cycles_per_line) done
+
 let ce t = status t 2 land 1 <> 0
 let run t cycles = ignore (Vdp.advance t ~cycles)
 
@@ -68,6 +72,7 @@ let screen5 ?(line = 10) ?(cycle = 46) screen =
   reg t 0 0x06;
   reg t 1 (match screen with Off -> 0x00 | Sprites_off | Sprites_on -> 0x40);
   reg t 8 (match screen with Sprites_off -> 0x0a | Off | Sprites_on -> 0x08);
+  to_display t;
   run t ((line * cycles_per_line) + cycle);
   t
 

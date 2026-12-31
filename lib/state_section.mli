@@ -23,7 +23,10 @@ type t =
   | Z80_irq_window  (** whether an IRQ now follows LD A,I or LD A,R *)
   | Vdp  (** the VDP and the count of its frames *)
   | Vdp_blink  (** where the R#13 blink is, and the field S#2 EO names *)
-  | Vdp_adjust  (** how far down R#18 has moved the picture *)
+  | Vdp_adjust
+      (** how far down R#18 had moved the picture in the builds whose pictures
+          all came 262 or 313 lines apart; read, no longer written *)
+  | Vdp_frame  (** where the frame and its display line counter are *)
   | Vdp_waiting  (** the register bits that wait for the next line *)
   | Vdp_command_time
       (** the time a VDP block command had left in the builds that wrote its
