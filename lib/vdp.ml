@@ -611,11 +611,11 @@ let sync_tick tick = (tick + line_start_tick) mod Vdp_slots.ticks_per_line
 (* The cycle of a line that is [tick] ticks after its sync. *)
 let cycle_of_sync tick = (tick + Vdp_slots.ticks_per_line - line_start_tick) / ticks_per_cycle
 
-(* The VDP looks at the screen mode 144 ticks into a line (openMSX
-   syncAtNextLine). The slots change with the sprite fetch, which starts 162
-   ticks into the line before the first display line and ends as far into the
-   line after the last (openMSX isSlotTableDisplayEnabled). *)
-let mode_cycle = cycle_of_sync 144
+(* The place of the next picture is taken from R#18 144 ticks into a line. The
+   slots change with the sprite fetch, which starts 162 ticks into the line
+   before the first display line and ends as far into the line after the last
+   (openMSX isSlotTableDisplayEnabled). *)
+let counter_reset_cycle = cycle_of_sync 144
 let slots_cycle = cycle_of_sync 162
 
 let slot_table t =
@@ -846,7 +846,10 @@ let start_line t =
   List.iter
     (fun (r, bits) -> t.regs.(r) <- t.regs.(r) land lnot (bits_at_line_start r) lor bits)
     t.waiting;
-  t.waiting <- []
+  t.waiting <- [];
+  (* A mode without commands ends the running one as it starts (openMSX
+     VDPCmdEngine::updateDisplayMode). *)
+  if not (commands_enabled t) then end_command t
 
 let write_reg t r v =
   let old = t.regs.(r) in
@@ -1134,17 +1137,15 @@ let advance t ~cycles =
          reads keep their values. *)
       let until =
         if from < line_start_cycle then line_start_cycle
-        else if from < mode_cycle then mode_cycle
+        else if from < counter_reset_cycle then counter_reset_cycle
         else if from < slots_cycle then slots_cycle
         else cycles_per_line
       in
       let upto = min until (from + left) in
       run_engine t ~upto:(upto * ticks_per_cycle);
       t.cycle_in_line <- upto;
-      if upto = mode_cycle then begin
-        if not (commands_enabled t) then end_command t;
-        if t.line = counter_reset_line t then t.next_down <- Some (adjust_down t)
-      end;
+      if upto = counter_reset_cycle && t.line = counter_reset_line t then
+        t.next_down <- Some (adjust_down t);
       line_events ~from ~upto;
       if upto = cycles_per_line then next_line ();
       run (left - (upto - from))
