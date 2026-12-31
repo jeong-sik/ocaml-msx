@@ -108,6 +108,8 @@ let () =
       ("8kB", Msx.Generic8); ("0", Msx.Generic8); ("GenericKonami", Msx.Generic8);
       ("16kB", Msx.Generic16); ("1", Msx.Generic16);
       ("R-Type", Msx.R_type); ("RTYPE", Msx.R_type); ("HarryFox", Msx.Harry_fox);
+      ("CrossBlaim", Msx.Cross_blaim); ("WonderKid", Msx.Wonder_kid);
+      ("SuperLodeRunner", Msx.Super_lode_runner);
       ("NEO8", Msx.Neo8); ("neo16", Msx.Neo16);
       ("Mirrored", Msx.Flat); ("MirroredC000", Msx.Flat); ("Normal8000", Msx.Flat);
       ("page23", Msx.Flat); ("Page0123", Msx.Flat); ("64kB", Msx.Flat);

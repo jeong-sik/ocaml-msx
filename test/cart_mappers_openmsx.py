@@ -29,6 +29,9 @@ CARTS = [
     ("16kB", (16, 24)),
     ("R-Type", (48, 128)),
     ("HarryFox", (8, 16)),
+    ("CrossBlaim", (8, 16)),
+    ("WonderKid", (8, 16)),
+    ("SuperLodeRunner", (16, 24)),
 ]
 WITH_SRAM = [
     ("ASCII8SRAM2", (16, 24)),
@@ -98,6 +101,8 @@ def writes_for(name, banks):
         # Most of them where the mappers have their registers and battery RAM
         page = pick.choice((3, 3, pick.randrange(2, 6), pick.randrange(8)))
         address = page * BANK + pick.choice((0, 0x100, 0x800, 0x900, 0x1000, 0x1800, 0x1FFF))
+        if name == "SuperLodeRunner" and pick.random() < 0.5:
+            address = 0  # the one address it listens to
         value = pick.choice((pick.randrange(banks), pick.randrange(256), banks + pick.randrange(4),
                              0x10, 0x80 + pick.randrange(4)))
         slots = slots_for(address)
