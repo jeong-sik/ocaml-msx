@@ -3505,6 +3505,7 @@ let write_section t (section : State_section.t) w =
   | Bdos -> write_bdos t w
   | Slot_returns -> write_slot_returns t w
   | Z80 -> Z80.write_state w t.cpu
+  | Z80_irq_window -> Z80.write_irq_window w t.cpu
   | Vdp -> write_vdp t w
   | Cassette -> write_cassette t w
   | Rtc -> write_rtc t w
@@ -3532,6 +3533,7 @@ let restore_sections ~state =
       | Bdos -> read read_bdos
       | Slot_returns -> read read_slot_returns
       | Z80 -> read (fun t r -> Z80.read_state r t.cpu)
+      | Z80_irq_window -> read (fun t r -> Z80.read_irq_window r t.cpu)
       | Vdp -> read read_vdp
       | Cassette -> read read_cassette
       | Rtc -> read read_rtc

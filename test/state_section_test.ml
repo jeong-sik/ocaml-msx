@@ -29,6 +29,12 @@ let loaded () =
 
 let machines = [ ("a bare machine", bare ()); ("a loaded machine", loaded ()) ]
 
+(* The sections a state may have been saved without: what the machine then
+   has in one, and another body that a restored machine must keep. *)
+let added : (State_section.t * (string * string)) list =
+  [ (* whether the last instruction was LD A,I or LD A,R *)
+    (Z80_irq_window, ("\000", "\001")) ]
+
 (* The section [s] with its body changed *)
 let edit s f =
   List.map (fun (n, body) -> if n = name s then (n, f body) else (n, body))
@@ -59,10 +65,25 @@ let () =
            | Refuse ->
              expect (what ^ " left out") (Printf.sprintf "MSX state has no section %S" n)
                (forged (List.filter (fun (other, _) -> other <> n)))
-           | Fill | From _ ->
-             (* The first such section brings its own case: what a machine
-                without it is, or a state that holds the older one. *)
-             failwith (what ^ ": no test for a section that may be absent"));
+           | Fill ->
+             let filled, other =
+               match List.assoc_opt s added with
+               | Some bodies -> bodies
+               | None -> failwith (what ^ ": no test for what fills it")
+             in
+             let gives what expected state =
+               match Msx.restore ~state with
+               | Ok r -> check what (Msx.serialize r = expected)
+               | Error e -> failwith (Printf.sprintf "%s: %s" what e)
+             in
+             let having body = forged (edit s (fun _ -> body)) in
+             gives (what ^ " left out") (having filled)
+               (forged (List.filter (fun (other, _) -> other <> n)));
+             gives (what ^ " with another body") (having other) (having other)
+           | From _ ->
+             (* The first such section brings its own case: a state that
+                holds the older one. *)
+             failwith (what ^ ": no test for a section that replaces another"));
           expect (what ^ " twice") (Printf.sprintf "MSX state has section %S twice" n)
             (forged (fun all -> all @ List.filter (fun (other, _) -> other = n) all));
           (* Another build's section, as long as this one's: before the

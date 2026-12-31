@@ -32,6 +32,7 @@ type t = {
   mutable im : int;
   mutable halted : bool;
   mutable after_ei : bool;
+  mutable after_ld_a_ir : bool;
   mutable t : int;
   (* Wait states added to every M1 (opcode fetch) cycle. 0 is the bare Z80
      the zexall and trace harnesses measure; an MSX inserts 1. *)
@@ -44,6 +45,9 @@ type t = {
 
 let m8 x = x land 0xff
 let m16 x = x land 0xffff
+
+(* F bit 2: parity, overflow, or the IFF2 that LD A,I and LD A,R copy *)
+let flag_pv = 0x04
 
 (* Power-on values as openMSX CPUCore::doReset sets them. A real Z80 starts
    with AF and SP at 0xFFFF and the other pairs undefined; openMSX fills those
@@ -63,6 +67,7 @@ let create ~m1_wait ~read ~write ~port_in ~port_out =
     iff1 = false; iff2 = false; im = 0;
     halted = false;
     after_ei = false;
+    after_ld_a_ir = false;
     t = 0;
     m1_wait;
     rb = read;
@@ -550,8 +555,9 @@ and ed_exec z op =
        P/V is IFF2, H and N clear (openMSX CPUCore::ld_a_IR on a Z80:
        (F & C) | ZSXY[A]). Keeping X and Y from the old F is the R800. *)
     let v = if op = 0x57 then z.i else z.r in
-    z.f <- (z.f land 0x01) lor sz53 v lor (if z.iff2 then 0x04 else 0);
+    z.f <- (z.f land 0x01) lor sz53 v lor (if z.iff2 then flag_pv else 0);
     z.a <- v;
+    z.after_ld_a_ir <- true;
     add_t 9
   | 0x67 | 0x6F ->
     let addr = hl16 z in
@@ -920,6 +926,7 @@ and main_exec z op p =
     | _ -> add_t 4
 
 let step z =
+  z.after_ld_a_ir <- false;
   dt := 0;
   mpos := 0;
   waits := 0;
@@ -951,6 +958,11 @@ let interrupt z =
   if (not z.iff1) || z.after_ei then 0
   else begin
     z.halted <- false;
+    (* An NMOS Z80 that takes the IRQ right after LD A,I or LD A,R leaves
+       P/V at 0, not at the IFF2 it copied (openMSX CPUCore::executeSlow;
+       the R800 keeps it). *)
+    if z.after_ld_a_ir then z.f <- z.f land lnot flag_pv;
+    z.after_ld_a_ir <- false;
     (* The acknowledge cycle is an M1: R counts it. *)
     z.r <- (z.r land 0x80) lor ((z.r + 1) land 0x7f);
     (* The acknowledge M1 takes 7, wait states included; the pushes then
@@ -1043,3 +1055,6 @@ let read_state r z =
   z.halted <- State_codec.get_bool r;
   z.after_ei <- State_codec.get_bool r;
   ()
+
+let write_irq_window w z = State_codec.put_bool w z.after_ld_a_ir
+let read_irq_window r z = z.after_ld_a_ir <- State_codec.get_bool r
