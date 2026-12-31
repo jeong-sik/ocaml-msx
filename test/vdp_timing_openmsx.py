@@ -284,6 +284,28 @@ for name, r9, line in [("in the picture", 0x80, 100), ("in the border", 0x80, 22
     add(f"HMMV {name}", 0xFF, trial.set(line, 100, 46, 0xC0).until(0x01, set=False))
 
 
+# FH without line interrupts tells where the beam is, and stays after a read.
+for mode, registers in (("SCREEN 5", []), ("TEXT 1", TEXT)):
+    text = registers == TEXT
+    polled = registers + [(19, 100)]
+    around(f"FH without IE1 rises in {mode}", polled, 1, 0x01, 100, HR_RISES[text])
+    around(f"FH without IE1 falls in {mode}", polled, 1, 0x01, 101, 34)
+    trial = Trial(polled, 1).keep(99, 220).keep(100, 100).keep(100, 214).keep(101, 13).keep(102, 0)
+    add(f"FH without IE1 in {mode}, read again", 0xFF, trial)
+# Into the line in which the line counter resets, and into a new frame
+for name, r9, line in (("60 Hz, 192", 0x00, 235), ("50 Hz, 212", 0x82, 254)):
+    for match in (line - 1, line):
+        for cycle in (10, 23, 24, 28, 33, 34, 220):
+            trial = Trial([(9, r9), (19, match)], 1).keep(line, cycle)
+            add(f"{name} lines: FH without IE1, R#19 = {match}, line {line} cycle {cycle}",
+                0x01, trial)
+trial = Trial([(19, 110), (23, 10)], 1).keep(100, 220).keep(110, 220)
+add("FH without IE1, R#19 = 110 and R#23 = 10", 0xFF, trial)
+trial = Trial([(19, 50)], 1).set(100, 150, 19, 100).keep(100, 220).set(110, 220, 19, 110)
+add("FH without IE1, R#19 written in its line and after it", 0xFF, trial.keep(111, 33))
+trial = Trial([(19, 100), IE1], 1).set(120, 100, 0, 0x06).keep(150, 0)
+add("FH with IE1 cleared below its line", 0xFF, trial)
+
 # The sprites: S#0 5S and C, and S#3 to S#6. The VDP looks for those of a line in
 # the line before, and S#0 read meanwhile has what it has found by then.
 READS = [(98, 220), (99, 50), (99, 110), (99, 165), (99, 220), (100, 50), (100, 200), (106, 220),

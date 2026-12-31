@@ -297,6 +297,21 @@ let vertical_retrace t =
   let since line = t.line > line || (t.line = line && t.cycle_in_line >= border_cycle) in
   since (visible_lines t) || not (since (-1))
 
+let line_interrupts t = t.regs.(0) land 0x10 <> 0  (* IE1 *)
+let matched_line t = (t.regs.(19) - t.regs.(23)) land 0xff
+
+(* S#1 FH (bit 0) without line interrupts: 1 from the right edge of the matched
+   line to the left border of the next one, however often it is read (openMSX
+   peekStatusReg). The last line before the counter resets still has its next
+   line, which the counter leaves in the middle of that time. *)
+let after_matched_line t =
+  let reset_in_this_line =
+    t.counter_reset = None && t.frame_line = usual_reset + adjust_down t
+  in
+  let line_before = if reset_in_this_line then t.line + frame_lines t - 1 else t.line - 1 in
+  (t.line = matched_line t && now_tick t >= right_edge t)
+  || (line_before = matched_line t && now_tick t < border_tick)
+
 let display_mode_to_string = function
   | Text1 -> "TEXT1"
   | Text2 -> "TEXT2"
@@ -1087,10 +1102,11 @@ let io_read t ~port =
         t.status0 <- x land 0x1f;
         t.int_pending <- false;
         x
-      | 1 ->
+      | 1 when line_interrupts t ->
         let x = t.status1 in
         t.status1 <- 0;
         x
+      | 1 -> Bool.to_int (after_matched_line t)
       | 2 ->
         (* TR: 전송 가능. CPU 동기 전송은 엔진 속도를 모델하지 않아 전송 중엔
            언제나 받을 수 있다 — 읽어도 유지. 완료 직후에는 한 번 1을 보여주고
@@ -1173,8 +1189,8 @@ let advance t ~cycles =
     if passes (capture_cycle t) then capture_line t;
     if
       passes (cycle_at (right_edge t))
-      && t.regs.(0) land 0x10 <> 0
-      && t.line = (t.regs.(19) - t.regs.(23)) land 0xff
+      && line_interrupts t
+      && t.line = matched_line t
     then begin
       t.status1 <- t.status1 lor 1;
       interrupt ()
