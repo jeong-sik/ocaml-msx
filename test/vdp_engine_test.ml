@@ -63,7 +63,7 @@ let duration t =
 
 type screen = Off | Sprites_off | Sprites_on
 
-let screen5 ?(line = 10) ?(cycle = 60) screen =
+let screen5 ?(line = 10) ?(cycle = 46) screen =
   let t = Vdp.create () in
   reg t 0 0x06;
   reg t 1 (match screen with Off -> 0x00 | Sprites_off | Sprites_on -> 0x40);
@@ -95,10 +95,10 @@ let restored t =
   State_codec.end_of_input r;
   q
 
-(* The first accesses of each command, from cycle 60 of line 10: the wait after
+(* The first accesses of each command, from cycle 46 of line 10: the wait after
    the CMR write, the waits inside a unit and from one to the next, and the
    longer one at the end of a row. By hand for HMMV with the screen off: cycle
-   60 is tick 276 after the line's sync; the first slot 112 ticks on is 388,
+   46 is tick 276 after the line's sync; the first slot 112 ticks on is 388,
    46 after that 436, and that is 160 ticks or 26.7 cycles from the start. *)
 let () =
   List.iter
@@ -120,8 +120,8 @@ let () =
       ("LINE, three dots", command ~dy:50 ~nx:2 ~ny:1 line, (69, 76, 82));
     ]
 
-(* The slots change at tick 162 of a line, cycle 41 here: to those of the
-   display in the last line of the frame, back in the first of the border. *)
+(* The slots change at tick 162 of a line, cycle 27: to those of the display in
+   the last line of the frame, back in the first of the border. *)
 let () =
   List.iter
     (fun (line, cycle, times) ->
@@ -129,12 +129,12 @@ let () =
         (Printf.sprintf "HMMV of three bytes from line %d cycle %d" line cycle)
         ~line ~cycle (command ~dy:50 ~nx:6 ~ny:1 hmmv) times)
     [
-      (261, 10, (40, 40, 41));
-      (261, 41, (36, 41, 48));
-      (191, 60, (35, 44, 50));
-      (192, 10, (40, 40, 40));
-      (192, 41, (36, 36, 36));
-      (10, 10, (40, 40, 41));
+      (260, 224, (40, 40, 41));
+      (261, 27, (36, 41, 48));
+      (191, 46, (35, 44, 50));
+      (191, 224, (40, 40, 40));
+      (192, 27, (36, 36, 36));
+      (9, 224, (40, 40, 41));
     ]
 
 (* Commands of many lines: in the display, across its end, and from the border
@@ -252,7 +252,7 @@ let () =
   let t = filling () in
   let start = command ~dy:50 ~nx:4 ~ny:1 hmmv in
   start t;
-  expect "a command in place of a running one" (timed ~line:11 ~cycle:32 Off start) (duration t);
+  expect "a command in place of a running one" (timed ~line:11 ~cycle:18 Off start) (duration t);
 
   let t = filling () in
   reg t 0 0x04;

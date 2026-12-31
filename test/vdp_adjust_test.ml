@@ -88,14 +88,14 @@ let () =
         lines)
     [ ([ 5; 6; 7; 8; 9; 12; 14; 15; 16; 20; 22 ], 8); ([ 23; 24 ], 0) ]
 
-(* The counter resets 144 ticks into its line: cycle 38. *)
+(* The counter resets 144 ticks into its line: cycle 24. *)
 let () =
   let next cycle =
     let _, next, _ = written_at ~line:(frame_start + 23) ~cycle 0x80 in
     next
   in
-  check "a write before the reset" (next 37 = 8);
-  check "a write after the reset" (next 38 = 0)
+  check "a write before the reset" (next 23 = 8);
+  check "a write after the reset" (next 24 = 0)
 
 let () =
   check "a write in the picture moves the next one" (written_at ~line:100 ~cycle:0 0xf0 = (0, 1, 1));

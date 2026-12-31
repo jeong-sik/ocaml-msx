@@ -141,7 +141,10 @@ let () =
   let t = fresh 0x06 in reg t 9 0x80;
   ignore (Vdp.advance t ~cycles:(192*228));
   check "212-line vblank does not begin at 192" (Vdp.status0 t land 0x80 = 0);
-  ignore (Vdp.advance t ~cycles:(20*228));
+  (* The left border of line 212: tick 202, cycle 34. *)
+  ignore (Vdp.advance t ~cycles:((20*228) + 33 - line_start));
+  check "212-line vblank waits for the border of line 212" (Vdp.status0 t land 0x80 = 0);
+  ignore (Vdp.advance t ~cycles:1);
   check "212-line vblank begins at 212" (Vdp.status0 t land 0x80 <> 0);
   let t = fresh 0x06 in reg t 0 0x16; reg t 19 10;
   (* 줄 인터럽트는 R#19 줄의 오른쪽 가장자리(openMSX getRightBorder = 1282 틱

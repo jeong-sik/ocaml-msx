@@ -4,7 +4,8 @@
    G1     NT=R2<<10, PT=R4<<11, CT=R3<<6 (타일/8 바이트)
    G2     NT=R2<<10, PT=R4<<11, CT=R3<<6 — 어드레싱에 0x800/0x40 미러
    팔레트 쓰기: 0x9A 인덱스, 0x9B 두 번 — 첫 (R<<4|B), 둘째 (G<<4).
-   VBlank: 라인 192 진입에서 status0 bit7 과 INT. IE = R1 bit5. *)
+   VBlank: 마지막 표시 줄 다음 줄의 왼쪽 테두리에서 status0 bit7 과 INT.
+   IE = R1 bit5. *)
 
 (* The next VRAM access of a command that the engine runs by itself. A write
    holds the byte read for it: HMMM and YMMM copy it, a dot command changes one
@@ -29,7 +30,7 @@ type access =
 
 type engine = {
   mutable next : access;
-  mutable at : int;  (* when: the VDP tick from the start of [line] *)
+  mutable at : int;  (* when: the VDP tick from the sync of [line] *)
   mutable x : int;  (* ADX, the X of the destination *)
   mutable units : int;  (* ANX: the units left in the row; LINE counts its dots up *)
   mutable cpu_slots : int list;  (* the slots the CPU has taken, as [at], in order *)
@@ -60,8 +61,8 @@ type t = {
   palette : int array;
   mutable status0 : int;
   mutable status1 : int;
-  mutable line : int;
-  mutable cycle_in_line : int;
+  mutable line : int;  (* from display line 0 *)
+  mutable cycle_in_line : int;  (* from the horizontal sync *)
   mutable pal : bool;
   mutable phase : phase;
   mutable blink_count : int;  (* the frames left of this R#13 period; 0: it does not end *)
@@ -240,36 +241,44 @@ let display_mode t =
   | 0x09 -> Text2
   | code -> Undefined code
 
-(* S#2 HR (bit 5) and VR (bit 6), after openMSX VDP.cc peekStatusReg case 2.
-   A line runs from one right border to the next in this model, so HR is the
-   first stretch of every line: openMSX getHR is 1 for HBLANK_LEN_GFX = 312
-   ticks after the right border, HBLANK_LEN_TXT = 404 in the text modes
-   (DisplayMode::isTextMode: TEXT1, TEXT2 and TEXT1Q, code 0x05, which
-   [display_mode] leaves Undefined). One Z80 cycle is 6 VDP ticks, so that is
-   52 and 67.3 cycles.
-
-   VR is 1 from the display end to one line before the next display start:
-   openMSX [ticksThisFrame < displayStart - TICKS_PER_LINE || ticksThisFrame
-   >= displayEnd]. Here it rises with S#0 F at the end of the last display
-   line and drops 48 cycles into the last line of the frame (1368 - 1282 +
-   202 = 288 ticks). openMSX raises it 48 cycles later than this model's F
-   (issue #63). *)
-let hr_cycles_graphic = 52
-let hr_cycles_text = 68
-let vr_fall_cycle = 48
-
 let text_timing t =
   match display_mode t with
   | Text1 | Text2 | Undefined 0x05 -> true
   | Multicolor | Graphic1 | Graphic2 | Graphic3 | Graphic4 | Graphic5
   | Graphic6 | Graphic7 | Undefined _ -> false
 
-let horizontal_retrace t =
-  t.cycle_in_line < (if text_timing t then hr_cycles_text else hr_cycles_graphic)
+(* Where things happen in a line, in VDP ticks from its horizontal sync, as in
+   openMSX VDP.hh and VDP.cc. A Z80 cycle is 6 ticks. R#18 moves these places by
+   up to 32 ticks on a VDP; here they stay where R#18 = 0 has them. *)
+let ticks_per_cycle = 6
+let line_start_tick = 144  (* syncAtNextLine *)
+let slots_tick = 162  (* isSlotTableDisplayEnabled *)
+let border_tick = 100 + 102  (* the left border *)
+let left_edge t = border_tick + 56 + if text_timing t then 36 else 0
+let right_edge t = left_edge t + if text_timing t then 960 else 1024
 
+(* The first cycle that is not before a tick. *)
+let cycle_at tick = (tick + ticks_per_cycle - 1) / ticks_per_cycle
+
+let line_start_cycle = cycle_at line_start_tick
+let slots_cycle = cycle_at slots_tick
+let border_cycle = cycle_at border_tick
+
+let now_tick t = t.cycle_in_line * ticks_per_cycle
+
+(* S#2 HR (bit 5) is 1 from the right edge of the display, for 312 ticks or 404
+   in the text modes (openMSX getHR). *)
+let horizontal_retrace t =
+  let since = now_tick t - right_edge t in
+  (since + Vdp_slots.ticks_per_line) mod Vdp_slots.ticks_per_line
+  < if text_timing t then 404 else 312
+
+(* S#2 VR (bit 6) is 1 from the left border of the line after the display to
+   that of the line before the next (openMSX peekStatusReg). It rises with S#0
+   F. *)
 let vertical_retrace t =
-  t.line >= visible_lines t
-  && not (t.line = frame_lines t - 1 && t.cycle_in_line >= vr_fall_cycle)
+  let since line = t.line > line || (t.line = line && t.cycle_in_line >= border_cycle) in
+  since (visible_lines t) && not (since (frame_lines t - 1))
 
 let display_mode_to_string = function
   | Text1 -> "TEXT1"
@@ -598,26 +607,12 @@ let engine_step t e =
     draw ~under source;
     next_unit t e Lmmm ~first:Lmmm_source ~wait:lmmm_unit ~row:lmmm_row
 
-let ticks_per_cycle = 6
+(* The place in its line of a tick that may be in the next. *)
+let tick_in_line tick = tick mod Vdp_slots.ticks_per_line
 
-(* A line of this model starts at the right border of the line before, 1282
-   ticks after its sync. The clock counts CPU cycles, and the first at or after
-   the border is at tick 1284. *)
-let line_start_tick = 1284
-
-(* The place in the display line, from its sync, of a tick of this model's. *)
-let sync_tick tick = (tick + line_start_tick) mod Vdp_slots.ticks_per_line
-
-(* The cycle of a line that is [tick] ticks after its sync. *)
-let cycle_of_sync tick = (tick + Vdp_slots.ticks_per_line - line_start_tick) / ticks_per_cycle
-
-(* The place of the next picture is taken from R#18 144 ticks into a line. The
-   slots change with the sprite fetch, which starts 162 ticks into the line
-   before the first display line and ends as far into the line after the last
-   (openMSX isSlotTableDisplayEnabled). *)
-let counter_reset_cycle = cycle_of_sync 144
-let slots_cycle = cycle_of_sync 162
-
+(* The slots change with the sprite fetch, which starts in the line before the
+   first display line and ends as far into the line after the last (openMSX
+   isSlotTableDisplayEnabled). *)
 let slot_table t =
   let visible = visible_lines t in
   let display =
@@ -628,12 +623,10 @@ let slot_table t =
   else if t.regs.(8) land 0x02 <> 0 then Vdp_slots.sprites_off
   else Vdp_slots.sprites_on
 
-let now_tick t = t.cycle_in_line * ticks_per_cycle
-
 (* The engine moves on from a slot that the CPU has taken. *)
 let rec leave_cpu_slot table e =
   if List.mem e.at e.cpu_slots then begin
-    e.at <- e.at + Vdp_slots.next_slot table ~tick:(sync_tick e.at);
+    e.at <- e.at + Vdp_slots.next_slot table ~tick:(tick_in_line e.at);
     leave_cpu_slot table e
   end
 
@@ -650,7 +643,7 @@ let run_engine t ~upto =
         | Done -> t.engine <- None
         | Next (next, wait) ->
           e.next <- next;
-          e.at <- e.at + Vdp_slots.engine_slot table ~tick:(sync_tick e.at) ~wait;
+          e.at <- e.at + Vdp_slots.engine_slot table ~tick:(tick_in_line e.at) ~wait;
           leave_cpu_slot table e;
           run ()
     in
@@ -677,7 +670,7 @@ let cpu_takes_slot t =
   | Some e ->
     let table = slot_table t and request = now_tick t + cpu_request_ticks in
     let last = List.fold_left (fun _ slot -> Some (slot - request)) None e.cpu_slots in
-    let taken = Vdp_slots.cpu_slots table ~tick:(sync_tick request) ~last in
+    let taken = Vdp_slots.cpu_slots table ~tick:(tick_in_line request) ~last in
     e.cpu_slots <- e.cpu_slots @ List.map (( + ) request) taken;
     leave_cpu_slot table e
 
@@ -691,7 +684,7 @@ let write_start = 112  (* HMMV and LINE *)
 
 let start_engine t first ~wait ~units =
   let now = now_tick t in
-  let at = now + Vdp_slots.engine_slot (slot_table t) ~tick:(sync_tick now) ~wait in
+  let at = now + Vdp_slots.engine_slot (slot_table t) ~tick:(tick_in_line now) ~wait in
   t.engine <- Some { next = first; at; x = reg_dx t; units; cpu_slots = [] }
 
 let start_block t block first ~wait =
@@ -1051,21 +1044,8 @@ let sprite_status t s0 =
         | None -> (s0 land lnot 0x1f) lor min 31 scan.stop)
   | _ -> if frozen then s0 else with_low 0x1f
 
-(* 줄 안의 위치 (Z80 사이클 = openMSX 21MHz 틱 / 6, 가로 보정 기본값 7).
-   표시가 시작되는 왼쪽 가장자리는 VDP::getLeftSprites = 100+102+56 틱(글자
-   모드는 +9*4), 오른쪽 가장자리는 거기서 1024 틱(글자 모드 960) 뒤다. 줄 인터
-   럽트(S#1 FH)는 오른쪽 가장자리에서 걸린다 (VDP::scheduleHScan 의
-   horizontalScanOffset 에 getRightBorder 가 들어 있다). *)
-let is_text_timing t =
-  match display_mode t with Text1 | Text2 -> true | _ -> false
-
-(* 표시가 시작되는 순간(43, 글자 모드 49)에 쓴 값까지 그 줄에 들어간다. *)
-let left_edge_cycle t = if is_text_timing t then 50 else 44
-let right_edge_cycle t = if is_text_timing t then 209 else 214
-
-(* 새 줄의 처리는 왼쪽 가장자리보다 먼저, 줄의 144 틱에서 시작한다
-   (VDP::syncAtNextLine). *)
-let line_start_cycle = 24
+(* 표시가 시작되는 순간에 쓴 값까지 그 줄에 들어간다. *)
+let capture_cycle t = (left_edge t / ticks_per_cycle) + 1
 
 let capture_line t =
   let store y =
@@ -1092,36 +1072,33 @@ let fill_all_lines t =
 
 let advance t ~cycles =
   let hit = ref false in
-  (* 줄 하나 안에서 from..upto 사이클을 지나는 동안 일어나는 일: 표시 시작
-     가장자리를 지나면 그 줄의 레지스터를 잡고, 오른쪽 가장자리를 지날 때 줄
+  let interrupt () =
+    t.int_pending <- true;
+    hit := true
+  in
+  (* 표시 시작을 지나면 그 줄의 레지스터를 잡고, 오른쪽 가장자리를 지날 때 줄
      인터럽트 줄이면 S#1 bit0 을 세운다. FH 플래그는 IE1(R#0 bit4) 이 켜져
      있을 때만 래치된다 — V9938 정본(openMSX execHScan: "if (controlRegs[0] &
      0x10)"). IE1 없이도 세우면 IE1=0 으로 라인 인터럽트를 쓰지 않는 게임이
      매 프레임 S#1 읽기에서 1 을 본다. 비교 줄은 R#19 - R#23 (openMSX
      scheduleHScan: 표시 줄 카운터가 R#19 - R#23 과 같을 때). *)
   let line_events ~from ~upto =
-    if from < line_start_cycle && upto >= line_start_cycle then start_line t;
-    if from < left_edge_cycle t && upto >= left_edge_cycle t then capture_line t;
+    let passes cycle = from < cycle && upto >= cycle in
+    if passes (capture_cycle t) then capture_line t;
     if
-      from < right_edge_cycle t && upto >= right_edge_cycle t
+      passes (cycle_at (right_edge t))
       && t.regs.(0) land 0x10 <> 0
       && t.line < visible_lines t
       && t.line = (t.regs.(19) - t.regs.(23)) land 0xff
     then begin
       t.status1 <- t.status1 lor 1;
-      t.int_pending <- true;
-      hit := true
+      interrupt ()
     end
   in
   let next_line () =
     t.cycle_in_line <- 0;
     engine_next_line t;
     t.line <- t.line + 1;
-    if t.line = visible_lines t then begin
-      t.status0 <- sprite_status t t.status0 lor 0x80;
-      t.int_pending <- true;
-      hit := true
-    end;
     if t.line = frame_start_line t then start_frame t;
     if t.line >= frame_lines t then begin
       t.line <- 0;
@@ -1137,15 +1114,21 @@ let advance t ~cycles =
          reads keep their values. *)
       let until =
         if from < line_start_cycle then line_start_cycle
-        else if from < counter_reset_cycle then counter_reset_cycle
         else if from < slots_cycle then slots_cycle
+        else if from < border_cycle then border_cycle
         else cycles_per_line
       in
       let upto = min until (from + left) in
       run_engine t ~upto:(upto * ticks_per_cycle);
       t.cycle_in_line <- upto;
-      if upto = counter_reset_cycle && t.line = counter_reset_line t then
-        t.next_down <- Some (adjust_down t);
+      if upto = line_start_cycle then begin
+        start_line t;
+        if t.line = counter_reset_line t then t.next_down <- Some (adjust_down t)
+      end;
+      if upto = border_cycle && t.line = visible_lines t then begin
+        t.status0 <- sprite_status t t.status0 lor 0x80;
+        interrupt ()
+      end;
       line_events ~from ~upto;
       if upto = cycles_per_line then next_line ();
       run (left - (upto - from))
