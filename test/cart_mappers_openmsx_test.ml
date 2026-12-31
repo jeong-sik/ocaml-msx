@@ -10,7 +10,8 @@ let slots_port = 0xa8
 let all_in_cart_slot = 0xaa
 
 type write = { address : int; value : int; slots : int }
-type cart = { name : string; banks : int; steps : (write option * string list) list }
+(* [tail]: the bytes past the last whole bank *)
+type cart = { name : string; banks : int; tail : int; steps : (write option * string list) list }
 
 let hex s = int_of_string ("0x" ^ s)
 
@@ -28,18 +29,23 @@ let carts =
       match carts with
       | cart :: others -> { cart with steps = step line :: cart.steps } :: others
       | [] -> failwith (recording ^ ": a step with no cartridge before it")
-    else Scanf.sscanf line "%s %d" (fun name banks -> { name; banks; steps = [] }) :: carts
+    else
+      match String.split_on_char ' ' line with
+      | [ name; banks ] -> { name; banks = int_of_string banks; tail = 0; steps = [] } :: carts
+      | [ name; banks; tail ] ->
+        { name; banks = int_of_string banks; tail = hex tail; steps = [] } :: carts
+      | _ -> failwith (recording ^ ": " ^ line)
   in
   In_channel.with_open_text recording In_channel.input_lines
   |> List.fold_left add []
   |> List.rev_map (fun cart -> { cart with steps = List.rev cart.steps })
 
-let rom banks =
-  let image = Bytes.make (banks * bank) '\000' in
-  for n = 0 to banks - 1 do
+let rom { banks; tail; name = _; steps = _ } =
+  let image = Bytes.make ((banks + 1) * bank) '\000' in
+  for n = 0 to banks do
     List.iter (fun (mark, flip) -> Bytes.set_uint8 image ((n * bank) + mark) (n lxor flip)) marks
   done;
-  Bytes.to_string image
+  Bytes.sub_string image 0 ((banks * bank) + tail)
 
 let shown t =
   Msx.port_out t slots_port all_in_cart_slot;
@@ -63,7 +69,7 @@ let difference cart =
     | Not_emulated name -> failwith (name ^ " is not emulated")
   in
   let t = Msx.create ~machine:{ Msx.ram_kb = 64; vram_kb = 128; roms = [ ""; ""; "" ] } in
-  Msx.load_cartridge ~mapper t (rom cart.banks);
+  Msx.load_cartridge ~mapper t (rom cart);
   let halfway = List.length cart.steps / 2 in
   let rec go t n = function
     | [] -> None
@@ -78,7 +84,8 @@ let difference cart =
       if List.for_all2 same_page expected here then go t (n + 1) rest
       else
         Some
-          (Printf.sprintf "%s, %d banks, step %d%s\n  openMSX %s\n  here    %s" cart.name cart.banks n
+          (Printf.sprintf "%s, %d banks and %d bytes, step %d%s\n  openMSX %s\n  here    %s" cart.name cart.banks
+             cart.tail n
              (match write with
               | Some { address; value; _ } -> Printf.sprintf ", %02x to %04x" value address
               | None -> ", at reset")

@@ -1863,3 +1863,39 @@ Page0123 6
   reset      0080 0181 0282 0383 0484 0585 0484 0585
 Page0123 8
   reset      0080 0181 0282 0383 0484 0585 0686 0787
+Mirrored 0 1
+  reset      ffff ffff ffff ffff ffff ffff ffff ffff
+Mirrored 0 200
+  reset      00ff 00ff 00ff 00ff 00ff 00ff 00ff 00ff
+Mirrored 2 1
+  reset      0080 0181 ffff ffff 0080 0080 ffff ffff
+Mirrored 2 200
+  reset      0080 0181 02ff 02ff 0080 0080 02ff 02ff
+Mirrored 4 1
+  reset      0080 0181 0282 0383 ffff ffff ffff ffff
+Mirrored 4 200
+  reset      0080 0181 0282 0383 04ff 04ff 04ff 04ff
+Normal 0 1
+  reset      ffff ffff ffff ffff ffff ffff ffff ffff
+Normal 0 200
+  reset      00ff ffff ffff ffff ffff ffff ffff ffff
+Normal 2 1
+  reset      0080 0181 ffff ffff ffff ffff ffff ffff
+Normal 2 200
+  reset      0080 0181 02ff ffff ffff ffff ffff ffff
+Normal 4 1
+  reset      0080 0181 0282 0383 ffff ffff ffff ffff
+Normal 4 200
+  reset      0080 0181 0282 0383 04ff ffff ffff ffff
+Page123 0 1
+  reset      ffff ffff ffff ffff ffff ffff ffff ffff
+Page123 0 200
+  reset      ffff ffff 00ff 00ff 00ff 00ff 00ff 00ff
+Page123 2 1
+  reset      ffff ffff 0080 0181 ffff ffff 0080 0080
+Page123 2 200
+  reset      ffff ffff 0080 0181 02ff 02ff 0080 0080
+Page123 4 1
+  reset      ffff ffff 0080 0181 0282 0383 ffff ffff
+Page123 4 200
+  reset      ffff ffff 0080 0181 0282 0383 04ff 04ff

@@ -4,9 +4,10 @@
 
 Each cartridge is a ROM whose 8KB banks carry their number. A Z80 program writes
 to the cartridge slot and after each write reads two bytes of each of its eight
-8KB pages. The writes and what the program read go to the text file; the test
-makes the same writes on this emulator. OPENMSX is the binary of openMSX 22.0 or
-later.
+8KB pages. A cartridge's line has its type, its number of 8KB banks and, in hex,
+the bytes it has after them, if any. The writes and what the program read go to
+the text file; the test makes the same writes on this emulator. OPENMSX is the
+binary of openMSX 22.0 or later.
 """
 
 import pathlib
@@ -49,6 +50,9 @@ PLAIN = [
     *("Page0", "Page1", "Page2", "Page12", "Page012", "Page3", "Page23", "Page123", "Page0123"),
 ]
 PLAIN_BANKS = (1, 2, 3, 4, 6, 8)
+# Dumps with bytes past their last whole bank. 0x200 have the first mark, 1 has none.
+CUT = [(name, banks, tail) for name in ("Mirrored", "Normal", "Page123")
+       for banks in (0, 2, 4) for tail in (1, 0x200)]
 
 # PPI port A, two bits for the slot of each 16KB page: the cartridge is in slot 2
 # and the RAM in slot 3. The program is in the RAM of page 3, or of page 2 while
@@ -131,12 +135,12 @@ def stores_for(banks):
     return [(address, value, slots_for(address)) for address, value in writes]
 
 
-def rom(banks):
-    image = bytearray(banks * BANK)
-    for bank in range(banks):
+def rom(banks, tail):
+    image = bytearray((banks + 1) * BANK)
+    for bank in range(banks + 1):
         for mark, flip in zip(MARKS, (0, 0x80)):
             image[bank * BANK + mark] = bank ^ flip
-    return bytes(image)
+    return bytes(image[: banks * BANK + tail])
 
 
 # The first starts before C-BIOS turns interrupts on, so the CPU is not in a HALT
@@ -166,19 +170,20 @@ after time 0.05 next
 
 
 def main():
-    carts = [(name, banks, writes_for(name, banks)) for name, sizes in CARTS for banks in sizes]
+    carts = [(name, banks, 0, writes_for(name, banks)) for name, sizes in CARTS for banks in sizes]
     carts += [
-        (name, banks, writes_for(name, banks) + stores_for(banks))
+        (name, banks, 0, writes_for(name, banks) + stores_for(banks))
         for name, sizes in WITH_SRAM for banks in sizes
     ]
-    carts += [(name, banks, []) for name in PLAIN for banks in PLAIN_BANKS]
+    carts += [(name, banks, 0, []) for name in PLAIN for banks in PLAIN_BANKS]
+    carts += [(name, banks, tail, []) for name, banks, tail in CUT]
     each = 8 * len(MARKS)
     with tempfile.TemporaryDirectory() as folder:
         folder = pathlib.Path(folder)
         cases = []
-        for name, banks, writes in carts:
-            file = folder / f"{name}-{banks}.rom"
-            file.write_bytes(rom(banks))
+        for name, banks, tail, writes in carts:
+            file = folder / f"{name}-{banks}-{tail}.rom"
+            file.write_bytes(rom(banks, tail))
             code, done = program(writes)
             cases.append(f"{{{name} {file} {code.hex()} {done} {each * (len(writes) + 1)}}}")
         script, result = folder / "look.tcl", folder / "result"
@@ -191,11 +196,11 @@ def main():
     assert len(seen) == len(carts)
     version = subprocess.run([sys.argv[1], "--version"], capture_output=True, text=True).stdout
     print("#", version.splitlines()[0], "C-BIOS_MSX1, by cart_mappers_openmsx.py")
-    for (name, banks, writes), raw in zip(carts, seen):
+    for (name, banks, tail, writes), raw in zip(carts, seen):
         looks = [raw[n : n + each].hex(" ", 2).split() for n in range(0, len(raw), each)]
         if name == "ASCII8SRAM2":  # openMSX reads past the end of the 2KB there
             looks = [[page[:2] + "--" if n in (2, 3) else page for n, page in enumerate(look)] for look in looks]
-        print(name, banks)
+        print(name, banks, *([f"{tail:x}"] if tail else []))
         print("  reset     ", *looks[0])
         for (address, value, slots), look in zip(writes, looks[1:]):
             print(f"  {address:04x} {value:02x} {slots:02x}", *look)

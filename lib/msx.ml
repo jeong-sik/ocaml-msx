@@ -682,10 +682,12 @@ let pages_mask = function
   | Page0123 -> 0b1111
 
 (* The 8KB bank of a plain ROM each 8KB page of the slot shows, -1 for none. A
+   last bank that is not whole counts: openMSX pads it with 0xFF (Rom::addPadding),
+   and here a read past the ROM's end gives that ([cart_rom_read]). A
    bank past the ROM's end is masked, as in openMSX's RomBlocks::setRom: bank
    (p - first) land (banks - 1) mirrors a power-of-two ROM over the 64KB. *)
 let plain_banks layout rom =
-  let banks = max 1 (Bytes.length rom / 0x2000) in
+  let banks = max 1 ((Bytes.length rom + 0x1fff) / 0x2000) in
   let wrapped bank = if bank >= 0 && bank < banks then bank else bank land (banks - 1) in
   let from start ~outside =
     let first = plain_first_page rom start in
@@ -1633,8 +1635,7 @@ let eject_moonsound t =
 let moonsound_inserted t = Option.is_some t.moonsound
 
 let insert_ram_cartridge t =
-  t.cart <- Bytes.make ram_cart_bytes '\xff';
-  t.cart_mapper <- Ram64;
+  set_cart t Ram64 (Bytes.make ram_cart_bytes '\xff');
   t.cart_banks.(0) <- 0;
   t.cart_banks.(1) <- 1;
   t.cart_banks.(2) <- 2;
