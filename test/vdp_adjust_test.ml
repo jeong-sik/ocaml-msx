@@ -18,10 +18,12 @@ let screen () =
   let t = Vdp.create () in
   List.iter (fun (r, v) -> reg t r v)
     [ (0, 0x06); (1, 0x40); (2, 0x1f); (7, border); (8, 0x0a) ];
-  reg t 14 0;
-  Vdp.io_write t ~port:0x99 0;
-  Vdp.io_write t ~port:0x99 0x40;
-  for _ = 1 to 192 * 128 do Vdp.io_write t ~port:0x98 (picture * 0x11) done;
+  for a = 0 to (192 * 128) - 1 do
+    reg t 14 (a lsr 14);
+    Vdp.io_write t ~port:0x99 (a land 0xff);
+    Vdp.io_write t ~port:0x99 (0x40 lor ((a lsr 8) land 0x3f));
+    Vdp.io_write t ~port:0x98 (picture * 0x11)
+  done;
   t
 
 let colour t =

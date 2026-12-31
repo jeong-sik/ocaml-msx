@@ -75,6 +75,8 @@ let () =
   check "restore does not alias original RAM" (Msx.serialize t <> Msx.serialize copy);
   let t = fresh () in
   reg t 0 0x0a; reg t 1 0x40;
+  (* The mode counts from the next line on. *)
+  Msx.step t ~frames:1;
   (* Save between the two address bytes. *)
   Msx.port_out t 0x99 0x34;
   let copy = restored t in
@@ -104,9 +106,11 @@ let () =
   let active,_,_,_,_ = Msx.tx_state copy in check "restored transfer completes" (not active);
   let switched = fresh () in
   reg switched 0 0x0a;
+  Msx.step switched ~frames:1;
   List.iter (fun (r,v) -> reg switched r v)
     [36,255;37,1;38,0;39,0;40,0;41,0;42,1;43,0;45,4;44,0x12;46,0xf0];
   reg switched 0 0x08;
+  Msx.step switched ~frames:1;
   for _ = 1 to 130 do reg switched 44 0x34 done;
   let active,_,_,_,_ = Msx.tx_state switched in
   check "mode-switched reverse transfer remains pending" active;
@@ -118,6 +122,7 @@ let () =
   same "mode-switched transfer continues identically" switched switched_copy;
   let reversed = fresh () in
   reg reversed 0 0x0a;
+  Msx.step reversed ~frames:1;
   List.iter (fun (r,v) -> reg reversed r v)
     [36,0;37,0;38,0;39,0;40,2;41,0;42,8;43,0;45,0;44,0x12;46,0xf0];
   reg reversed 45 8;

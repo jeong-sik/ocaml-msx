@@ -45,6 +45,8 @@ let is_col t x y c = px t x y = Vdp.palette_rgb t c
 
 let () =
   let t = text2 () in
+  (* The mode counts from the start of the line. *)
+  ignore (Vdp.advance t ~cycles:24);
   check "TEXT2 is the mode" (Vdp.display_mode t = Vdp.Text2);
   check "frame is 512x192" (Vdp.frame_dims t = (512, 192));
   check "frame holds 512x192 pixels" (String.length (Vdp.frame_rgb t) = 512 * 192 * 3);

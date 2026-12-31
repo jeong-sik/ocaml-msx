@@ -57,6 +57,8 @@ let run s =
   List.iter (fun (r, v) -> set_reg t r v) [ (8, s.r8); (9, 0x00); (10, 0); (14, 0) ];
   if not (List.mem_assoc 11 s.regs) then set_reg t 11 0;
   set_reg t 23 0;
+  (* The mode counts from the start of the line. *)
+  ignore (Vdp.advance t ~cycles:24);
   List.iter (fill t) s.fills;
   set_reg t 23 s.scroll;
   set_reg t 1 s.r1;
