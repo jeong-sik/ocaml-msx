@@ -51,7 +51,7 @@ let () =
         (* an alias, in lower case *)
         Printf.sprintf {|<dump><megarom><type>konami4</type><hash>%s</hash></megarom></dump>|} (h 4);
         (* a type with no mapper here *)
-        Printf.sprintf {|<dump><megarom><type>R-Type</type><hash>%s</hash></megarom></dump>|} (h 5);
+        Printf.sprintf {|<dump><megarom><type>Halnote</type><hash>%s</hash></megarom></dump>|} (h 5);
         (* dropped: bad hashes, no hash, a repeat of rom 4's hash *)
         {|<dump><megarom><type>ASCII8</type><hash>not a sha1</hash></megarom></dump>|};
         Printf.sprintf {|<dump><megarom><type>ASCII8</type><hash>%s</hash></megarom></dump>|}
@@ -77,7 +77,7 @@ let () =
      is 2 (Some (Mapper (Plain (Mirrored Header))));
      is 3 (Some (Mapper (Plain (Normal At_4000))));
      is 4 (Some (Mapper Konami));
-     is 5 (Some (Not_emulated "R-Type"));
+     is 5 (Some (Not_emulated "Halnote"));
      is 6 (Some (Mapper Ascii8));
      List.iter
        (fun s -> check ("not listed: " ^ s) (Rom_db.find db s = None))
@@ -101,23 +101,25 @@ let () =
       ("Konami", Msx.Konami); ("KONAMI4", Msx.Konami); ("3", Msx.Konami);
       ("KonamiSCC", Msx.Konami_scc); ("SCC", Msx.Konami_scc);
       ("KONAMI5", Msx.Konami_scc); ("2", Msx.Konami_scc);
-      ("KoeiSRAM8", Msx.Ascii8_sram); ("KoeiSRAM32", Msx.Ascii8_sram);
+      ("KoeiSRAM8", Msx.Ascii8_sram Koei); ("KoeiSRAM32", Msx.Ascii8_sram Koei);
+      ("ASCII8SRAM2", Msx.Ascii8_sram Ascii8_2kb); ("ASCII8SRAM8", Msx.Ascii8_sram Ascii8_8kb);
+      ("Wizardry", Msx.Ascii8_sram Wizardry); ("ASCII16SRAM2", Msx.Ascii16_sram Ascii16_2kb);
+      ("HYDLIDE2", Msx.Ascii16_sram Ascii16_2kb); ("ASCII16SRAM8", Msx.Ascii16_sram Ascii16_8kb);
+      ("8kB", Msx.Generic8); ("0", Msx.Generic8); ("GenericKonami", Msx.Generic8);
+      ("16kB", Msx.Generic16); ("1", Msx.Generic16);
+      ("R-Type", Msx.R_type); ("RTYPE", Msx.R_type); ("HarryFox", Msx.Harry_fox);
+      ("CrossBlaim", Msx.Cross_blaim); ("WonderKid", Msx.Wonder_kid);
+      ("SuperLodeRunner", Msx.Super_lode_runner); ("Majutsushi", Msx.Majutsushi);
+      ("NEO8", Msx.Neo8); ("neo16", Msx.Neo16);
       ("Mirrored", Msx.Plain (Mirrored Header)); ("MirroredC000", Msx.Plain (Mirrored At_c000));
       ("Normal", Msx.Plain (Normal Header)); ("Normal8000", Msx.Plain (Normal At_8000));
-      ("page2", Msx.Plain (Pages Page2)); ("page23", Msx.Plain (Pages Page23));
-      ("Page0123", Msx.Plain (Pages Page0123)); ("64kB", Msx.Plain (Mirrored Header));
-      ("Plain", Msx.Plain (Mirrored Header)); ("0xC000", Msx.Plain (Normal At_c000));
-      ("ROMBAS", Msx.Plain (Normal At_8000)) ];
+      ("page23", Msx.Plain (Pages Page23)); ("Page0123", Msx.Plain (Pages Page0123));
+      ("64kB", Msx.Plain (Mirrored Header)); ("Plain", Msx.Plain (Mirrored Header));
+      ("0xC000", Msx.Plain (Normal At_c000)); ("ROMBAS", Msx.Plain (Normal At_8000)) ];
   List.iter
     (fun name ->
       check ("not emulated " ^ name) (Rom_db.kind_of_name name = Rom_db.Not_emulated name))
-    [ "ASCII8SRAM8"; "ASCII16SRAM2"; "GenericKonami"; "16kB"; "R-Type"; "" ];
-
-  List.iter
-    (fun m ->
-      check ("name " ^ Rom_db.mapper_name m)
-        (Rom_db.mapper_of_name (Rom_db.mapper_name m) = Some m))
-    Rom_db.all_mappers;
+    [ "Halnote"; "" ];
 
   if !failures > 0 then exit 1;
   print_endline "rom_db_test: all pass"

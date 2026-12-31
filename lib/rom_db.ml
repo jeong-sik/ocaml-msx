@@ -2,10 +2,9 @@
    mapper: per <dump>, the type and start of its <rom>/<megarom> and the
    SHA-1 in its <hash>. The rules follow openMSX RomDatabase.cc DBParser: a
    <rom> with no <type> is "Mirrored", a <megarom> has to name one, a
-   "Mirrored" or "Normal" type with a <start> of the form 0xNNNN becomes
-   that type with NNNN appended, a dump without a usable hash is dropped.
-   Everything else (titles, remarks, <original>) is skipped over without
-   being read. *)
+   "Mirrored" or "Normal" one with a <start> of 0xNNNN is of the type with NNNN
+   after its name, a dump without a usable hash is dropped. Everything else (titles, remarks, <original>)
+   is skipped over without being read. *)
 
 type kind = Mapper of Msx.cart_mapper | Not_emulated of string
 
@@ -15,57 +14,32 @@ let entries t = t.entries
 let skipped t = t.skipped
 let sha1_hex_len = 40
 
-let plain_name : Msx.plain_layout -> string = function
-  | Mirrored Header -> "plain"
-  | Mirrored At_0000 -> "mirrored0000"
-  | Mirrored At_4000 -> "mirrored4000"
-  | Mirrored At_8000 -> "mirrored8000"
-  | Mirrored At_c000 -> "mirroredc000"
-  | Normal Header -> "normal"
-  | Normal At_0000 -> "normal0000"
-  | Normal At_4000 -> "normal4000"
-  | Normal At_8000 -> "normal8000"
-  | Normal At_c000 -> "normalc000"
-  | Pages Page0 -> "page0"
-  | Pages Page1 -> "page1"
-  | Pages Page01 -> "page01"
-  | Pages Page2 -> "page2"
-  | Pages Page12 -> "page12"
-  | Pages Page012 -> "page012"
-  | Pages Page3 -> "page3"
-  | Pages Page23 -> "page23"
-  | Pages Page123 -> "page123"
-  | Pages Page0123 -> "page0123"
-
-let mapper_name : Msx.cart_mapper -> string = function
-  | Plain layout -> plain_name layout
-  | Ascii8 -> "ascii8"
-  | Ascii16 -> "ascii16"
-  | Konami -> "konami"
-  | Konami_scc -> "konami-scc"
-  | Ascii8_sram -> "koei"
-
-let all_mappers : Msx.cart_mapper list =
-  let starts : Msx.plain_start list = [ Header; At_0000; At_4000; At_8000; At_c000 ] in
-  List.map (fun s -> Msx.Plain (Mirrored s)) starts
-  @ List.map (fun s -> Msx.Plain (Normal s)) starts
-  @ List.map
-      (fun p -> Msx.Plain (Pages p))
-      [ Page0; Page1; Page01; Page2; Page12; Page012; Page3; Page23; Page123; Page0123 ]
-  @ [ Ascii8; Ascii16; Konami; Konami_scc; Ascii8_sram ]
-
-let mapper_of_name name = List.find_opt (fun m -> mapper_name m = name) all_mappers
-
 (* openMSX RomInfo.cc names and aliases, lowercased, for the types this
    emulator has. KoeiSRAM8 and KoeiSRAM32 both land on the one Koei mapper,
-   whose 32KB of battery RAM covers either. *)
+   whose 32KB of battery RAM covers either: the database has no KoeiSRAM8
+   dump. *)
 let kind_of_name name =
   match String.lowercase_ascii name with
   | "ascii8" | "4" -> Mapper Ascii8
   | "ascii16" | "5" -> Mapper Ascii16
   | "konami" | "konami4" | "3" -> Mapper Konami
   | "konamiscc" | "scc" | "konami5" | "2" -> Mapper Konami_scc
-  | "koeisram8" | "koeisram32" -> Mapper Ascii8_sram
+  | "koeisram8" | "koeisram32" -> Mapper (Ascii8_sram Koei)
+  | "ascii8sram2" -> Mapper (Ascii8_sram Ascii8_2kb)
+  | "ascii8sram8" -> Mapper (Ascii8_sram Ascii8_8kb)
+  | "wizardry" -> Mapper (Ascii8_sram Wizardry)
+  | "ascii16sram2" | "hydlide2" -> Mapper (Ascii16_sram Ascii16_2kb)
+  | "ascii16sram8" -> Mapper (Ascii16_sram Ascii16_8kb)
+  | "8kb" | "0" | "generickonami" -> Mapper Generic8
+  | "16kb" | "1" -> Mapper Generic16
+  | "r-type" | "rtype" -> Mapper R_type
+  | "harryfox" -> Mapper Harry_fox
+  | "crossblaim" -> Mapper Cross_blaim
+  | "wonderkid" -> Mapper Wonder_kid
+  | "superloderunner" -> Mapper Super_lode_runner
+  | "majutsushi" -> Mapper Majutsushi
+  | "neo8" -> Mapper Neo8
+  | "neo16" -> Mapper Neo16
   | "mirrored" | "64kb" | "plain" -> Mapper (Plain (Mirrored Header))
   | "mirrored0000" -> Mapper (Plain (Mirrored At_0000))
   | "mirrored4000" -> Mapper (Plain (Mirrored At_4000))
@@ -128,21 +102,18 @@ let text s i =
   let j = match String.index_from_opt s i '<' with Some j -> j | None -> String.length s in
   String.trim (String.sub s i (j - i))
 
-(* The <rom> or <megarom> being read. A <type>, <start> or <hash> outside
-   one is not read. *)
+(* The <rom> or <megarom> being read. A <type>, <start> or <hash> outside one
+   is not read. *)
 type rom = { mutable typ : string; mutable start : string; mutable hash : string option }
 
-(* openMSX DBParser: "Mirrored" or "Normal" with a start of six characters
-   from "0x" takes the four after "0x" as a suffix ("Normal" + "4000"). *)
-let start_prefix = "0x"
-let start_len = 6
-
-let typed_name r =
-  if (r.typ = "Mirrored" || r.typ = "Normal")
-     && String.length r.start = start_len
-     && String.starts_with ~prefix:start_prefix r.start
-  then r.typ ^ String.sub r.start 2 (start_len - 2)
-  else r.typ
+(* openMSX DBParser: the four characters after the "0x" of a six-character start
+   go behind "Mirrored" or "Normal", as in "Normal4000". *)
+let typed_name { typ; start; hash = _ } =
+  if (typ = "Mirrored" || typ = "Normal")
+     && String.length start = 6
+     && String.starts_with ~prefix:"0x" start
+  then typ ^ String.sub start 2 4
+  else typ
 
 let parse xml =
   let table = Hashtbl.create 8192 in

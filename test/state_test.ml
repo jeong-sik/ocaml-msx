@@ -20,7 +20,7 @@ let rejection name expected state =
 (* Recompute the envelope after payload edits: these cases must reach the
    decoder, rather than merely fail the corruption checksum. *)
 let edit_payload state edit =
-  let magic = "OCAML-MSX\000\003" in
+  let magic = String.sub state 0 (String.length "OCAML-MSX\000" + 1) in
   let offset = String.length magic + 16 in
   let payload = String.sub state offset (String.length state - offset) |> edit in
   magic ^ Digest.string payload ^ payload
@@ -75,6 +75,8 @@ let () =
   check "restore does not alias original RAM" (Msx.serialize t <> Msx.serialize copy);
   let t = fresh () in
   reg t 0 0x0a; reg t 1 0x40;
+  (* The mode counts from the next line on. *)
+  Msx.step t ~frames:1;
   (* Save between the two address bytes. *)
   Msx.port_out t 0x99 0x34;
   let copy = restored t in
@@ -104,9 +106,11 @@ let () =
   let active,_,_,_,_ = Msx.tx_state copy in check "restored transfer completes" (not active);
   let switched = fresh () in
   reg switched 0 0x0a;
+  Msx.step switched ~frames:1;
   List.iter (fun (r,v) -> reg switched r v)
     [36,255;37,1;38,0;39,0;40,0;41,0;42,1;43,0;45,4;44,0x12;46,0xf0];
   reg switched 0 0x08;
+  Msx.step switched ~frames:1;
   for _ = 1 to 130 do reg switched 44 0x34 done;
   let active,_,_,_,_ = Msx.tx_state switched in
   check "mode-switched reverse transfer remains pending" active;
@@ -118,6 +122,7 @@ let () =
   same "mode-switched transfer continues identically" switched switched_copy;
   let reversed = fresh () in
   reg reversed 0 0x0a;
+  Msx.step reversed ~frames:1;
   List.iter (fun (r,v) -> reg reversed r v)
     [36,0;37,0;38,0;39,0;40,2;41,0;42,8;43,0;45,0;44,0x12;46,0xf0];
   reg reversed 45 8;
@@ -130,7 +135,7 @@ let () =
   done;
   same "direction-switched transfer continues identically" reversed reversed_copy;
   let t = fresh () in
-  Msx.load_cartridge ~mapper:Msx.Ascii8_sram t (String.make 0x40000 '\x42');
+  Msx.load_cartridge ~mapper:(Msx.Ascii8_sram Koei) t (String.make 0x40000 '\x42');
   Msx.port_out t 0xa8 0xe8;
   Msx.mem_write t 0x7000 0x20;
   Msx.mem_write t 0x8000 0x5a;
@@ -138,6 +143,52 @@ let () =
   check "Koei SRAM content and selected bank restored" (Msx.mem_read copy 0x8000 = 0x5a);
   Msx.mem_write copy 0x8000 0x33;
   check "SRAM does not alias original" (Msx.mem_read t 0x8000 = 0x5a);
+  let t = fresh () in
+  (* every even byte of an 8KB segment is its number's low byte, every odd one
+     its high byte, so a 14-bit bank register shows in two reads *)
+  Msx.load_cartridge ~mapper:Msx.Neo8 t
+    (String.init (0x120 * 0x2000) (fun i ->
+         let s = i lsr 13 in
+         Char.chr (if i land 1 = 0 then s land 0xff else s lsr 8)));
+  Msx.port_out t 0xa8 0xaa;
+  Msx.mem_write t 0x6000 5;
+  Msx.mem_write t 0x6001 1;
+  Msx.mem_write t 0x5000 9;
+  Msx.mem_write t 0x5800 0x0a;
+  Msx.mem_write t 0x7000 3;
+  Msx.mem_write t 0x7800 4;
+  Msx.mem_write t 0x7801 1;
+  let seg m a = Msx.mem_read m a lor (Msx.mem_read m (a + 1) lsl 8) in
+  check "NEO8 14-bit bank before the snapshot"
+    (seg t 0x4000 = 0x105 && seg t 0x0000 = 9 && seg t 0x2000 = 10 && seg t 0x8000 = 3
+     && seg t 0xa000 = 0x104);
+  let copy = restored t in
+  check "NEO8 mapper and its 14-bit bank registers restored"
+    (Msx.cart_mapper copy = Msx.Neo8 && seg copy 0x4000 = 0x105 && seg copy 0x0000 = 9
+     && seg copy 0x2000 = 10 && seg copy 0x8000 = 3 && seg copy 0xa000 = 0x104);
+  Msx.mem_write copy 0x6000 6;
+  Msx.mem_write copy 0x5000 7;
+  check "NEO8 bank registers do not alias the original" (seg t 0x4000 = 0x105 && seg t 0x0000 = 9);
+  (* The older payloads end before the fields added by later formats. *)
+  let check_legacy version added_bytes machine =
+    let current = Msx.serialize machine in
+    let v18 = Save_formats.v18_payload current in
+    let state =
+      Save_formats.wrap ~version (String.sub v18 0 (String.length v18 - added_bytes))
+    in
+    match Msx.restore ~state with
+    | Ok m ->
+        check (Printf.sprintf "a format %d state restores" version)
+          (Msx.serialize m = current)
+    | Error e -> failwith e
+  in
+  (* What each later format appends (Save_formats): the machines here have
+     no MSX-MUSIC ROM, slot 1 cartridge, disk interface, MSX-AUDIO or
+     Moonsound. *)
+  check_legacy 6 (Save_formats.after 6) (fresh ());
+  for version = 7 to State_codec.last_positional do
+    check_legacy version (Save_formats.after version) t
+  done;
   let t = fresh () in
   Msx.load_disk ~interface_rom:false t (String.init 737280 (fun i -> Char.chr (i land 255)));
   same "mounted disk bytes restored" t (restored t);
@@ -183,6 +234,8 @@ let () =
   check "checksum detects corruption" (Result.is_error (Msx.restore ~state:(Bytes.to_string broken)));
   check "trailing bytes rejected" (Result.is_error (Msx.restore ~state:(state ^ "extra")));
   check "unknown version rejected" (Result.is_error (Msx.restore ~state:("UNKNOWN" ^ state)));
+  (* state_section_test does the same to a state of sections *)
+  let state = Save_formats.v18 state in
   rejection "valid checksum with invalid RAM length" "invalid RAM size"
     (edit_payload state (fun payload ->
       let bytes = Bytes.of_string payload in Bytes.set_int64_be bytes 0 0L;
