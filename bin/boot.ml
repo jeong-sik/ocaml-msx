@@ -333,6 +333,7 @@ let () =
           | Some (Mapper m) -> (Some m, "softwaredb")
           | Some (Not_emulated name) ->
             (None, Printf.sprintf "guess; softwaredb says %S, not emulated" name)
+          | Some Untyped -> (None, "guess; softwaredb has no type for it")
           | None -> (None, "guess; not in softwaredb")))
       | name -> (
         match List.find_opt (fun m -> Msx.mapper_name m = name) rom_mappers with

@@ -11,26 +11,29 @@
 type kind =
   | Mapper of Msx.cart_mapper  (** a type this emulator models *)
   | Not_emulated of string  (** a type it does not; the database's name *)
+  | Untyped  (** listed without a type; openMSX guesses these from the code *)
 
 type t
 
 val parse : string -> (t, string) result
-(** [parse xml] reads the text of a softwaredb.xml. Each [<dump>] holds a
-    [<rom>] (plain unless its [<type>] says otherwise) or a [<megarom>],
-    and the SHA-1 in its [<hash>]. A dump without a valid hash is dropped
-    and counted in {!skipped}, as openMSX does; a repeated hash keeps the
-    first dump. [Error] when a comment, tag or CDATA section never
-    closes. *)
+(** [parse xml] reads the text of a softwaredb.xml in either shape openMSX 22
+    reads: [<rom sha1="…" type="…"/>], or the older [<dump>] with a [<rom>]
+    (plain unless its [<type>] says otherwise) or a [<megarom>] and the SHA-1
+    in its [<hash>]. A ROM without a valid hash is dropped and counted in
+    {!skipped}, as openMSX does; a repeated hash keeps the first one. [Error]
+    when a comment, tag or CDATA section never closes, an attribute has no
+    quoted value, or no ROM is kept: a file that lists none is not a database
+    this can read. *)
 
 val find : t -> string -> kind option
 (** [find db rom] looks up the SHA-1 of [rom]'s bytes. [None] when the
     database does not list it. *)
 
 val entries : t -> int
-(** Dumps kept. *)
+(** ROMs kept. *)
 
 val skipped : t -> int
-(** Dumps dropped: no valid hash, or a hash already kept. *)
+(** ROMs dropped: no valid hash, or a hash already kept. *)
 
 val kind_of_name : string -> kind
 (** A database type name, matched without regard to case as openMSX
