@@ -35,6 +35,14 @@ type engine = {
   mutable cpu_slots : int list;  (* the slots the CPU has taken, as [at], in order *)
 }
 
+(* What changes from frame to frame without a register write. *)
+type phase = {
+  blink_on : bool;
+      (* the ON period of R#13: TEXT2 shows the marked characters in the R#12
+         colours, and a bitmap mode shows the even page *)
+  odd_field : bool;  (* S#2 EO *)
+}
+
 type t = {
   regs : int array;
   vram : Bytes.t;
@@ -51,14 +59,17 @@ type t = {
   mutable line : int;
   mutable cycle_in_line : int;
   mutable pal : bool;
+  mutable phase : phase;
+  mutable blink_count : int;  (* the frames left of this R#13 period; 0: it does not end *)
   (* 표시 줄마다 그 줄의 표시가 시작될 때의 레지스터와 팔레트. 화면은 프레임
      끝의 값이 아니라 줄마다 이 값으로 그린다 (openMSX 는 레지스터 쓰기 시각
      까지의 픽셀을 옛 값으로 그린다). 줄 y 의 값은 line_regs.(y * reg_count ..)
-     와 line_pal.(y * 16 ..) 에 있고, 한 번도 잡히지 않은 줄은 line_seen.(y) =
+     와 line_pal.(y * 16 ..), line_phase.(y) 에 있고, 한 번도 잡히지 않은 줄은 line_seen.(y) =
      false 라 지금 값을 쓴다. 저장 상태에 넣지 않는다: 복원하면 지금 값으로
      채운다. *)
   line_regs : int array;
   line_pal : int array;
+  line_phase : phase array;
   line_seen : bool array;
   mutable int_pending : bool;
   (* The command that runs, one VRAM access at a time in the slots the display
@@ -96,6 +107,16 @@ let frame_lines t = if t.pal then pal_lines else ntsc_lines
 let cycles_per_line = 228
 let visible_lines t = if t.regs.(9) land 0x80 = 0 then 192 else 212
 
+(* A frame starts in the border above the picture. Its line counter resets 8
+   lines later and as many more as R#18 adjusts the picture down, 7 when it is
+   centred; display line 0 follows 17 (NTSC) or 44 (PAL) lines after that, 10
+   more with 192 lines (openMSX scheduleLineCountReset, execLineCountReset).
+   R#18 is not modelled. *)
+let lines_before_display t =
+  8 + 7 + (if t.pal then 44 else 17) + (if visible_lines t = 212 then 0 else 10)
+
+let frame_start_line t = frame_lines t - lines_before_display t
+
 (* V9938 초기 팔레트 (data book appendix 8) — GGRRBB 3비트 채널. *)
 let default_palette =
   [| 0x000; 0x000; 0x611; 0x733; 0x117; 0x327; 0x151; 0x627;
@@ -112,6 +133,8 @@ let reg_count = 47
 
 (* 줄 스냅샷을 두는 표시 줄 수 (R#9 LN 의 212 줄까지 담는다). *)
 let max_snap_lines = 256
+
+let first_phase = { blink_on = false; odd_field = true }
 
 let create () =
   let pal = Array.make 16 0 in
@@ -132,8 +155,11 @@ let create () =
     line = 0;
     cycle_in_line = 0;
     pal = false;
+    phase = first_phase;
+    blink_count = 0;
     line_regs = Array.make (max_snap_lines * reg_count) 0;
     line_pal = Array.make (max_snap_lines * 16) 0;
+    line_phase = Array.make max_snap_lines first_phase;
     line_seen = Array.make max_snap_lines false;
     int_pending = false;
     engine = None;
@@ -767,6 +793,25 @@ let start_command t =
        | 0xE -> start_block t Ymmm Ymmm_read ~wait:copy_start
        | _ -> () (* 0-3: STOP *))
 
+(* R#13 gives the ON period in its high digit and the OFF period in its low
+   one, in tens of frames. A write starts over with the ON period; a period of
+   0 is skipped, and the other then has no end (openMSX changeRegister). *)
+let blink_frames t ~on =
+  10 * (if on then t.regs.(13) lsr 4 else t.regs.(13) land 0x0f)
+
+let restart_blink t =
+  let on = blink_frames t ~on:true and off = blink_frames t ~on:false in
+  t.phase <- { t.phase with blink_on = on > 0 };
+  t.blink_count <- (if on > 0 && off > 0 then on else 0)
+
+(* The field changes with every frame, the blink when its period is over
+   (openMSX frameStart). *)
+let start_frame t =
+  let ends = t.blink_count = 1 in
+  let blink_on = if ends then not t.phase.blink_on else t.phase.blink_on in
+  t.phase <- { blink_on; odd_field = not t.phase.odd_field };
+  t.blink_count <- (if ends then blink_frames t ~on:blink_on else max 0 (t.blink_count - 1))
+
 let write_reg t r v =
   let old = t.regs.(r) in
   t.regs.(r) <- v land 0xff;
@@ -776,6 +821,7 @@ let write_reg t r v =
     else if t.tx_active then transfer_byte t v else t.tx_pending <- true
   end
   else if r = 46 then start_command t
+  else if r = 13 then restart_blink t
   else if r = 16 then begin
     (* R#16 이 팔레트 인덱스를 다시 고르면 진행 중이던 첫 바이트는 버린다.
        흘러들면 다음 색의 채널이 한 칸 어긋난다. *)
@@ -906,7 +952,8 @@ let io_read t ~port =
            lor (if vertical_retrace t then 0x40 else 0)
            lor (if horizontal_retrace t then 0x20 else 0))
           lor (if t.cmd_bd then 0x10 else 0)
-          lor 0x0e
+          lor (if t.phase.odd_field then 0x02 else 0)
+          lor 0x0c
         in
         if not t.tx_active then t.cmd_tr <- false;
         v
@@ -975,6 +1022,7 @@ let capture_line t =
   if t.line < max_snap_lines then begin
     Array.blit t.regs 0 t.line_regs (t.line * reg_count) reg_count;
     Array.blit t.palette 0 t.line_pal (t.line * 16) 16;
+    t.line_phase.(t.line) <- t.phase;
     t.line_seen.(t.line) <- true
   end
 
@@ -983,6 +1031,7 @@ let fill_all_lines t =
   for y = 0 to max_snap_lines - 1 do
     Array.blit t.regs 0 t.line_regs (y * reg_count) reg_count;
     Array.blit t.palette 0 t.line_pal (y * 16) 16;
+    t.line_phase.(y) <- t.phase;
     t.line_seen.(y) <- true
   done
 
@@ -1017,6 +1066,7 @@ let advance t ~cycles =
       t.int_pending <- true;
       hit := true
     end;
+    if t.line = frame_start_line t then start_frame t;
     if t.line >= frame_lines t then begin
       t.line <- 0;
       t.pal <- t.regs.(9) land 0x02 <> 0
@@ -1076,7 +1126,8 @@ let write_log t =
 
 (* 모드 판정 (V9938 모드표: M5=R0bit3, M4=R0bit2, M3=R0bit1,
    M2=R1bit3, M1=R1bit4). G4 비트맵 = MSX2 SCREEN5 (M4+M3),
-   베이스는 R#2 의 A16/A15 (bit6/5) × 32K — 하위 5비트는 11111 고정. *)
+   베이스는 R#2 의 A16/A15 (bit6/5) × 32K — 하위 5비트는 11111 이어야 모든
+   줄이 보인다 ([bitmap_vram_line]). *)
 let mode_text t = t.regs.(1) land 0x10 <> 0
 (* 타일 렌더러의 G2 계열: SCREEN2(M3) 와 SCREEN4(M4) 는 패턴·컬러 테이블
    배치가 같고(1/3 씩 세 덩어리, 행마다 컬러 한 바이트), 스프라이트만
@@ -1134,12 +1185,84 @@ let render_sprites t ~lo ~hi ~dot put =
       done
   | _ -> ()
 
+(* Every mode has the lines R#9 LN selects. *)
 let dims_of t =
-  match display_mode t with
-  | Graphic4 | Graphic5 | Graphic6 | Graphic7 ->
-      ((bitmap_layout t).width, if t.regs.(9) land 0x80 = 0 then 192 else 212)
-  | Text2 -> (512, if t.regs.(9) land 0x80 = 0 then 192 else 212)
-  | _ -> (256, 192)
+  let width =
+    match display_mode t with
+    | Text2 -> 512
+    | Graphic4 | Graphic5 | Graphic6 | Graphic7 -> (bitmap_layout t).width
+    | Text1 | Multicolor | Graphic1 | Graphic2 | Graphic3 | Undefined _ -> 256
+  in
+  (width, visible_lines t)
+
+(* A byte of a character table, as openMSX VRAMWindow::readNP finds it:
+   [base] is the register with the address bits it does not hold set, and
+   [index] an offset of [bits] bits. Where the two overlap the register masks
+   the offset. *)
+let table_byte t ~base ~bits index =
+  Char.code (Bytes.get t.vram (base land ((lnot 0 lsl bits) lor index) land address_mask t))
+
+let name_base t = ((t.regs.(2) land 0x7f) lsl 10) lor 0x3ff
+let pattern_base t = ((t.regs.(4) land 0x3f) lsl 11) lor 0x7ff
+let colour_base t = ((t.regs.(10) land 0x07) lsl 14) lor (t.regs.(3) lsl 6) lor 0x3f
+
+(* TEXT1 and TEXT2 show characters of 6 dots, 40 or 80 to a row. The first is 9
+   dots in from where the other modes start, counted 256 to a line; R#7 colours
+   what the row leaves (openMSX getLeftSprites on a V99x8). R#23 moves the dots
+   inside a row, not the rows (PixelRenderer::draw). [put] draws a dot in a
+   colour of the palette, and [put_px] one whose colour 0 shows the backdrop. *)
+let text_left = 9
+let character_dots = 6
+
+let draw_text t ~put ~put_px ~w ~lo ~hi =
+  let r = t.regs in
+  let names = name_base t and patterns = pattern_base t and marks = colour_base t in
+  let wide = display_mode t = Text2 in
+  let columns = if wide then 80 else 40 in
+  let left = if wide then 2 * text_left else text_left in
+  (* The names of TEXT1 fill the last K of a 4K table (openMSX renderText1). *)
+  let first_name = if wide then 0 else 0xc00 in
+  let ink = (r.(7) lsr 4, r.(7) land 0x0f) in
+  (* A character TEXT2 marks in the colour table takes R#12 while R#13 blinks
+     ON, straight from the palette; colour 0 on it shows its background
+     (openMSX renderText2). *)
+  let marked_ink =
+    let back = r.(12) land 0x0f in
+    ((if r.(12) lsr 4 = 0 then back else r.(12) lsr 4), back)
+  in
+  let blinks = wide && t.phase.blink_on in
+  for y = lo to hi - 1 do
+    for x = 0 to left - 1 do put_px x y (snd ink) done;
+    for x = left + (columns * character_dots) to w - 1 do put_px x y (snd ink) done;
+    let row = y / 8 and dot_row = (y + r.(23)) land 7 in
+    for column = 0 to columns - 1 do
+      let place = (row * columns) + column in
+      let name = table_byte t ~base:names ~bits:12 ((first_name + place) land 0xfff) in
+      let dots = table_byte t ~base:patterns ~bits:11 ((name * 8) + dot_row) in
+      let marked =
+        blinks
+        && table_byte t ~base:marks ~bits:9 (place / 8) land (0x80 lsr (place land 7)) <> 0
+      in
+      let put, (fore, back) = if marked then (put, marked_ink) else (put_px, ink) in
+      for dot = 0 to character_dots - 1 do
+        put (left + (column * character_dots) + dot) y
+          (if dots land (0x80 lsr dot) <> 0 then fore else back)
+      done
+    done
+  done
+
+(* The line of VRAM a bitmap mode shows on the scrolled display line [dy]
+   (openMSX SDLRasterizer::drawDisplay). R#2 masks it: bits 6 and 5 are the
+   page, and bits 4-0 are set to show every line. SCREEN 7 and 8 have two pages
+   and drop bit 6. An odd page is shown in every field, or in the odd ones with
+   R#9 EO, and gives way to the even one below it while R#13 blinks ON
+   (getEvenOddMask). *)
+let bitmap_vram_line t ~planar dy =
+  let odd_page =
+    (t.regs.(9) land 0x04 = 0 || t.phase.odd_field) && not t.phase.blink_on
+  in
+  let page = (if planar then 0 else 0x200) lor (if odd_page then 0x100 else 0) in
+  (((t.regs.(2) land 0x7f) lsl 3) lor 7) land (page lor dy)
 
 (* 줄 [lo, hi) 를 t 의 레지스터·팔레트로 img 에 그린다. 모드·해상도는 호출자가
    정한 w, h 와 같아야 한다. *)
@@ -1152,12 +1275,13 @@ let render_lines t img ~w ~lo ~hi =
     Bytes.set img (i + 2) (Char.chr b)
   in
   (* 타일·비트맵·텍스트 픽셀의 컬러 0 은 R#8 bit5(TP)=0 이면 R#7 하위 4비트가
-     가리키는 백드롭 색이다. 텍스트는 TP 와 무관하게 늘 백드롭이다(SCREEN8 은
-     TP 를 쓰지 않아 이 함수를 거치지 않는다). SCREEN6(2비트 픽셀)은 R#7 을 두 팔레트 번호로 나눠
+     가리키는 백드롭 색이다. 텍스트와 SCREEN3 은 TP 와 무관하게 늘 백드롭이다
+     (openMSX issue #2218 의 실기 측정). SCREEN8 은 TP 를 쓰지 않아 이 함수를
+     거치지 않는다. SCREEN6(2비트 픽셀)은 R#7 을 두 팔레트 번호로 나눠
      짝수·홀수 픽셀에 하나씩 쓴다(openMSX SDLRasterizer::precalcColorIndex0). *)
   let backdrop = t.regs.(7) land 0x0f in
   let mode_now = display_mode t in
-  let tp_clear = mode_text t || t.regs.(8) land 0x20 = 0 in
+  let tp_clear = mode_text t || mode_now = Multicolor || t.regs.(8) land 0x20 = 0 in
   let put_px x y c =
     let c =
       if c <> 0 || not tp_clear then c
@@ -1174,13 +1298,8 @@ let render_lines t img ~w ~lo ~hi =
     let r = t.regs in
     if mode_s5 t || mode_bitmap_hi t then begin
       let layout = bitmap_layout t in
-      (* R#2 비트 6-5 가 256줄짜리 페이지를 고른다. SCREEN7/8 은 한 줄이 두 배라
-         페이지가 둘뿐이고 비트 5 만 쓴다 — 1 페이지는 0x3F 다 (openMSX
-         SDLRasterizer 의 pageMaskOdd 가 평면 배치에서 비트 6 을 버린다). *)
-      let page_count = if layout.planar then 2 else 4 in
-      let page = ((r.(2) lsr 5) land (page_count - 1)) * 256 in
       for y = lo to hi - 1 do
-        let vy = page + ((y + r.(23)) land 255) in
+        let vy = bitmap_vram_line t ~planar:layout.planar ((y + r.(23)) land 255) in
         for x = 0 to w - 1 do
           let color = point t false x vy in
           if display_mode t = Graphic7 then begin
@@ -1210,62 +1329,7 @@ let render_lines t img ~w ~lo ~hi =
       in
       render_sprites t ~lo ~hi ~dot put_sprite
     end
-    else if display_mode t = Text2 then begin
-      (* TEXT2: 80 columns of 6×8 cells in a 512-wide frame, 16px of R#7
-         background on each side. The name table is 80 bytes a row at
-         (R#2 bits 6-2) × 0x400; with LN (R#9 bit 7) the 212 lines show 26.5
-         rows, the last one cut. The blink colour table (R#3, R#10, R#12,
-         R#13) is not drawn. *)
-      let nt = (r.(2) land 0x7c) lsl 10 in
-      let pt = (r.(4) land 0x3f) lsl 11 in
-      let fg = (r.(7) lsr 4) land 0xf and bg = r.(7) land 0xf in
-      for y = lo to hi - 1 do
-        for x = 0 to 15 do put x y bg done;
-        for x = w - 16 to w - 1 do put x y bg done
-      done;
-      for row = lo / 8 to (hi - 1) / 8 do
-        for col = 0 to 79 do
-          let ch = vr (nt + row * 80 + col) in
-          for py = 0 to 7 do
-            let y = row * 8 + py in
-            if y >= lo && y < hi then begin
-              let pat = vr (pt + ch * 8 + ((py + r.(23)) land 7)) in
-              for px = 0 to 5 do
-                let x = 16 + col * 6 + px in
-                if (pat lsr (7 - px)) land 1 = 1 then put x y fg else put x y bg
-              done
-            end
-          done
-        done
-      done
-    end
-    else if mode_text t then begin
-      (* TEXT1: 40×24, 6×8 셀 — 좌우 8px 는 R7 배경색. *)
-      let nt = (r.(2) land 0x7f) lsl 10 in
-      let pt = (r.(4) land 0x3f) lsl 11 in
-      let fg = (r.(7) lsr 4) land 0xf and bg = r.(7) land 0xf in
-      for y = lo to hi - 1 do
-        for x = 0 to 7 do put_px x y bg done;
-        for x = w - 8 to w - 1 do put_px x y bg done
-      done;
-      (* R#23 은 글자 줄 안에서만 움직인다: 행은 그대로, 행 안의 줄만
-         (줄 + R#23) mod 8 이 된다 (openMSX CharacterConverter::renderText1). *)
-      for row = lo / 8 to (hi - 1) / 8 do
-        for col = 0 to 39 do
-          let ch = vr (nt + row * 40 + col) in
-          for py = 0 to 7 do
-            let y = row * 8 + py in
-            if y >= lo && y < hi then begin
-              let pat = vr (pt + ch * 8 + ((py + r.(23)) land 7)) in
-              for px = 0 to 5 do
-                let x = 8 + col * 6 + px in
-                if (pat lsr (7 - px)) land 1 = 1 then put_px x y fg else put_px x y bg
-              done
-            end
-          done
-        done
-      done
-    end
+    else if mode_text t then draw_text t ~put ~put_px ~w ~lo ~hi
     else if mode_now = Multicolor then begin
       (* SCREEN3: 64×48 블록, 블록 하나는 4×4 픽셀. 이름 하나가 패턴 8바이트를
          고르고, 블록 줄 (y >> 2) mod 8 번째 바이트의 윗 니블이 왼쪽 블록,
@@ -1339,14 +1403,15 @@ let line_view t y =
   if y < max_snap_lines && t.line_seen.(y) then
     { t with
       regs = Array.sub t.line_regs (y * reg_count) reg_count;
-      palette = Array.sub t.line_pal (y * 16) 16 }
+      palette = Array.sub t.line_pal (y * 16) 16;
+      phase = t.line_phase.(y) }
   else { t with regs = Array.copy t.regs; palette = Array.copy t.palette }
 
 let same_line_state t a b =
   let seen y = y < max_snap_lines && t.line_seen.(y) in
   if not (seen a && seen b) then not (seen a || seen b)
   else begin
-    let eq = ref true in
+    let eq = ref (t.line_phase.(a) = t.line_phase.(b)) in
     for i = 0 to reg_count - 1 do
       if t.line_regs.((a * reg_count) + i) <> t.line_regs.((b * reg_count) + i) then eq := false
     done;
@@ -1412,6 +1477,11 @@ let write_state w t =
   State_codec.put_bool w t.cmd_tr;
   State_codec.put_bool w t.tx_pending
 
+let write_blink w t =
+  State_codec.put_bool w t.phase.blink_on;
+  State_codec.put_int w t.blink_count;
+  State_codec.put_bool w t.phase.odd_field
+
 let write_search_state w t =
   State_codec.put_bool w t.cmd_bd;
   State_codec.put_int w t.cmd_asx
@@ -1474,6 +1544,9 @@ let read_state r t =
   if Bytes.length vram <> Bytes.length t.vram then State_codec.fail "invalid VRAM size";
   Bytes.blit vram 0 t.vram 0 (Bytes.length vram);
   State_codec.fill_int_array r ~min:0 ~max:0x777 t.palette;
+  (* As if R#13 had just been written, unless the state holds [read_blink]'s
+     section too. *)
+  restart_blink t;
   fill_all_lines t;
   t.pal_first <- (if State_codec.get_bool r then Some (State_codec.get_int r ~min:0 ~max:255) else None);
   t.addr <- State_codec.get_int r ~min:(0) ~max:16383;
@@ -1507,6 +1580,12 @@ let read_state r t =
   t.cmd_asx <- 0;
   if t.tx_active && (t.tx_nx = 0 || t.tx_anx = 0 || t.tx_anx > t.tx_nx || t.tx_ny = 0) then
     State_codec.fail "invalid active VDP transfer"
+
+let read_blink r t =
+  let blink_on = State_codec.get_bool r in
+  t.blink_count <- State_codec.get_int r ~min:0 ~max:(10 * 15);
+  t.phase <- { blink_on; odd_field = State_codec.get_bool r };
+  fill_all_lines t
 
 let read_search_state r t =
   t.cmd_bd <- State_codec.get_bool r;

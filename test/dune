@@ -120,6 +120,17 @@
  (libraries msx))
 
 (test
+ (name vdp_screens_openmsx_test)
+ (modules vdp_screens_openmsx_test)
+ (deps vdp_screens_openmsx.txt)
+ (libraries vdpcore))
+
+(test
+ (name vdp_blink_test)
+ (modules vdp_blink_test)
+ (libraries vdpcore))
+
+(test
  (name vdp_lmcm_test)
  (modules vdp_lmcm_test)
  (libraries vdpcore))

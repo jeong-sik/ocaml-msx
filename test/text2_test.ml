@@ -1,5 +1,5 @@
 (* TEXT2 (SCREEN 0 WIDTH 80). The frame is 512 wide: 80 columns of 6x8 cells
-   between 16px borders of the R#7 background colour. The name table is 80 bytes
+   from x = 18 on, the rest in the R#7 background colour. The name table is 80 bytes
    a row at (R#2 bits 6-2) x 0x400, the pattern table at R#4 x 0x800. With LN
    (R#9 bit 7) the frame has 212 lines and a 27th row, cut at line 211.
    The mode was drawn as TEXT1 before: a 256x192 frame of 40 columns. *)
@@ -48,20 +48,20 @@ let () =
   check "TEXT2 is the mode" (Vdp.display_mode t = Vdp.Text2);
   check "frame is 512x192" (Vdp.frame_dims t = (512, 192));
   check "frame holds 512x192 pixels" (String.length (Vdp.frame_rgb t) = 512 * 192 * 3);
-  check "left border is bg 4" (is_col t 0 0 4 && is_col t 15 0 4);
-  check "right border is bg 4" (is_col t 496 0 4 && is_col t 511 0 4);
+  check "left border is bg 4" (is_col t 0 0 4 && is_col t 17 0 4);
+  check "right border is bg 4" (is_col t 498 0 4 && is_col t 511 0 4);
   (* name table all zero: every cell shows glyph 0 (empty) *)
-  check "an empty cell is bg 4" (is_col t 16 0 4 && is_col t 100 100 4);
+  check "an empty cell is bg 4" (is_col t 18 0 4 && is_col t 100 100 4);
   vram_w t 0 0x41;
-  check "column 0 starts at x=16 with fg 15" (is_col t 16 0 15);
-  check "column 0 ends at x=21" (is_col t 21 0 15);
-  check "column 1 is empty" (is_col t 22 0 4);
-  check "second glyph row lights only the leftmost pixel" (is_col t 16 1 15 && is_col t 17 1 4);
+  check "column 0 starts at x=18 with fg 15" (is_col t 18 0 15 && is_col t 17 0 4);
+  check "column 0 ends at x=23" (is_col t 23 0 15);
+  check "column 1 is empty" (is_col t 24 0 4);
+  check "second glyph row lights only the leftmost pixel" (is_col t 18 1 15 && is_col t 19 1 4);
   vram_w t 79 0x41;
-  check "column 79 starts at x=16+79*6=490" (is_col t 490 0 15 && is_col t 495 0 15);
-  check "column 79 ends before the right border" (is_col t 496 0 4);
+  check "column 79 starts at x=18+79*6=492" (is_col t 492 0 15 && is_col t 497 0 15);
+  check "column 79 ends before the right border" (is_col t 498 0 4);
   vram_w t 80 0x41;
-  check "the second row starts at name table byte 80, line 8" (is_col t 16 8 15);
+  check "the second row starts at name table byte 80, line 8" (is_col t 18 8 15);
   (* TEXT1 keeps its own frame *)
   let t1 = Vdp.create () in
   set_reg t1 0 0x00;
@@ -70,28 +70,28 @@ let () =
   (* pattern table base follows R#4 *)
   let t = text2 ~r4:1 () in
   vram_w t 0 0x41;
-  check "R#4=1 reads the glyph from 0x0800" (is_col t 16 0 15);
+  check "R#4=1 reads the glyph from 0x0800" (is_col t 18 0 15);
   (* name table base: R#2 bits 6-2 are 4KB steps; bits 1-0 do not move it *)
   let t = text2 ~r2:0x07 () in
   vram_w t 0x1000 0x41;
-  check "R#2=7 puts the name table at 0x1000" (is_col t 16 0 15);
+  check "R#2=7 puts the name table at 0x1000" (is_col t 18 0 15);
   let t = text2 ~r2:0x03 () in
   vram_w t 0x400 0x41;
-  check "R#2=3: bits 1-0 do not move the name table" (is_col t 16 0 4);
+  check "R#2=3: bits 1-0 do not move the name table" (is_col t 18 0 4);
   (* LN: 212 lines, the 27th row is cut *)
   let t = text2 ~ln:true () in
   check "LN gives a 512x212 frame" (Vdp.frame_dims t = (512, 212));
   vram_w t (26 * 80) 0x41;
-  check "row 26 starts at line 208" (is_col t 16 208 15);
+  check "row 26 starts at line 208" (is_col t 18 208 15);
   check "the frame ends at line 211, the cut of the 27th row"
-    (is_col t 16 211 4 && String.length (Vdp.frame_rgb t) = 512 * 212 * 3);
+    (is_col t 18 211 4 && String.length (Vdp.frame_rgb t) = 512 * 212 * 3);
   let scrolled = text2 () in
   vram_w scrolled 0 0x41;
   set_reg scrolled 23 1;
   check "R#23 starts TEXT2 at the second glyph scanline"
-    (is_col scrolled 16 0 15 && is_col scrolled 17 0 4);
+    (is_col scrolled 18 0 15 && is_col scrolled 19 0 4);
   check "R#23 wraps within the same character row"
-    (is_col scrolled 17 7 15 && is_col scrolled 16 8 4);
+    (is_col scrolled 19 7 15 && is_col scrolled 18 8 4);
   let t = text2 () in
   vram_w t 0 0x41;
   ignore (Vdp.advance t ~cycles:49);
@@ -99,9 +99,9 @@ let () =
   let cycles_per_line = 228 in
   ignore (Vdp.advance t ~cycles:cycles_per_line);
   check "TEXT2 line 0 keeps its foreground and border"
-    (is_col t 16 0 15 && is_col t 0 0 4);
+    (is_col t 18 0 15 && is_col t 0 0 4);
   check "TEXT2 line 1 uses the new foreground and border"
-    (is_col t 16 1 2 && is_col t 511 1 5);
+    (is_col t 18 1 2 && is_col t 511 1 5);
   if !failures > 0 then begin
     Printf.eprintf "%d failure(s)\n%!" !failures;
     exit 1

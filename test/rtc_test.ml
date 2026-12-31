@@ -209,15 +209,18 @@ let () =
     Save_formats.wrap ~version:6 (String.sub v18 0 (String.length v18 - Save_formats.after 6))
   in
   List.iter
-    (fun (version, state) ->
+    (fun (version, state, saved) ->
       match Msx.restore ~state with
       | Error e -> failwith (version ^ " restore: " ^ e)
       | Ok restored ->
         Msx.step restored ~frames:1;
         check (version ^ " clock after 60 frames") (seconds restored = 31);
         check (version ^ " serializes like the original")
-          (Msx.serialize restored = Msx.serialize m))
-    [ ("v6", v6); ("current", state) ]
+          (saved (Save_formats.sections (Msx.serialize restored))
+          = saved (Save_formats.sections (Msx.serialize m))))
+    [ (* that format does not say which field was showing *)
+      ("v6", v6, List.remove_assoc (State_section.name Vdp_blink));
+      ("current", state, Fun.id) ]
 
 let () =
   if !failures > 0 then begin

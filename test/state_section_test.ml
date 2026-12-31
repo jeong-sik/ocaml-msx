@@ -36,7 +36,10 @@ let added : (State_section.t * (string * string)) list =
        dos1_kernel_test saves one in a call *)
     (Slot_return_targets, Save_formats.(int 0, int 0));
     (* whether the last instruction was LD A,I or LD A,R *)
-    (Z80_irq_window, ("\000", "\001")) ]
+    (Z80_irq_window, ("\000", "\001"));
+    (* the blink is ON, the frames left of its period, the field is odd: as in
+       a new VDP, for R#13 is 0 in both machines *)
+    (Vdp_blink, Save_formats.("\000" ^ int 0 ^ "\001", "\001" ^ int 25 ^ "\000")) ]
 
 (* The sections that took the place of an older one: a body of the older
    that says of these machines what the newer does. *)

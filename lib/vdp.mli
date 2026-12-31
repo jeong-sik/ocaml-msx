@@ -41,9 +41,8 @@ val int_active : t -> bool
 (** 인터럽트 라인 상태 — IE 가 켜져 있고 status0 비트7 이 서 있는 동안. *)
 
 val frame_dims : t -> int * int
-(** Bitmap modes retain native width (SCREEN6/7: 512, SCREEN5/8: 256)
-    and R#9 LN selects 192 or 212 visible lines. TEXT2 is 512 wide with the
-    same LN rule; the other modes are 256x192. *)
+(** TEXT2 and SCREEN6/7 are 512 wide and the other modes 256. R#9 LN selects
+    192 or 212 lines in all of them. *)
 
 val frame_rgb : t -> string
 (** 현재 VRAM 을 {!frame_dims} RGB (row-major, 채널 R,G,B) 로 렌더.
@@ -102,6 +101,12 @@ val vram_read : t -> int -> int
 val write_state : State_codec.writer -> t -> unit
 
 val read_state : State_codec.reader -> t -> unit
+
+(** Where the R#13 blink is and which field shows. {!write_state} does not hold
+    it: a VDP read without it is at the start of the blink's ON period. *)
+val write_blink : State_codec.writer -> t -> unit
+
+val read_blink : State_codec.reader -> t -> unit
 
 val write_search_state : State_codec.writer -> t -> unit
 val read_search_state : State_codec.reader -> t -> unit

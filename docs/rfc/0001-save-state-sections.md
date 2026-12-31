@@ -158,6 +158,7 @@ val when_absent : section -> when_absent  (* 모든 생성자를 match 로 적�
 3. 막힌 PR 6개를 하나씩 v19 위로 다시 올려요. 각자 자기 구역을 더해요. 순서는 상관없어요.
    - #54: `Vdp_collision`, #58: `Vdp_raster`, #117: `Z80_irq_window`, #171: `Vdp_command_time`
      (명령을 슬롯마다 돌리게 되면서 `Vdp_engine` 이 대신해요. `From Vdp_command_time`. 옛 구역의 명령은 결과를 이미 다 썼으니 끝난 것으로 읽어요)
+   - #70: `Vdp_blink`(`Fill`. 없으면 R#13 을 막 쓴 것처럼 깜빡임을 시작해요)
    - #120: `Fdc_timed` (`From Fdc`. 옛 구역의 레지스터·모터·헤드 위치를 옮기고, 옮기던 섹터는 LOST DATA 로 끝내요)
    - #160: 바뀐 `rst30_pending` 인코딩은 그 필드가 든 구역의 새 이름(예: `Return_trap`)으로 써요
    → 확인: 각 PR 에서 시험 1~7 과 그 PR 의 시험 통과.
