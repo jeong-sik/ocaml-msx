@@ -3507,6 +3507,7 @@ let write_section t (section : State_section.t) w =
   | Z80 -> Z80.write_state w t.cpu
   | Z80_irq_window -> Z80.write_irq_window w t.cpu
   | Vdp -> write_vdp t w
+  | Vdp_command_time -> Vdp.write_command_time w t.vdp
   | Cassette -> write_cassette t w
   | Rtc -> write_rtc t w
   | Msx_music -> write_msx_music t w
@@ -3535,6 +3536,7 @@ let restore_sections ~state =
       | Z80 -> read (fun t r -> Z80.read_state r t.cpu)
       | Z80_irq_window -> read (fun t r -> Z80.read_irq_window r t.cpu)
       | Vdp -> read read_vdp
+      | Vdp_command_time -> read (fun t r -> Vdp.read_command_time r t.vdp)
       | Cassette -> read read_cassette
       | Rtc -> read read_rtc
       | Msx_music -> read read_msx_music
