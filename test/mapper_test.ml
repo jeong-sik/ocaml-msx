@@ -528,7 +528,36 @@ let koei_windows () =
   Msx.mem_write t 0x7000 7;
   check "koei 24 segments: bank 7 is rom" (win t 0x8000 = 7)
 
+(* Every instruction fetched from a cartridge is a read of its slot, so a read
+   and a bank select must not feed the garbage collector. *)
+let nothing_allocated () =
+  let reads mapper bank =
+    let t = machine () in
+    Msx.load_cartridge ~mapper t (synth 32);
+    show_cart t;
+    let words n =
+      let before = Gc.minor_words () in
+      for i = 1 to n do
+        Msx.mem_write t 0x6000 (bank + (i land 3));
+        Msx.mem_write t 0xa000 i;
+        ignore (Msx.mem_read t (0x4000 + (i land 0x3fff)))
+      done;
+      Gc.minor_words () -. before
+    in
+    let few = words 1000 in
+    let many = words 100_000 in
+    check
+      (Printf.sprintf "%s allocates nothing (%.0f and %.0f words)" (Msx.mapper_name mapper) few many)
+      (many = few)
+  in
+  reads Msx.Konami 0;
+  reads Msx.Ascii16 0;
+  reads Msx.Neo8 0;
+  reads (Msx.Ascii8_sram Koei) 0;
+  reads (Msx.Ascii8_sram Koei) 0x20
+
 let () =
+  nothing_allocated ();
   ram_cart ();
   ppi_untouched ();
   konami ();

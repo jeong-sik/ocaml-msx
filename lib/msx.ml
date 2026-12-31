@@ -308,11 +308,12 @@ type t = {
 
 let rom_or_empty = function "" -> Bytes.make 0x4000 '\000' | s -> Bytes.of_string s
 
-(* The window (0..3) a MegaROM shows at CPU address [a] of its slot, or [None]
-   where the cart leaves the bus empty. 0x4000-0xBFFF is windows 0-3 for every
-   mapper. Konami mirrors windows 0-1 at 0x0000 and 2-3 at 0xC000, Konami SCC
-   the other way round (openMSX RomKonami / RomKonamiSCC bankSwitch); the
-   ASCII and generic mappers leave both pages unmapped. NEO carts have six 8KB regions over
+(* The window (0..3) a MegaROM shows at CPU address [a] of its slot, or -1 where
+   the cart leaves the bus empty: an int, since every instruction fetched from a
+   cartridge comes through here. 0x4000-0xBFFF is windows 0-3 for every mapper.
+   Konami mirrors windows 0-1 at 0x0000 and 2-3 at 0xC000, Konami SCC the other
+   way round (openMSX RomKonami / RomKonamiSCC bankSwitch); the ASCII and generic
+   mappers leave both pages unmapped. NEO carts have six 8KB regions over
    0x0000-0xBFFF, so for them the window is the region (0..5) and 0xC000-0xFFFF
    stays empty (openMSX RomNeo8 / RomNeo16 reset). A [Flat] cart has no window. *)
 let cart_window m a =
@@ -320,13 +321,13 @@ let cart_window m a =
   let inside = page8 >= 2 && page8 < 6 in
   match m.cart_mapper with
   | Konami ->
-    Some (if page8 < 2 then page8 else if inside then page8 - 2 else page8 - 4)
+    if page8 < 2 then page8 else if inside then page8 - 2 else page8 - 4
   | Konami_scc ->
-    Some (if page8 < 2 then page8 + 2 else if inside then page8 - 2 else page8 - 6)
+    if page8 < 2 then page8 + 2 else if inside then page8 - 2 else page8 - 6
   | Ascii8 | Ascii16 | Ascii8_sram _ | Ascii16_sram _ | Generic8 | Generic16 ->
-    if inside then Some (page8 - 2) else None
-  | Neo8 | Neo16 -> if page8 < 6 then Some page8 else None
-  | Flat | Ram64 | Scc_cart | Scc_plus _ -> None
+    if inside then page8 - 2 else -1
+  | Neo8 | Neo16 -> if page8 < 6 then page8 else -1
+  | Flat | Ram64 | Scc_cart | Scc_plus _ -> -1
 
 (* A NEO register is 14 bits wide: an even address writes its low byte, an odd
    one the high six bits. *)
@@ -374,7 +375,7 @@ let cart_sram_size = function
 let wizardry_sram_bit = 0x80
 let ascii16_sram_bank = 0x10
 
-(* The SRAM byte window [w] shows at [off], or [None] while it shows ROM. The
+(* The SRAM byte window [w] shows at [off], or -1 while it shows ROM. The
    low bits of an ASCII8 bank pick an 8KB page of the SRAM; one shorter than
    its window repeats in it. *)
 let cart_sram_offset m w off =
@@ -382,17 +383,16 @@ let cart_sram_offset m w off =
   match m.cart_mapper with
   | Ascii8_sram _ ->
     let bank = m.cart_banks.(w) in
-    if bank land m.cart_sram_bit = 0 then None
-    else begin
+    if bank land m.cart_sram_bit = 0 then -1
+    else
       let pages = (size + 0x1fff) / 0x2000 in
-      Some (((bank land (pages - 1)) * 0x2000) + (off land (size - 1)))
-    end
+      ((bank land (pages - 1)) * 0x2000) + (off land (size - 1))
   | Ascii16_sram _ ->
     if m.cart_banks.(w lsr 1) = ascii16_sram_bank then
-      Some ((((w land 1) * 0x2000) + off) land (size - 1))
-    else None
+      (((w land 1) * 0x2000) + off) land (size - 1)
+    else -1
   | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Generic8 | Generic16 | Neo8 | Neo16 | Ram64
-  | Scc_cart | Scc_plus _ -> None
+  | Scc_cart | Scc_plus _ -> -1
 
 (* Whether a store into window [w] reaches the SRAM it shows (openMSX
    sramPages: 0x34 for Koei, 0x30 for the other ASCII8 carts). Window 1 has the
@@ -404,11 +404,10 @@ let cart_sram_writable m w =
   | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Generic8 | Generic16 | Neo8 | Neo16 | Ram64
   | Scc_cart | Scc_plus _ -> false
 
-(* The SRAM byte a store to [a] reaches *)
+(* The SRAM byte a store to [a] reaches, or -1 *)
 let cart_sram_store m a =
-  match cart_window m a with
-  | Some w when cart_sram_writable m w -> cart_sram_offset m w (a land 0x1fff)
-  | Some _ | None -> None
+  let w = cart_window m a in
+  if w >= 0 && cart_sram_writable m w then cart_sram_offset m w (a land 0x1fff) else -1
 
 (* A write into the cart window selects a bank. Each mapper decodes the target
    address differently; a write that hits no register is ignored (ROM is not
@@ -754,15 +753,15 @@ let mem_read m addr =
       v
     end
   else
-    match if slot = 2 && Bytes.length m.cart > 0 then cart_window m a else None with
-    | Some w ->
-    (* MegaROM: each 8KB window shows the segment its bank register selects
-       ([cart_window] says which window an address falls in). The cart sits in
-       slot 2 (see load_cartridge). *)
-    (match cart_sram_offset m w (a land 0x1fff) with
-     | Some off -> Char.code (Bytes.get m.cart_sram off)
-     | None -> cart_rom_read m w (a land 0x1fff))
-    | None ->
+    let w = if slot = 2 && Bytes.length m.cart > 0 then cart_window m a else -1 in
+    if w >= 0 then begin
+      (* MegaROM: each 8KB window shows the segment its bank register selects
+         ([cart_window] says which window an address falls in). The cart sits in
+         slot 2 (see load_cartridge). *)
+      let off = cart_sram_offset m w (a land 0x1fff) in
+      if off >= 0 then Char.code (Bytes.get m.cart_sram off) else cart_rom_read m w (a land 0x1fff)
+    end
+    else
   begin
     let off = a land 0x3fff in
     match slot with
@@ -879,9 +878,9 @@ let mem_write m addr v =
     slot = 2 && m.cart_mapper <> Flat
     && (a >= 0x4000 && a < 0xc000 || m.cart_mapper = Neo8 || m.cart_mapper = Neo16)
   then begin
-    match cart_sram_store m a with
-    | Some off -> Bytes.set m.cart_sram off (Char.chr (v land 0xff))
-    | None ->
+    let off = cart_sram_store m a in
+    if off >= 0 then Bytes.set m.cart_sram off (Char.chr (v land 0xff))
+    else
       (* Otherwise a write into the cart window is a bank select, not a store. *)
       cart_bank_write m a (v land 0xff)
   end
