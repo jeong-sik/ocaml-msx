@@ -54,7 +54,22 @@ type ascii8_sram =
     stores reach 0x8000-0xBFFF. *)
 type ascii16_sram = Ascii16_2kb | Ascii16_8kb
 
-(** MegaROM cartridge mapper. [Flat] is a plain 16/32KB cart; the others bank
+(** Where a plain ROM starts: at the 16KB page the routine pointers of its "AB"
+    header fall in (openMSX RomPlain::guessLocation), or at a fixed address *)
+type plain_start = Header | At_0000 | At_4000 | At_8000 | At_c000
+
+(** The 16KB pages openMSX RomPageNN fills, named as its ROM types are *)
+type plain_pages =
+  | Page0 | Page1 | Page01 | Page2 | Page12 | Page012 | Page3 | Page23 | Page123 | Page0123
+
+(** How a plain ROM fills its slot. [Mirrored] places it from its start and
+    repeats it over the rest of the 64KB; [Normal] leaves the rest unmapped
+    (openMSX RomPlain). [Pages] fills the named pages, lowest first, with the
+    8KB banks of the ROM in order, over again when they run out, and leaves the
+    others unmapped (openMSX RomPageNN). An unmapped page reads 0xFF. *)
+type plain_layout = Mirrored of plain_start | Normal of plain_start | Pages of plain_pages
+
+(** Cartridge mapper. [Plain] is a ROM of up to 64KB with no banking; the others bank
     8KB/16KB windows the way the named hardware does (openMSX RomKonami /
     RomKonamiSCC / RomAscii8 / RomAscii16 / RomGeneric8kB / RomGeneric16kB /
     RomNeo8 / RomNeo16), some with battery RAM (RomAscii8_8 / RomAscii16_2).
@@ -73,7 +88,7 @@ type ascii16_sram = Ascii16_2kb | Ascii16_8kb
     put at the front of its RAM). The disk interface has slot 3-3 of its
     own, so they stay next to a disk ({!load_disk}, {!boot_disk}). *)
 type cart_mapper =
-  | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram of ascii8_sram
+  | Plain of plain_layout | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram of ascii8_sram
   | Ascii16_sram of ascii16_sram | Generic8 | Generic16 | R_type | Harry_fox | Cross_blaim
   | Wonder_kid | Super_lode_runner | Majutsushi | Neo8 | Neo16 | Ram64 | Scc_cart
   | Scc_plus of Scc_plus.kind
@@ -226,16 +241,15 @@ val eject_moonsound : t -> unit
 val moonsound_inserted : t -> bool
 
 val cart_mapper : t -> cart_mapper
-(** The mapper the plugged-in cart is using ([Flat] when none/plain, [Ram64]
-    for a RAM cartridge). *)
+(** The mapper the plugged-in cart is using ([Plain (Mirrored Header)] when none
+    is plugged in, [Ram64] for a RAM cartridge). *)
 
 val guess_mapper : string -> cart_mapper
-(** Guess a ROM's mapper by counting its bank-register writes. [Flat] for a ROM
+(** Guess a ROM's mapper by counting its bank-register writes. [Plain] for a ROM
     under 64KB, or a 64KB one without an "AB" header at its first byte
     (openMSX RomFactory). A larger one is taken for Konami, Konami SCC, ASCII8
-    or ASCII16, never for another mapper. A [Flat] ROM sits where its "AB" header's routine
-    pointers say (0x0000, 0x4000 or 0x8000) and is mirrored over the rest of
-    the slot (openMSX RomPlain, type Mirrored). A heuristic — the caller can
+    or ASCII16, never for another mapper. A plain ROM is [Mirrored Header], but
+    a BASIC program of at most 16KB is [Pages Page2]. A heuristic — the caller can
     override with [load_cartridge ~mapper]. *)
 
 val palette_entries : t -> (int * int * int) array

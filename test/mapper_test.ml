@@ -115,7 +115,7 @@ let rom_with_writes addrs =
   Bytes.to_string b
 
 let detection () =
-  check "flat for a 32KB rom" (Msx.guess_mapper (synth 4) = Msx.Flat);
+  check "plain for a 32KB rom" (Msx.guess_mapper (synth 4) = Msx.Plain (Mirrored Header));
   check "konami from 0x6000/0x8000/0xA000"
     (Msx.guess_mapper (rom_with_writes [ 0x6000; 0x8000; 0xa000 ]) = Msx.Konami);
   check "scc from 0x5000/0x9000/0xB000"
@@ -131,11 +131,10 @@ let detection () =
   check "ascii16 from 0x6000/0x7000"
     (Msx.guess_mapper (rom_with_writes [ 0x6000; 0x7000 ]) = Msx.Ascii16);
   check "a 64KB rom without a header at its first byte is plain"
-    (Msx.guess_mapper (synth 8) = Msx.Flat);
-  (* a flat 32KB cart reads through the flat path, not a bank register *)
+    (Msx.guess_mapper (synth 8) = Msx.Plain (Mirrored Header));
   let t = machine () in
   Msx.load_cartridge t (synth 4);
-  check "a 32KB cart is Flat" (Msx.cart_mapper t = Msx.Flat)
+  check "a 32KB cart is plain" (Msx.cart_mapper t = Msx.Plain (Mirrored Header))
 
 (* Koei ASCII8 with battery RAM: a 256KB cart has 32 segments, so bank bit 0x20
    is the first above the segment range and selects SRAM. A store into an SRAM
@@ -218,7 +217,7 @@ let ram_cart () =
      check "ram cart: the copy does not alias" (Msx.mem_read t 0xc000 = 0x13));
   (* a save that claims a RAM cart over a 32KB ROM is refused *)
   let rom = machine () in
-  Msx.load_cartridge ~mapper:Msx.Flat rom (synth 4);
+  Msx.load_cartridge ~mapper:(Msx.Plain (Mirrored Header)) rom (synth 4);
   check "ram cart: a forged save keeps a valid checksum"
     (Result.is_ok (Msx.restore ~state:(with_mapper (Msx.serialize rom) "plain")));
   check "ram cart: a 32KB cart cannot restore as Ram64"
@@ -243,7 +242,7 @@ let ram_cart () =
      segment 3. *)
   Msx.load_cartridge t (synth 4);
   all_slot2 t;
-  check "ram cart: a ROM cart replaces it" (Msx.cart_mapper t = Msx.Flat && win t 0x6000 = 3)
+  check "ram cart: a ROM cart replaces it" (Msx.cart_mapper t = Msx.Plain (Mirrored Header) && win t 0x6000 = 3)
 
 (* Plain ROMs (openMSX RomPlain, type Mirrored). Each 8KB page of the file
    holds its own index at offset 0x100; the "AB" header at file offset
@@ -269,7 +268,7 @@ let plain () =
     Msx.load_cartridge t rom;
     Msx.port_out t 0xA8 0xAA;
     let got = List.init 8 (fun p -> Msx.mem_read t ((p * 0x2000) + 0x100)) in
-    check (name ^ " is plain") (Msx.cart_mapper t = Msx.Flat);
+    check (name ^ " is plain") (Msx.cart_mapper t = Msx.Plain (Mirrored Header));
     check
       (Printf.sprintf "%s: pages %s" name (String.concat "," (List.map string_of_int got)))
       (got = expect)
@@ -528,6 +527,34 @@ let koei_windows () =
   Msx.mem_write t 0x7000 7;
   check "koei 24 segments: bank 7 is rom" (win t 0x8000 = 7)
 
+(* What a BASIC program in ROM is taken for (openMSX guessRomType): "AB", INIT, and
+   TEXT in 0x8000-0xBFFF *)
+let basic_rom () =
+  let guess ~size ~init ~at_init =
+    let b = Bytes.make size '\000' in
+    Bytes.blit_string "AB" 0 b 0 2;
+    Bytes.set_uint16_le b 2 init;
+    Bytes.set_uint16_le b 8 0x8010;
+    if init <> 0 then Bytes.set_uint8 b (init land (size - 1)) at_init;
+    Msx.guess_mapper (Bytes.to_string b)
+  in
+  let ret = 0xc9 and ld_a = 0x3e in
+  let page_2 = Msx.Plain (Pages Page2) and mirrored = Msx.Plain (Mirrored Header) in
+  check "no INIT: page 2" (guess ~size:0x4000 ~init:0 ~at_init:ret = page_2);
+  check "INIT is a RET: page 2" (guess ~size:0x4000 ~init:0x8020 ~at_init:ret = page_2);
+  check "8KB, INIT is a RET: page 2" (guess ~size:0x2000 ~init:0x8020 ~at_init:ret = page_2);
+  check "INIT runs code: mirrored" (guess ~size:0x4000 ~init:0x8020 ~at_init:ld_a = mirrored);
+  check "INIT in page 1: mirrored" (guess ~size:0x4000 ~init:0x4020 ~at_init:ret = mirrored);
+  check "32KB: mirrored" (guess ~size:0x8000 ~init:0 ~at_init:ret = mirrored)
+
+(* The one layout that is not as on openMSX 22.0, which maps page 0 alone *)
+let page01 () =
+  let t = machine () in
+  Msx.load_cartridge ~mapper:(Msx.Plain (Pages Page01)) t (synth 4);
+  Msx.port_out t 0xA8 0xAA;
+  check "Page01 fills pages 0 and 1"
+    (List.init 8 (fun page -> win t (page * 0x2000)) = [ 0; 1; 2; 3; 0xff; 0xff; 0xff; 0xff ])
+
 (* Every instruction fetched from a cartridge is a read of its slot, so a read
    and a bank select must not feed the garbage collector. *)
 let nothing_allocated () =
@@ -550,6 +577,7 @@ let nothing_allocated () =
       (Printf.sprintf "%s allocates nothing (%.0f and %.0f words)" (Msx.mapper_name mapper) few many)
       (many = few)
   in
+  reads (Msx.Plain (Mirrored Header)) 0;
   reads Msx.Konami 0;
   reads Msx.Ascii16 0;
   reads Msx.Neo8 0;
@@ -558,6 +586,8 @@ let nothing_allocated () =
 
 let () =
   nothing_allocated ();
+  basic_rom ();
+  page01 ();
   ram_cart ();
   ppi_untouched ();
   konami ();

@@ -1635,3 +1635,231 @@ ASCII16SRAM8 40
   8900 65 ea ffff ffff 6465 6465 6465 6465 ffff ffff
   a100 66 ea ffff ffff 6665 6665 6665 6665 ffff ffff
   a900 67 ea ffff ffff 6667 6667 6667 6667 ffff ffff
+Mirrored 1
+  reset      0080 0080 0080 0080 0080 0080 0080 0080
+Mirrored 2
+  reset      0080 0181 0080 0181 0080 0181 0080 0181
+Mirrored 3
+  reset      0080 0181 0282 0282 0080 0080 0282 0282
+Mirrored 4
+  reset      0080 0181 0282 0383 0080 0181 0282 0383
+Mirrored 6
+  reset      0080 0181 0282 0383 0484 0585 0484 0585
+Mirrored 8
+  reset      0080 0181 0282 0383 0484 0585 0686 0787
+Mirrored0000 1
+  reset      0080 0080 0080 0080 0080 0080 0080 0080
+Mirrored0000 2
+  reset      0080 0181 0080 0181 0080 0181 0080 0181
+Mirrored0000 3
+  reset      0080 0181 0282 0282 0080 0080 0282 0282
+Mirrored0000 4
+  reset      0080 0181 0282 0383 0080 0181 0282 0383
+Mirrored0000 6
+  reset      0080 0181 0282 0383 0484 0585 0484 0585
+Mirrored0000 8
+  reset      0080 0181 0282 0383 0484 0585 0686 0787
+Mirrored4000 1
+  reset      0080 0080 0080 0080 0080 0080 0080 0080
+Mirrored4000 2
+  reset      0080 0181 0080 0181 0080 0181 0080 0181
+Mirrored4000 3
+  reset      0282 0282 0080 0181 0282 0282 0080 0080
+Mirrored4000 4
+  reset      0282 0383 0080 0181 0282 0383 0080 0181
+Mirrored4000 6
+  reset      0484 0585 0080 0181 0282 0383 0484 0585
+Mirrored4000 8
+  reset      0686 0787 0080 0181 0282 0383 0484 0585
+Mirrored8000 1
+  reset      0080 0080 0080 0080 0080 0080 0080 0080
+Mirrored8000 2
+  reset      0080 0181 0080 0181 0080 0181 0080 0181
+Mirrored8000 3
+  reset      0080 0080 0282 0282 0080 0181 0282 0282
+Mirrored8000 4
+  reset      0080 0181 0282 0383 0080 0181 0282 0383
+Mirrored8000 6
+  reset      0484 0585 0484 0585 0080 0181 0282 0383
+Mirrored8000 8
+  reset      0484 0585 0686 0787 0080 0181 0282 0383
+MirroredC000 1
+  reset      0080 0080 0080 0080 0080 0080 0080 0080
+MirroredC000 2
+  reset      0080 0181 0080 0181 0080 0181 0080 0181
+MirroredC000 3
+  reset      0282 0282 0080 0080 0282 0282 0080 0181
+MirroredC000 4
+  reset      0282 0383 0080 0181 0282 0383 0080 0181
+MirroredC000 6
+  reset      0080 0181 0484 0585 0484 0585 0080 0181
+MirroredC000 8
+  reset      0282 0383 0484 0585 0686 0787 0080 0181
+Normal 1
+  reset      0080 ffff ffff ffff ffff ffff ffff ffff
+Normal 2
+  reset      0080 0181 ffff ffff ffff ffff ffff ffff
+Normal 3
+  reset      0080 0181 0282 ffff ffff ffff ffff ffff
+Normal 4
+  reset      0080 0181 0282 0383 ffff ffff ffff ffff
+Normal 6
+  reset      0080 0181 0282 0383 0484 0585 ffff ffff
+Normal 8
+  reset      0080 0181 0282 0383 0484 0585 0686 0787
+Normal0000 1
+  reset      0080 ffff ffff ffff ffff ffff ffff ffff
+Normal0000 2
+  reset      0080 0181 ffff ffff ffff ffff ffff ffff
+Normal0000 3
+  reset      0080 0181 0282 ffff ffff ffff ffff ffff
+Normal0000 4
+  reset      0080 0181 0282 0383 ffff ffff ffff ffff
+Normal0000 6
+  reset      0080 0181 0282 0383 0484 0585 ffff ffff
+Normal0000 8
+  reset      0080 0181 0282 0383 0484 0585 0686 0787
+Normal4000 1
+  reset      ffff ffff 0080 ffff ffff ffff ffff ffff
+Normal4000 2
+  reset      ffff ffff 0080 0181 ffff ffff ffff ffff
+Normal4000 3
+  reset      ffff ffff 0080 0181 0282 ffff ffff ffff
+Normal4000 4
+  reset      ffff ffff 0080 0181 0282 0383 ffff ffff
+Normal4000 6
+  reset      ffff ffff 0080 0181 0282 0383 0484 0585
+Normal4000 8
+  reset      ffff ffff 0080 0181 0282 0383 0484 0585
+Normal8000 1
+  reset      ffff ffff ffff ffff 0080 ffff ffff ffff
+Normal8000 2
+  reset      ffff ffff ffff ffff 0080 0181 ffff ffff
+Normal8000 3
+  reset      ffff ffff ffff ffff 0080 0181 0282 ffff
+Normal8000 4
+  reset      ffff ffff ffff ffff 0080 0181 0282 0383
+Normal8000 6
+  reset      ffff ffff ffff ffff 0080 0181 0282 0383
+Normal8000 8
+  reset      ffff ffff ffff ffff 0080 0181 0282 0383
+NormalC000 1
+  reset      ffff ffff ffff ffff ffff ffff 0080 ffff
+NormalC000 2
+  reset      ffff ffff ffff ffff ffff ffff 0080 0181
+NormalC000 3
+  reset      ffff ffff ffff ffff ffff ffff 0080 0181
+NormalC000 4
+  reset      ffff ffff ffff ffff ffff ffff 0080 0181
+NormalC000 6
+  reset      ffff ffff ffff ffff ffff ffff 0080 0181
+NormalC000 8
+  reset      ffff ffff ffff ffff ffff ffff 0080 0181
+Page0 1
+  reset      0080 0080 ffff ffff ffff ffff ffff ffff
+Page0 2
+  reset      0080 0181 ffff ffff ffff ffff ffff ffff
+Page0 3
+  reset      0080 0181 ffff ffff ffff ffff ffff ffff
+Page0 4
+  reset      0080 0181 ffff ffff ffff ffff ffff ffff
+Page0 6
+  reset      0080 0181 ffff ffff ffff ffff ffff ffff
+Page0 8
+  reset      0080 0181 ffff ffff ffff ffff ffff ffff
+Page1 1
+  reset      ffff ffff 0080 0080 ffff ffff ffff ffff
+Page1 2
+  reset      ffff ffff 0080 0181 ffff ffff ffff ffff
+Page1 3
+  reset      ffff ffff 0080 0181 ffff ffff ffff ffff
+Page1 4
+  reset      ffff ffff 0080 0181 ffff ffff ffff ffff
+Page1 6
+  reset      ffff ffff 0080 0181 ffff ffff ffff ffff
+Page1 8
+  reset      ffff ffff 0080 0181 ffff ffff ffff ffff
+Page2 1
+  reset      ffff ffff ffff ffff 0080 0080 ffff ffff
+Page2 2
+  reset      ffff ffff ffff ffff 0080 0181 ffff ffff
+Page2 3
+  reset      ffff ffff ffff ffff 0080 0181 ffff ffff
+Page2 4
+  reset      ffff ffff ffff ffff 0080 0181 ffff ffff
+Page2 6
+  reset      ffff ffff ffff ffff 0080 0181 ffff ffff
+Page2 8
+  reset      ffff ffff ffff ffff 0080 0181 ffff ffff
+Page12 1
+  reset      ffff ffff 0080 0080 0080 0080 ffff ffff
+Page12 2
+  reset      ffff ffff 0080 0181 0080 0181 ffff ffff
+Page12 3
+  reset      ffff ffff 0080 0181 0282 0282 ffff ffff
+Page12 4
+  reset      ffff ffff 0080 0181 0282 0383 ffff ffff
+Page12 6
+  reset      ffff ffff 0080 0181 0282 0383 ffff ffff
+Page12 8
+  reset      ffff ffff 0080 0181 0282 0383 ffff ffff
+Page012 1
+  reset      0080 0080 0080 0080 0080 0080 ffff ffff
+Page012 2
+  reset      0080 0181 0080 0181 0080 0181 ffff ffff
+Page012 3
+  reset      0080 0181 0282 0282 0080 0080 ffff ffff
+Page012 4
+  reset      0080 0181 0282 0383 0080 0181 ffff ffff
+Page012 6
+  reset      0080 0181 0282 0383 0484 0585 ffff ffff
+Page012 8
+  reset      0080 0181 0282 0383 0484 0585 ffff ffff
+Page3 1
+  reset      ffff ffff ffff ffff ffff ffff 0080 0080
+Page3 2
+  reset      ffff ffff ffff ffff ffff ffff 0080 0181
+Page3 3
+  reset      ffff ffff ffff ffff ffff ffff 0080 0181
+Page3 4
+  reset      ffff ffff ffff ffff ffff ffff 0080 0181
+Page3 6
+  reset      ffff ffff ffff ffff ffff ffff 0080 0181
+Page3 8
+  reset      ffff ffff ffff ffff ffff ffff 0080 0181
+Page23 1
+  reset      ffff ffff ffff ffff 0080 0080 0080 0080
+Page23 2
+  reset      ffff ffff ffff ffff 0080 0181 0080 0181
+Page23 3
+  reset      ffff ffff ffff ffff 0080 0181 0282 0282
+Page23 4
+  reset      ffff ffff ffff ffff 0080 0181 0282 0383
+Page23 6
+  reset      ffff ffff ffff ffff 0080 0181 0282 0383
+Page23 8
+  reset      ffff ffff ffff ffff 0080 0181 0282 0383
+Page123 1
+  reset      ffff ffff 0080 0080 0080 0080 0080 0080
+Page123 2
+  reset      ffff ffff 0080 0181 0080 0181 0080 0181
+Page123 3
+  reset      ffff ffff 0080 0181 0282 0282 0080 0080
+Page123 4
+  reset      ffff ffff 0080 0181 0282 0383 0080 0181
+Page123 6
+  reset      ffff ffff 0080 0181 0282 0383 0484 0585
+Page123 8
+  reset      ffff ffff 0080 0181 0282 0383 0484 0585
+Page0123 1
+  reset      0080 0080 0080 0080 0080 0080 0080 0080
+Page0123 2
+  reset      0080 0181 0080 0181 0080 0181 0080 0181
+Page0123 3
+  reset      0080 0181 0282 0282 0080 0080 0282 0282
+Page0123 4
+  reset      0080 0181 0282 0383 0080 0181 0282 0383
+Page0123 6
+  reset      0080 0181 0282 0383 0484 0585 0484 0585
+Page0123 8
+  reset      0080 0181 0282 0383 0484 0585 0686 0787

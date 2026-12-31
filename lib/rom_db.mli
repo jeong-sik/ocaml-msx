@@ -34,6 +34,5 @@ val skipped : t -> int
 
 val kind_of_name : string -> kind
 (** A database type name, matched without regard to case as openMSX
-    RomInfo::nameToRomType does, aliases included. Every plain type
-    (Mirrored, Normal, Page...) is [Mapper Flat]: where a plain ROM sits
-    is {!Msx.load_cartridge}'s business. *)
+    RomInfo::nameToRomType does, aliases included: "Plain" and "64kB" are
+    Mirrored, "0xNNNN" is NormalNNNN and "ROMBAS" Normal8000. *)

@@ -74,8 +74,8 @@ let () =
      check "skipped" (Rom_db.skipped db = 4);
      let is i want = check (Printf.sprintf "rom %d" i) (Rom_db.find db (rom i) = want) in
      is 1 (Some (Mapper Konami_scc));
-     is 2 (Some (Mapper Flat));
-     is 3 (Some (Mapper Flat));
+     is 2 (Some (Mapper (Plain (Mirrored Header))));
+     is 3 (Some (Mapper (Plain (Normal At_4000))));
      is 4 (Some (Mapper Konami));
      is 5 (Some (Not_emulated "Halnote"));
      is 6 (Some (Mapper Ascii8));
@@ -111,9 +111,11 @@ let () =
       ("CrossBlaim", Msx.Cross_blaim); ("WonderKid", Msx.Wonder_kid);
       ("SuperLodeRunner", Msx.Super_lode_runner); ("Majutsushi", Msx.Majutsushi);
       ("NEO8", Msx.Neo8); ("neo16", Msx.Neo16);
-      ("Mirrored", Msx.Flat); ("MirroredC000", Msx.Flat); ("Normal8000", Msx.Flat);
-      ("page23", Msx.Flat); ("Page0123", Msx.Flat); ("64kB", Msx.Flat);
-      ("Plain", Msx.Flat); ("0xC000", Msx.Flat); ("ROMBAS", Msx.Flat) ];
+      ("Mirrored", Msx.Plain (Mirrored Header)); ("MirroredC000", Msx.Plain (Mirrored At_c000));
+      ("Normal", Msx.Plain (Normal Header)); ("Normal8000", Msx.Plain (Normal At_8000));
+      ("page23", Msx.Plain (Pages Page23)); ("Page0123", Msx.Plain (Pages Page0123));
+      ("64kB", Msx.Plain (Mirrored Header)); ("Plain", Msx.Plain (Mirrored Header));
+      ("0xC000", Msx.Plain (Normal At_c000)); ("ROMBAS", Msx.Plain (Normal At_8000)) ];
   List.iter
     (fun name ->
       check ("not emulated " ^ name) (Rom_db.kind_of_name name = Rom_db.Not_emulated name))

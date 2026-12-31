@@ -1,8 +1,9 @@
 (* A reader for openMSX's softwaredb.xml that keeps only what picks a
-   mapper: per <dump>, the type of its <rom>/<megarom> and the SHA-1 in its
-   <hash>. The rules follow openMSX RomDatabase.cc DBParser: a <rom> with
-   no <type> is "Mirrored", a <megarom> has to name one, a dump without a
-   usable hash is dropped. Everything else (titles, remarks, <original>)
+   mapper: per <dump>, the type and start of its <rom>/<megarom> and the
+   SHA-1 in its <hash>. The rules follow openMSX RomDatabase.cc DBParser: a
+   <rom> with no <type> is "Mirrored", a <megarom> has to name one, a
+   "Mirrored" or "Normal" one with a <start> of 0xNNNN is of the type with NNNN
+   after its name, a dump without a usable hash is dropped. Everything else (titles, remarks, <original>)
    is skipped over without being read. *)
 
 type kind = Mapper of Msx.cart_mapper | Not_emulated of string
@@ -39,12 +40,26 @@ let kind_of_name name =
   | "majutsushi" -> Mapper Majutsushi
   | "neo8" -> Mapper Neo8
   | "neo16" -> Mapper Neo16
-  | "mirrored" | "mirrored0000" | "mirrored4000" | "mirrored8000" | "mirroredc000"
-  | "normal" | "normal0000" | "normal4000" | "normal8000" | "normalc000"
-  | "page0" | "page1" | "page2" | "page3" | "page01" | "page12" | "page23"
-  | "page012" | "page123" | "page0123"
-  | "64kb" | "plain" | "0x0000" | "0x4000" | "0x8000" | "0xc000" | "rombas" ->
-    Mapper Flat
+  | "mirrored" | "64kb" | "plain" -> Mapper (Plain (Mirrored Header))
+  | "mirrored0000" -> Mapper (Plain (Mirrored At_0000))
+  | "mirrored4000" -> Mapper (Plain (Mirrored At_4000))
+  | "mirrored8000" -> Mapper (Plain (Mirrored At_8000))
+  | "mirroredc000" -> Mapper (Plain (Mirrored At_c000))
+  | "normal" -> Mapper (Plain (Normal Header))
+  | "normal0000" | "0x0000" -> Mapper (Plain (Normal At_0000))
+  | "normal4000" | "0x4000" -> Mapper (Plain (Normal At_4000))
+  | "normal8000" | "0x8000" | "rombas" -> Mapper (Plain (Normal At_8000))
+  | "normalc000" | "0xc000" -> Mapper (Plain (Normal At_c000))
+  | "page0" -> Mapper (Plain (Pages Page0))
+  | "page1" -> Mapper (Plain (Pages Page1))
+  | "page01" -> Mapper (Plain (Pages Page01))
+  | "page2" -> Mapper (Plain (Pages Page2))
+  | "page12" -> Mapper (Plain (Pages Page12))
+  | "page012" -> Mapper (Plain (Pages Page012))
+  | "page3" -> Mapper (Plain (Pages Page3))
+  | "page23" -> Mapper (Plain (Pages Page23))
+  | "page123" -> Mapper (Plain (Pages Page123))
+  | "page0123" -> Mapper (Plain (Pages Page0123))
   | _ -> Not_emulated name
 
 exception Malformed of string
@@ -87,9 +102,18 @@ let text s i =
   let j = match String.index_from_opt s i '<' with Some j -> j | None -> String.length s in
   String.trim (String.sub s i (j - i))
 
-(* The <rom> or <megarom> being read. A <type> or <hash> outside one is
-   not read. *)
-type rom = { mutable typ : string; mutable hash : string option }
+(* The <rom> or <megarom> being read. A <type>, <start> or <hash> outside one
+   is not read. *)
+type rom = { mutable typ : string; mutable start : string; mutable hash : string option }
+
+(* openMSX DBParser: the four characters after the "0x" of a six-character start
+   go behind "Mirrored" or "Normal", as in "Normal4000". *)
+let typed_name { typ; start; hash = _ } =
+  if (typ = "Mirrored" || typ = "Normal")
+     && String.length start = 6
+     && String.starts_with ~prefix:"0x" start
+  then typ ^ String.sub start 2 4
+  else typ
 
 let parse xml =
   let table = Hashtbl.create 8192 in
@@ -98,9 +122,10 @@ let parse xml =
   and rom = ref None in
   let start_tag name i =
     match (name, !rom) with
-    | "rom", None -> rom := Some { typ = "Mirrored"; hash = None }
-    | "megarom", None -> rom := Some { typ = ""; hash = None }
+    | "rom", None -> rom := Some { typ = "Mirrored"; start = ""; hash = None }
+    | "megarom", None -> rom := Some { typ = ""; start = ""; hash = None }
     | "type", Some r -> r.typ <- text xml i
+    | "start", Some r -> r.start <- text xml i
     | "hash", Some r ->
       (* openMSX skips a bad hash and keeps what the dump had. *)
       Option.iter (fun h -> r.hash <- Some h) (hash_of_text (text xml i))
@@ -109,7 +134,7 @@ let parse xml =
   let end_tag name =
     match (name, !rom) with
     | ("rom" | "megarom"), Some r ->
-      dump := Option.map (fun h -> (kind_of_name r.typ, h)) r.hash;
+      dump := Option.map (fun h -> (kind_of_name (typed_name r), h)) r.hash;
       rom := None
     | "dump", _ ->
       (match !dump with

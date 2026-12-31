@@ -301,7 +301,7 @@ let searching_cart =
 
 let cbios_search roms ~msx_music =
   let t = Msx.create_with ~msx_music ~machine:{ Msx.ram_kb = 512; vram_kb = 128; roms } in
-  Msx.load_cartridge ~mapper:Msx.Flat t searching_cart;
+  Msx.load_cartridge ~mapper:(Msx.Plain (Mirrored Header)) t searching_cart;
   let rec run n =
     if Msx.mem_read t 0xe001 = 0xa5 then Some (Msx.mem_read t 0xe000)
     else if n = 0 then None

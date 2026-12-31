@@ -304,7 +304,7 @@ let inter_slot_return () =
    read slot 2 as the interface's slot; the machine stays wired so. *)
 let legacy_stub () =
   let old = machine () in
-  Msx.load_cartridge ~mapper:Msx.Flat old stub;
+  Msx.load_cartridge ~mapper:(Msx.Plain (Mirrored Header)) old stub;
   Msx.load_disk ~interface_rom:false old (hphyd_disk ());
   let r = restored (as_format_12 (Msx.serialize old)) in
   view_slot2 r;
@@ -345,7 +345,7 @@ let legacy_mid_call () =
       0x20; 0xfb;  (* JR NZ,-5 *)
       0xc9 ];
   let old = machine () in
-  Msx.load_cartridge ~mapper:Msx.Flat old (Bytes.to_string cart);
+  Msx.load_cartridge ~mapper:(Msx.Plain (Mirrored Header)) old (Bytes.to_string cart);
   Msx.load_disk ~interface_rom:false old (idle_disk ());
   let t = restored (as_format_12 (Msx.serialize old)) in
   (match Msx.boot_disk t with Ok () -> () | Error e -> failwith e);
@@ -374,7 +374,7 @@ let legacy_mid_call () =
    empty bus. It moves to 3-3, where it showed, and the traps stay off. *)
 let legacy_real_rom () =
   let old = machine () in
-  Msx.load_cartridge ~mapper:Msx.Flat old real_rom_bytes;
+  Msx.load_cartridge ~mapper:(Msx.Plain (Mirrored Header)) old real_rom_bytes;
   Msx.load_disk ~interface_rom:false old (idle_disk ());
   (* the flag follows ppi_a, ppi_c and the secondary slot register *)
   Msx.port_out old 0xa8 0xff;

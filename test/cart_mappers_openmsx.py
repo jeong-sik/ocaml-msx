@@ -42,6 +42,13 @@ WITH_SRAM = [
     ("ASCII16SRAM2", (16, 40)),
     ("ASCII16SRAM8", (16, 40)),
 ]
+# ROMs without bank registers. openMSX 22.0 maps Page01 to page 0 alone
+# (RomPageNN.cc has 0x0011 for 0b0011), so it is not here; its database has none.
+PLAIN = [
+    *(kind + start for kind in ("Mirrored", "Normal") for start in ("", "0000", "4000", "8000", "C000")),
+    *("Page0", "Page1", "Page2", "Page12", "Page012", "Page3", "Page23", "Page123", "Page0123"),
+]
+PLAIN_BANKS = (1, 2, 3, 4, 6, 8)
 
 # PPI port A, two bits for the slot of each 16KB page: the cartridge is in slot 2
 # and the RAM in slot 3. The program is in the RAM of page 3, or of page 2 while
@@ -164,6 +171,7 @@ def main():
         (name, banks, writes_for(name, banks) + stores_for(banks))
         for name, sizes in WITH_SRAM for banks in sizes
     ]
+    carts += [(name, banks, []) for name in PLAIN for banks in PLAIN_BANKS]
     each = 8 * len(MARKS)
     with tempfile.TemporaryDirectory() as folder:
         folder = pathlib.Path(folder)

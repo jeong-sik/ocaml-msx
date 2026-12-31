@@ -81,8 +81,9 @@ type machine = { ram_kb : int; vram_kb : int; roms : string list }
 (* MegaROM cartridge mappers. A cart larger than 32KB (or a 32KB one built for a
    mapper) can't sit flat in the 0x4000-0xBFFF window; it shows one of its
    segments per window and swaps them when the running code writes a bank
-   register. [Flat] is a plain ROM of up to 64KB with no banking. The four here are
-   the common ones (openMSX RomKonami / RomKonamiSCC / RomAscii8 / RomAscii16);
+   register. [Plain] is a ROM of up to 64KB with no banking, laid out as its
+   [plain_layout] says. The next four are the common mappers (openMSX RomKonami /
+   RomKonamiSCC / RomAscii8 / RomAscii16);
    a Konami SCC cart also carries the SCC sound chip ([scc]). [Scc_cart] is
    openMSX's empty Konami SCC cartridge (extension "scc"): the SCC mapper with
    no ROM. [Scc_plus] is Konami's SCC+ sound cartridge: RAM in [cart], its
@@ -101,21 +102,65 @@ type machine = { ram_kb : int; vram_kb : int; roms : string list }
 type ascii8_sram = Ascii8_2kb | Ascii8_8kb | Koei | Wizardry
 type ascii16_sram = Ascii16_2kb | Ascii16_8kb
 
+(* Where a plain ROM starts: at the 16KB page its "AB" header points into
+   ([plain_rom_first_page]), or at a fixed address *)
+type plain_start = Header | At_0000 | At_4000 | At_8000 | At_c000
+
+(* The 16KB pages openMSX RomPageNN fills, named as its ROM types are *)
+type plain_pages =
+  | Page0 | Page1 | Page01 | Page2 | Page12 | Page012 | Page3 | Page23 | Page123 | Page0123
+
+(* How a plain ROM fills its slot. [Mirrored] places it from its start and
+   repeats it over the rest of the 64KB; [Normal] leaves the rest unmapped
+   (openMSX RomPlain). [Pages] fills the named pages, lowest first, with the 8KB
+   banks of the ROM in order, over again when they run out, and leaves the other
+   pages unmapped (openMSX RomPageNN). *)
+type plain_layout = Mirrored of plain_start | Normal of plain_start | Pages of plain_pages
+
 type cart_mapper =
-  | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram of ascii8_sram
+  | Plain of plain_layout | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram of ascii8_sram
   | Ascii16_sram of ascii16_sram | Generic8 | Generic16 | R_type | Harry_fox | Cross_blaim
   | Wonder_kid | Super_lode_runner | Majutsushi | Neo8 | Neo16 | Ram64 | Scc_cart
   | Scc_plus of Scc_plus.kind
 
+let plain_layouts =
+  let starts = [ Header; At_0000; At_4000; At_8000; At_c000 ] in
+  let pages = [ Page0; Page1; Page01; Page2; Page12; Page012; Page3; Page23; Page123; Page0123 ] in
+  List.map (fun start -> Mirrored start) starts
+  @ List.map (fun start -> Normal start) starts
+  @ List.map (fun pages -> Pages pages) pages
+
 let mappers =
-  [ Flat; Konami; Konami_scc; Ascii8; Ascii16; Ascii8_sram Ascii8_2kb; Ascii8_sram Ascii8_8kb;
+  List.map (fun layout -> Plain layout) plain_layouts
+  @
+  [ Konami; Konami_scc; Ascii8; Ascii16; Ascii8_sram Ascii8_2kb; Ascii8_sram Ascii8_8kb;
     Ascii8_sram Koei; Ascii8_sram Wizardry; Ascii16_sram Ascii16_2kb; Ascii16_sram Ascii16_8kb;
     Generic8; Generic16; R_type; Harry_fox; Cross_blaim; Wonder_kid; Super_lode_runner; Majutsushi;
     Neo8; Neo16; Ram64; Scc_cart; Scc_plus Snatcher; Scc_plus Sd_snatcher; Scc_plus Expanded ]
 
-(* Saved states hold these names, so a name stays with its mapper. *)
+(* Saved states hold these names, so a name stays with its mapper. The plain
+   ones are openMSX's type names in lower case, but for its "Mirrored". *)
 let mapper_name = function
-  | Flat -> "plain"
+  | Plain (Mirrored Header) -> "plain"
+  | Plain (Mirrored At_0000) -> "mirrored0000"
+  | Plain (Mirrored At_4000) -> "mirrored4000"
+  | Plain (Mirrored At_8000) -> "mirrored8000"
+  | Plain (Mirrored At_c000) -> "mirroredc000"
+  | Plain (Normal Header) -> "normal"
+  | Plain (Normal At_0000) -> "normal0000"
+  | Plain (Normal At_4000) -> "normal4000"
+  | Plain (Normal At_8000) -> "normal8000"
+  | Plain (Normal At_c000) -> "normalc000"
+  | Plain (Pages Page0) -> "page0"
+  | Plain (Pages Page1) -> "page1"
+  | Plain (Pages Page01) -> "page01"
+  | Plain (Pages Page2) -> "page2"
+  | Plain (Pages Page12) -> "page12"
+  | Plain (Pages Page012) -> "page012"
+  | Plain (Pages Page3) -> "page3"
+  | Plain (Pages Page23) -> "page23"
+  | Plain (Pages Page123) -> "page123"
+  | Plain (Pages Page0123) -> "page0123"
   | Konami -> "konami"
   | Konami_scc -> "konami-scc"
   | Ascii8 -> "ascii8"
@@ -143,7 +188,7 @@ let mapper_name = function
   | Scc_plus Expanded -> "scc+expanded"
 
 let takes_rom = function
-  | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram _ | Ascii16_sram _ | Generic8
+  | Plain _ | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram _ | Ascii16_sram _ | Generic8
   | Generic16 | R_type | Harry_fox | Cross_blaim | Wonder_kid | Super_lode_runner | Majutsushi
   | Neo8 | Neo16 ->
     true
@@ -206,9 +251,10 @@ type t = {
   mutable logo_rom : Bytes.t;
   mutable sub_rom : Bytes.t;
   mutable cart : Bytes.t;
-  mutable cart_first_page : int;
-      (** 8KB page (0-7) where a [Flat] cart's first byte sits. Derived from
-      [cart] by [plain_rom_first_page]; [set_cart] keeps the two together. *)
+  mutable cart_pages : int array;
+      (** the 8KB bank of a [Plain] cart each 8KB page of the slot shows, -1 for
+          an unmapped page. Derived from [cart] and [cart_mapper]; [set_cart]
+          keeps the three together. *)
   mutable cart_mapper : cart_mapper;
   mutable slot1 : slot1;
   scc : Scc.t;
@@ -329,7 +375,7 @@ let rom_or_empty = function "" -> Bytes.make 0x4000 '\000' | s -> Bytes.of_strin
    RomKonamiSCC bankSwitch); most others leave both pages unmapped. NEO carts
    have six 8KB regions over 0x0000-0xBFFF, so for them the window is the region
    (0..5) and 0xC000-0xFFFF stays empty (openMSX RomNeo8 / RomNeo16 reset). A
-   [Flat] cart has no window. *)
+   [Plain] cart has no bank registers: its window is the 8KB bank itself. *)
 let cart_window m a =
   let page8 = a lsr 13 in
   let inside = page8 >= 2 && page8 < 6 in
@@ -349,7 +395,8 @@ let cart_window m a =
   | Wonder_kid -> if page8 < 2 then page8 else if inside then page8 - 2 else -1
   | Super_lode_runner -> if page8 = 4 || page8 = 5 then page8 - 2 else -1
   | Neo8 | Neo16 -> if page8 < 6 then page8 else -1
-  | Flat | Ram64 | Scc_cart | Scc_plus _ -> -1
+  | Plain _ -> m.cart_pages.(page8)
+  | Ram64 | Scc_cart | Scc_plus _ -> -1
 
 (* A NEO register is 14 bits wide: an even address writes its low byte, an odd
    one the high six bits. *)
@@ -365,7 +412,7 @@ type bank_size = Kb8 | Kb16
 let bank_size = function
   | Ascii16 | Ascii16_sram _ | Generic16 | R_type | Harry_fox | Cross_blaim | Wonder_kid
   | Super_lode_runner | Neo16 -> Kb16
-  | Flat | Konami | Konami_scc | Ascii8 | Ascii8_sram _ | Generic8 | Majutsushi | Neo8 | Ram64
+  | Plain _ | Konami | Konami_scc | Ascii8 | Ascii8_sram _ | Generic8 | Majutsushi | Neo8 | Ram64
   | Scc_cart | Scc_plus _ ->
     Kb8
 
@@ -373,9 +420,10 @@ let cart_rom_read m w off =
   let length = Bytes.length m.cart in
   (* A 16KB bank shows in two windows. *)
   let bank, size, within =
-    match bank_size m.cart_mapper with
-    | Kb8 -> (m.cart_banks.(w), 0x2000, off)
-    | Kb16 -> (m.cart_banks.(w lsr 1), 0x4000, ((w land 1) * 0x2000) + off)
+    match m.cart_mapper, bank_size m.cart_mapper with
+    | Plain _, _ -> (w, 0x2000, off)
+    | _, Kb8 -> (m.cart_banks.(w), 0x2000, off)
+    | _, Kb16 -> (m.cart_banks.(w lsr 1), 0x4000, ((w land 1) * 0x2000) + off)
   in
   match m.cart_mapper with
   | Neo8 | Neo16 -> Char.code (Bytes.get m.cart (((bank * size) + within) mod length))
@@ -392,7 +440,7 @@ let cart_sram_size = function
   | Ascii8_sram Ascii8_2kb | Ascii16_sram Ascii16_2kb -> 0x800
   | Ascii8_sram (Ascii8_8kb | Wizardry) | Ascii16_sram Ascii16_8kb -> 0x2000
   | Ascii8_sram Koei -> 0x8000
-  | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Generic8 | Generic16 | R_type | Harry_fox
+  | Plain _ | Konami | Konami_scc | Ascii8 | Ascii16 | Generic8 | Generic16 | R_type | Harry_fox
   | Cross_blaim | Wonder_kid | Super_lode_runner | Majutsushi | Neo8 | Neo16 | Ram64 | Scc_cart
   | Scc_plus _ -> 0
 
@@ -415,7 +463,7 @@ let cart_sram_offset m w off =
     if m.cart_banks.(w lsr 1) = ascii16_sram_bank then
       (((w land 1) * 0x2000) + off) land (size - 1)
     else -1
-  | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Generic8 | Generic16 | R_type | Harry_fox
+  | Plain _ | Konami | Konami_scc | Ascii8 | Ascii16 | Generic8 | Generic16 | R_type | Harry_fox
   | Cross_blaim | Wonder_kid | Super_lode_runner | Majutsushi | Neo8 | Neo16 | Ram64 | Scc_cart
   | Scc_plus _ -> -1
 
@@ -426,7 +474,7 @@ let cart_sram_writable m w =
   match m.cart_mapper with
   | Ascii8_sram Koei -> w <> 1
   | Ascii8_sram (Ascii8_2kb | Ascii8_8kb | Wizardry) | Ascii16_sram _ -> w >= 2
-  | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Generic8 | Generic16 | R_type | Harry_fox
+  | Plain _ | Konami | Konami_scc | Ascii8 | Ascii16 | Generic8 | Generic16 | R_type | Harry_fox
   | Cross_blaim | Wonder_kid | Super_lode_runner | Majutsushi | Neo8 | Neo16 | Ram64 | Scc_cart
   | Scc_plus _ -> false
 
@@ -449,7 +497,7 @@ let in_cart_window a = a >= 0x4000 && a < 0xc000
    RAM). Segment values are masked to the ROM size at read time. *)
 let cart_bank_write m a v =
   match m.cart_mapper with
-  | Flat | Ram64 | Scc_plus _ | Super_lode_runner (* see [mem_write] *) -> ()
+  | Plain _ | Ram64 | Scc_plus _ | Super_lode_runner (* see [mem_write] *) -> ()
   | Konami | Majutsushi ->
     (* 0x4000-0x5FFF fixed to segment 0; the upper three windows select. *)
     (match a land 0xe000 with
@@ -505,11 +553,30 @@ let cart_bank_write m a v =
    0xB000 are Konami-SCC's alone, and 0x8000/0xA000 are Konami's alone. ASCII16
    owns no unique register, so it is the fallback when 0x6000/0x7000 are written
    with none of the above. Konami is the last-resort default. The guess can be
-   wrong; [load_cartridge ~mapper] overrides it. *)
+   wrong; [load_cartridge ~mapper] overrides it.
+
+   A plain ROM is [Mirrored Header], but a BASIC program of at most 16KB sits in
+   page 2 alone: its TEXT points into 0x8000-0xBFFF, and its INIT is 0 or points
+   at a RET there. *)
+let basic_rom_max = 0x4000
+let opcode_ret = '\xc9'
+
+let guess_plain rom =
+  let len = String.length rom in
+  let word i = Char.code rom.[i] lor (Char.code rom.[i + 1] lsl 8) in
+  let in_page_2 a = a land 0xc000 = 0x8000 in
+  let holds_basic =
+    len >= 10 && len <= basic_rom_max && rom.[0] = 'A' && rom.[1] = 'B'
+    &&
+    let init = word 2 and text = word 8 in
+    in_page_2 text && (init = 0 || (in_page_2 init && rom.[init land (len - 1)] = opcode_ret))
+  in
+  if holds_basic then Pages Page2 else Mirrored Header
+
 let guess_mapper rom =
   let len = String.length rom in
   let header_at_0 = len >= 2 && rom.[0] = 'A' && rom.[1] = 'B' in
-  if len < 0x10000 || (len = 0x10000 && not header_at_0) then Flat
+  if len < 0x10000 || (len = 0x10000 && not header_at_0) then Plain (guess_plain rom)
   else begin
     let a8 = ref 0 and scc = ref 0 and konami = ref 0 and a16 = ref 0 in
     for i = 0 to len - 3 do
@@ -592,19 +659,58 @@ let plain_rom_first_page rom =
   in
   base / 0x2000
 
-let set_cart m rom =
-  m.cart <- rom;
-  m.cart_first_page <- plain_rom_first_page rom
+let plain_first_page rom = function
+  | Header -> plain_rom_first_page rom
+  | At_0000 -> 0
+  | At_4000 -> 2
+  | At_8000 -> 4
+  | At_c000 -> 6
 
-(* The cart byte a plain ROM shows at CPU address [a] (openMSX RomPlain,
-   type Mirrored): the ROM's own 8KB pages from its first page on, and outside
-   them page (p - first) land (pages - 1), which mirrors a power-of-two ROM
-   over the whole 64KB. *)
-let plain_rom_offset m a =
-  let pages = max 1 (Bytes.length m.cart / 0x2000) in
-  let p = (a lsr 13) - m.cart_first_page in
-  let p = if p >= 0 && p < pages then p else p land (pages - 1) in
-  (p * 0x2000) + (a land 0x1fff)
+(* The 16KB pages of a [plain_pages], page 0 in bit 0. openMSX 22.0 has 0x0011
+   for Page01, which is page 0 alone; its database has no such ROM, and here the
+   name is taken at its word. *)
+let pages_mask = function
+  | Page0 -> 0b0001
+  | Page1 -> 0b0010
+  | Page01 -> 0b0011
+  | Page2 -> 0b0100
+  | Page12 -> 0b0110
+  | Page012 -> 0b0111
+  | Page3 -> 0b1000
+  | Page23 -> 0b1100
+  | Page123 -> 0b1110
+  | Page0123 -> 0b1111
+
+(* The 8KB bank of a plain ROM each 8KB page of the slot shows, -1 for none. A
+   bank past the ROM's end is masked, as in openMSX's RomBlocks::setRom: bank
+   (p - first) land (banks - 1) mirrors a power-of-two ROM over the 64KB. *)
+let plain_banks layout rom =
+  let banks = max 1 (Bytes.length rom / 0x2000) in
+  let wrapped bank = if bank >= 0 && bank < banks then bank else bank land (banks - 1) in
+  let from start ~outside =
+    let first = plain_first_page rom start in
+    Array.init 8 (fun page ->
+        let bank = page - first in
+        if bank >= 0 && bank < banks then bank else outside bank)
+  in
+  match layout with
+  | Mirrored start -> from start ~outside:wrapped
+  | Normal start -> from start ~outside:(fun _ -> -1)
+  | Pages pages ->
+    let mask = pages_mask pages in
+    let filled page = mask land (1 lsl (page / 2)) <> 0 in
+    Array.init 8 (fun page ->
+        if filled page then wrapped (List.length (List.filter filled (List.init page Fun.id))) else -1)
+
+let set_cart m mapper rom =
+  m.cart <- rom;
+  m.cart_mapper <- mapper;
+  m.cart_pages <-
+    (match mapper with
+     | Plain layout -> plain_banks layout rom
+     | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram _ | Ascii16_sram _ | Generic8
+     | Generic16 | R_type | Harry_fox | Cross_blaim | Wonder_kid | Super_lode_runner | Majutsushi
+     | Neo8 | Neo16 | Ram64 | Scc_cart | Scc_plus _ -> [||])
 
 (* 0xFFFF 서브슬롯 레지스터의 페이지별 해석: 8비트가 4페이지 × 2비트로
    각 페이지가 볼 슬롯3 의 서브를 따로 고른다(bits0-1=page0 … bits6-7=page3).
@@ -646,7 +752,7 @@ let scc_weight = function
   | Konami_scc -> Some scc_weight_rom
   | Scc_cart -> Some scc_weight_empty_cart
   | Scc_plus _ -> Some scc_weight_plus
-  | Flat | Konami | Ascii8 | Ascii16 | Ascii8_sram _ | Ascii16_sram _ | Generic8 | Generic16
+  | Plain _ | Konami | Ascii8 | Ascii16 | Ascii8_sram _ | Ascii16_sram _ | Generic8 | Generic16
   | R_type | Harry_fox | Cross_blaim | Wonder_kid | Super_lode_runner | Majutsushi | Neo8 | Neo16
   | Ram64 -> None
 
@@ -674,7 +780,7 @@ let scc_cart_read m a =
   | Scc_plus kind ->
     Scc_plus.read kind ~ram:m.cart ~banks:m.cart_banks ~mode:m.scc_plus_mode m.scc
       ~at:(mem_cycle m) a
-  | Flat | Konami | Ascii8 | Ascii16 | Ascii8_sram _ | Ascii16_sram _ | Generic8 | Generic16
+  | Plain _ | Konami | Ascii8 | Ascii16 | Ascii8_sram _ | Ascii16_sram _ | Generic8 | Generic16
   | R_type | Harry_fox | Cross_blaim | Wonder_kid | Super_lode_runner | Majutsushi | Neo8 | Neo16
   | Ram64 -> -1
 
@@ -708,7 +814,7 @@ let cart_sound_write m a v =
     m.scc_plus_mode <-
       Scc_plus.write kind ~ram:m.cart ~banks:m.cart_banks ~mode:m.scc_plus_mode m.scc ~at a v;
     true
-  | Flat | Konami | Ascii8 | Ascii16 | Ascii8_sram _ | Ascii16_sram _ | Generic8 | Generic16
+  | Plain _ | Konami | Ascii8 | Ascii16 | Ascii8_sram _ | Ascii16_sram _ | Generic8 | Generic16
   | R_type | Harry_fox | Cross_blaim | Wonder_kid | Super_lode_runner | Neo8 | Neo16 | Ram64 -> false
 
 (* An FM-PAC YM2413 data write (0x7FF5, or port 0x7D while enabled): the
@@ -844,13 +950,8 @@ let mem_read m addr =
              버스다. 아래 main ROM 폴백은 C-BIOS 부트의 것이라, 실 BIOS 의 슬롯
              스캔이 슬롯 2 를 "뭔가 있는 슬롯"으로 오인하게 만든다. *)
           (Bytes.make 0 '\000', 0)
-        | 2, _ when Bytes.length m.cart > 0 && m.cart_mapper = Flat ->
-          (m.cart, plain_rom_offset m a)
         | 2, _ when Bytes.length m.cart > 0 ->
-          (* A MegaROM gets here only for addresses its mapper does not
-             decode; they read as an empty bus (openMSX RomAscii8kB,
-             RomAscii16kB and RomAscii8_8 leave 0x0000-0x3FFF and
-             0xC000-0xFFFF unmapped). The plain mirror is for [Flat] only. *)
+          (* Where the cart shows nothing ([cart_window]) the bus is empty. *)
           (Bytes.make 0 '\000', 0)
         | 2, 0 | 2, 1 ->
           (* 카트가 없는 C-BIOS 부트의 기존 폴백(main ROM 미러) — 그 부트가
@@ -1319,8 +1420,8 @@ let create_with ~msx_music ~machine =
       logo_rom = rom_or_empty logo;
       sub_rom = rom_or_empty sub;
       cart = Bytes.make 0 '\000';
-      cart_first_page = 0;
-      cart_mapper = Flat;
+      cart_pages = Array.make 8 (-1);
+      cart_mapper = Plain (Mirrored Header);
       slot1 = Empty_slot1;
       scc = Scc.create ~mode:Real;
       scc_plus_mode = 0;
@@ -1380,7 +1481,7 @@ let cart_changed t =
   let mode : Scc.mode =
     match t.cart_mapper with
     | Scc_plus _ -> Scc_plus.chip_mode t.scc_plus_mode
-    | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram _ | Ascii16_sram _ | Generic8
+    | Plain _ | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram _ | Ascii16_sram _ | Generic8
     | Generic16 | R_type | Harry_fox | Cross_blaim | Wonder_kid | Super_lode_runner | Majutsushi
     | Neo8 | Neo16 | Ram64 | Scc_cart ->
       Real
@@ -1400,7 +1501,7 @@ let blank_cart_sram t =
     (match t.cart_mapper with
      | Ascii8_sram Wizardry -> wizardry_sram_bit
      | Ascii8_sram (Ascii8_2kb | Ascii8_8kb | Koei) -> (Bytes.length t.cart + 0x1fff) / 0x2000
-     | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii16_sram _ | Generic8 | Generic16
+     | Plain _ | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii16_sram _ | Generic8 | Generic16
      | R_type | Harry_fox | Cross_blaim | Wonder_kid | Super_lode_runner | Majutsushi | Neo8 | Neo16
      | Ram64 | Scc_cart | Scc_plus _ -> 0)
 
@@ -1413,18 +1514,21 @@ let load_cartridge ?mapper t rom =
      if String.length rom > Scc_plus.ram_size kind then
        invalid_arg "Msx.load_cartridge: more bytes than the SCC+ cartridge's RAM"
    | Some
-       ( Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram _ | Ascii16_sram _ | Generic8
-       | Generic16 | R_type | Harry_fox | Cross_blaim | Wonder_kid | Super_lode_runner | Majutsushi
-       | Neo8 | Neo16 | Ram64 )
+       ( Plain _ | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram _ | Ascii16_sram _
+         | Generic8 | Generic16 | R_type | Harry_fox | Cross_blaim | Wonder_kid | Super_lode_runner
+         | Majutsushi | Neo8 | Neo16 | Ram64 )
    | None -> ());
-  (match mapper with
-   | Some (Scc_plus kind) ->
-     (* No ROM: RAM that powers up as 0xFF (openMSX), the given bytes in front. *)
-     let ram = Bytes.make (Scc_plus.ram_size kind) '\xff' in
-     Bytes.blit_string rom 0 ram 0 (String.length rom);
-     set_cart t ram
-   | Some _ | None -> set_cart t (Bytes.of_string rom));
-  t.cart_mapper <- (match mapper with Some m -> m | None -> guess_mapper rom);
+  let mapper = match mapper with Some m -> m | None -> guess_mapper rom in
+  set_cart t mapper
+    (match mapper with
+     | Scc_plus kind ->
+       (* No ROM: RAM that powers up as 0xFF (openMSX), the given bytes in front. *)
+       let ram = Bytes.make (Scc_plus.ram_size kind) '\xff' in
+       Bytes.blit_string rom 0 ram 0 (String.length rom);
+       ram
+     | Plain _ | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram _ | Ascii16_sram _ | Generic8
+     | Generic16 | R_type | Harry_fox | Cross_blaim | Wonder_kid | Super_lode_runner | Majutsushi
+     | Neo8 | Neo16 | Ram64 | Scc_cart -> Bytes.of_string rom);
   t.scc_plus_mode <- 0;
   (* ASCII, NEO and Super Lode Runner windows reset to block 0, R-Type's to its
      fixed block and block 0, Wonder Kid's to blocks 0 and 2. The others map
@@ -1438,7 +1542,7 @@ let load_cartridge ?mapper t rom =
    | Wonder_kid ->
      t.cart_banks.(0) <- 0;
      t.cart_banks.(1) <- 2
-   | Flat | Ram64 | Konami | Konami_scc | Generic8 | Generic16 | Majutsushi | Harry_fox
+   | Plain _ | Ram64 | Konami | Konami_scc | Generic8 | Generic16 | Majutsushi | Harry_fox
    | Cross_blaim | Scc_cart | Scc_plus _ ->
      Array.iteri (fun i _ -> t.cart_banks.(i) <- i) t.cart_banks);
   blank_cart_sram t;
@@ -1950,9 +2054,10 @@ let load_disk ?(interface_rom = true) ?disk_rom t dsk =
      A real ROM replaced that buffer then, so it empties it now. *)
   match t.disk_interface, disk_rom with
   | Cart_interface, None ->
-    if interface_rom then load_cartridge ~mapper:Flat t (Bytes.to_string hle_interface_rom)
+    if interface_rom then
+      load_cartridge ~mapper:(Plain (Mirrored Header)) t (Bytes.to_string hle_interface_rom)
   | Cart_interface, Some real ->
-    load_cartridge ~mapper:Flat t "";
+    load_cartridge ~mapper:(Plain (Mirrored Header)) t "";
     t.disk_interface <- Real_interface (Bytes.copy real)
   | (No_interface | Hle_interface | Real_interface _), Some real ->
     t.disk_interface <- Real_interface (Bytes.copy real)
@@ -2018,14 +2123,13 @@ let boot_disk t =
         let holds_rom =
           match t.cart_mapper with
           | Scc_cart | Scc_plus _ -> false
-          | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram _ | Ascii16_sram _
+          | Plain _ | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram _ | Ascii16_sram _
           | Generic8 | Generic16 | R_type | Harry_fox | Cross_blaim | Wonder_kid | Super_lode_runner
           | Majutsushi | Neo8 | Neo16 | Ram64 ->
             Bytes.length t.cart >= disk_rom_size
         in
         if not holds_rom then begin
-          set_cart t (Bytes.copy hle_interface_rom);
-          t.cart_mapper <- Flat;
+          set_cart t (Plain (Mirrored Header)) (Bytes.copy hle_interface_rom);
           blank_cart_sram t;
           t.cart_banks.(0) <- 0;
           t.cart_banks.(1) <- 1;
@@ -3213,7 +3317,8 @@ let frame_rgb t = Vdp.frame_rgb t.vdp
 
 (* The mappers the saves of the section "cartridge" and of formats 1-18 number *)
 let mapper_of_code = function
-  | 0 -> Flat | 1 -> Konami | 2 -> Konami_scc | 3 -> Ascii8 | 4 -> Ascii16 | 5 -> Ascii8_sram Koei
+  | 0 -> Plain (Mirrored Header)
+  | 1 -> Konami | 2 -> Konami_scc | 3 -> Ascii8 | 4 -> Ascii16 | 5 -> Ascii8_sram Koei
   | 6 -> Ram64 | 7 -> Neo8 | 8 -> Neo16 | 9 -> Scc_cart
   | 10 -> Scc_plus Snatcher | 11 -> Scc_plus Sd_snatcher | 12 -> Scc_plus Expanded
   | _ -> State_codec.fail "invalid cartridge mapper"
@@ -3278,11 +3383,11 @@ let write_cartridge t w =
   State_codec.put_int w t.cart_sram_bit
 
 let read_cart_bytes t r =
-  set_cart t (State_codec.get_bytes r);
+  t.cart <- State_codec.get_bytes r;
   t.cart_sram <- State_codec.get_bytes r
 
 let set_cart_mapper t mapper =
-  t.cart_mapper <- mapper;
+  set_cart t mapper t.cart;
   if Bytes.length t.cart_sram <> cart_sram_size mapper then
     State_codec.fail "invalid cartridge SRAM size";
   (match mapper with
@@ -3290,7 +3395,7 @@ let set_cart_mapper t mapper =
      if Bytes.length t.cart <> Scc_plus.ram_size kind then
        State_codec.fail "invalid SCC+ cartridge RAM size"
    | Scc_cart -> if Bytes.length t.cart <> 0 then State_codec.fail "the SCC cartridge has no ROM"
-   | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram _ | Ascii16_sram _ | Generic8
+   | Plain _ | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram _ | Ascii16_sram _ | Generic8
    | Generic16 | R_type | Harry_fox | Cross_blaim | Wonder_kid | Super_lode_runner | Majutsushi
    | Neo8 | Neo16 | Ram64 -> ());
   if t.cart_mapper = Ram64 && Bytes.length t.cart <> ram_cart_bytes then
@@ -3552,7 +3657,7 @@ let set_scc_power_up_mode t =
   let mode : Scc.mode =
     match t.cart_mapper with
     | Scc_plus _ -> Compatible
-    | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram _ | Ascii16_sram _ | Generic8
+    | Plain _ | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram _ | Ascii16_sram _ | Generic8
     | Generic16 | R_type | Harry_fox | Cross_blaim | Wonder_kid | Super_lode_runner | Majutsushi
     | Neo8 | Neo16 | Ram64 | Scc_cart -> Real
   in
@@ -3563,7 +3668,7 @@ let read_scc t r =
   t.scc_plus_mode <- State_codec.get_int r ~min:0 ~max:255;
   (match t.cart_mapper with
    | Scc_plus _ -> Scc.set_mode t.scc (Scc_plus.chip_mode t.scc_plus_mode)
-   | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram _ | Ascii16_sram _ | Generic8
+   | Plain _ | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram _ | Ascii16_sram _ | Generic8
    | Generic16 | R_type | Harry_fox | Cross_blaim | Wonder_kid | Super_lode_runner | Majutsushi
    | Neo8 | Neo16 | Ram64 | Scc_cart ->
      if t.scc_plus_mode <> 0 then State_codec.fail "SCC+ mode register without an SCC+ cartridge");
@@ -3790,7 +3895,7 @@ let restore_positional reader state =
          slot 2 as an empty bus; it moves to its own slot, where it showed. *)
       if Bytes.length t.cart <> disk_rom_size then State_codec.fail "invalid disk interface ROM size";
       t.disk_interface <- Real_interface t.cart;
-      set_cart t Bytes.empty
+      set_cart t t.cart_mapper Bytes.empty
     end
     else
       (* Formats 1-12 put the stub in the cart buffer. Its program found
