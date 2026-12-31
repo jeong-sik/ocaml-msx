@@ -100,6 +100,12 @@ let () =
   reg t 1 0x42;
   check "and so does its end" (not (Vdp.int_active t))
 
+let ce t =
+  reg t 15 2;
+  let s2 = Vdp.io_read t ~port:0x99 in
+  reg t 15 0;
+  s2 land 1 <> 0
+
 (* The mode: the order of the bytes in VRAM and the command engine follow it. *)
 let () =
   let t = screen () in
@@ -112,12 +118,6 @@ let () =
   poke t 0x7003 0x22;
   check "from the next line on it has the order of SCREEN 8"
     (Vdp.vram_read t 0x13801 = 0x22);
-  let ce t =
-    reg t 15 2;
-    let s2 = Vdp.io_read t ~port:0x99 in
-    reg t 15 0;
-    s2 land 1 <> 0
-  in
   let t = screen () in
   run t 60;
   List.iter (fun (r, v) -> reg t r v) [ (40, 0); (41, 0); (42, 100); (43, 0); (45, 0); (46, 0xc0) ];
@@ -126,6 +126,32 @@ let () =
   check "SCREEN 4 in cycle 60: the command goes on in this line" (ce t);
   run t 60;
   check "and ends in the next" (not (ce t))
+
+(* A mode without commands ends the running one as it starts, so that no byte
+   goes where the new mode would put it. HMMV fills in the lower border, where it
+   writes about every 8 cycles; the 46 starts are the cycles between two writes
+   and more. *)
+let () =
+  List.iter
+    (fun (name, r0) ->
+      for start = 0 to 45 do
+        let t = Vdp.create () in
+        List.iter (fun (r, v) -> reg t r v) [ (0, r0); (1, 0x40); (8, 0x0a) ];
+        run t ((200 * cycles_per_line) + 60 + start);
+        List.iter (fun (r, v) -> reg t r v)
+          [ (36, 0); (37, 0); (38, 0); (39, 1); (40, 0); (41, 0); (42, 200); (43, 0); (44, 0x55);
+            (45, 0); (46, 0xc0) ];
+        run t 60;
+        reg t 0 0x04;
+        run t (cycles_per_line - 120 - start + line_start - 1);
+        check (name ^ ": the command runs until the next line starts") (ce t);
+        run t 1;
+        check (name ^ ": SCREEN 4 ends it there") (not (ce t));
+        let vram = Bytes.copy (Vdp.vram t) in
+        run t cycles_per_line;
+        check (name ^ ": and nothing more is written") (Bytes.equal vram (Vdp.vram t))
+      done)
+    [ ("SCREEN 5", 0x06); ("SCREEN 6", 0x08); ("SCREEN 7", 0x0a); ("SCREEN 8", 0x0e) ]
 
 (* However the time is cut up, the picture is the same. The steps divide 2310, so
    that the writes come at the same cycles. *)
