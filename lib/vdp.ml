@@ -221,10 +221,36 @@ let pixels_per_byte t = (bitmap_layout t).pixels_per_byte
 let reg16 t lo hi = ((t.regs.(hi) land 1) lsl 8) lor t.regs.(lo)
 let reg_y t lo hi = ((t.regs.(hi) land 3) lsl 8) lor t.regs.(lo)
 
+(* R#8 VR (bit 3) tells the VDP how its DRAM is wired. With VR = 1 (64K
+   chips) every address reaches the 128K; with VR = 0 (16K chips) the VDP
+   drives only 15 address bits, so each access lands in 0x0000-0x7FFF
+   (openMSX VDPVRAM::setSizeMask). R#8 is 0 at power-on. *)
+let vr_bit = 0x08
+let vr0_space = 0x7fff
+let vram_space = 0x1ffff
+let address_mask t = if t.regs.(8) land vr_bit <> 0 then vram_space else vr0_space
+
+(* The 128K that VR = 1 addresses and the 32K that VR = 0 addresses are the
+   same cells wired differently: VR = 0 address x is the cell VR = 1 calls
+   [vr0_cell x] (bit 0 set, bits 0-6 moved up one, bits 6-14 moved up two).
+   When VR changes, openMSX VDPVRAM::updateVRMode carries the contents over
+   with this run of swaps, so what was written under one wiring is found
+   under the other where the DRAM holds it. *)
+let vr0_cell x = 1 lor ((x land 0x7f) lsl 1) lor ((x land 0x7fc0) lsl 2)
+
+let swap_cells t i j =
+  let c = Bytes.get t.vram i in
+  Bytes.set t.vram i (Bytes.get t.vram j);
+  Bytes.set t.vram j c
+
+let rewire_vram t ~vr =
+  if vr then for x = vr0_space downto 0 do swap_cells t x (vr0_cell x) done
+  else for x = 0 to vr0_space do swap_cells t x (vr0_cell x) done
+
 let physical_addr t a =
-  let a = a land 0x1ffff in
-  if (bitmap_layout t).planar then ((a land 1) lsl 16) lor (a lsr 1)
-  else a
+  let a = a land vram_space in
+  let a = if (bitmap_layout t).planar then ((a land 1) lsl 16) lor (a lsr 1) else a in
+  a land address_mask t
 
 let vram_addr t extended x y =
   let l = bitmap_layout t in
@@ -290,9 +316,19 @@ let srch t ~mxs ~arg ~sx ~sy =
   in
   t.srch_x <- scan sx
 
+(* SY·DY·NY 는 10비트다. 명령이 줄을 마칠 때마다 레지스터가 갱신되어, 다음
+   명령이 DY·NY 를 다시 쓰지 않으면 그 값에서 시작한다
+   (openMSX VDPCmdEngine::executeLmmv 등의 `DY += TY; --NY`). SX·DX·NX 는
+   명령이 바꾸지 않는다. *)
+let set_reg_y t lo hi v =
+  t.regs.(lo) <- v land 0xff;
+  t.regs.(hi) <- (t.regs.(hi) land lnot 3) lor ((v lsr 8) land 3)
+
 (* LINE: NX 는 긴 변, NY 는 짧은 변이고 MAJ(ARG bit0)가 긴 변의 축(0 = X)이다.
    브레젠험 오차 ASX 로 긴 변을 한 칸씩 가며 NX + 1 개를 찍는다
-   (openMSX VDPCmdEngine::executeLine, 실기로 확인한 종료 판정 순서). *)
+   (openMSX VDPCmdEngine::executeLine, 실기로 확인한 종료 판정 순서).
+   끝난 줄의 DY 를 돌려준다 — 짧은 변으로 한 칸 갈 때마다 DY 가 레지스터에서
+   바뀌므로 다음 명령이 그 값에서 시작한다. *)
 let line t ~mxd ~arg ~op ~dx ~dy =
   let cl = t.regs.(44) land pixel_mask t in
   let width = (bitmap_layout t).width in
@@ -306,29 +342,31 @@ let line t ~mxd ~arg ~op ~dx ~dy =
     let finished = anx = nx in
     if not major_y then begin
       let adx = adx + tx in
-      if finished || adx land width <> 0 then ()
+      if finished || adx land width <> 0 then dy
       else begin
         let asx, dy, stop =
           if asx < ny then (asx + nx, dy + ty, ty < 0 && dy + ty < 0)
           else (asx, dy, false) in
-        if not stop then
-          draw ~adx ~dy ~asx:((asx - ny) land 1023) ~anx:(anx + 1)
+        if stop then dy
+        else draw ~adx ~dy ~asx:((asx - ny) land 1023) ~anx:(anx + 1)
       end
     end else begin
       let dy = dy + ty in
-      if ty < 0 && dy < 0 then ()
+      if ty < 0 && dy < 0 then dy
       else begin
         let asx, adx = if asx < ny then (asx + nx, adx + tx) else (asx, adx) in
         let asx = (asx - ny) land 1023 in
-        if finished || adx land width <> 0 then ()
+        if finished || adx land width <> 0 then dy
         else draw ~adx ~dy ~asx ~anx:(anx + 1)
       end
     end
   in
   draw ~adx:dx ~dy ~asx:(((nx - 1) land 0xffffffff) lsr 1) ~anx:0
 
-(* 블록 명령 실행 — 즉시 완료 (CE 는 관찰되지 않는다). CPU 동기 전송
-   (LMMC/HMMC) 은 R#44 쓰기 구동 transfer_byte 로, LMCM 은 아직 없다. *)
+(* 블록 명령 실행 — 즉시 완료 (CE 는 관찰되지 않는다). 줄을 마칠 때마다 DY·NY
+   (복사 명령은 SY 도)를 레지스터에 되써서, 다음 명령이 그 값에서 시작한다.
+   CPU 동기 전송 LMMC/HMMC 는 R#44 쓰기가 구동하는 transfer_byte 로, LMCM 은
+   S#7 읽기가 구동하는 lmcm_fetch 로 처리한다. *)
 let exec_command t =
   let cmd = t.regs.(46) lsr 4 and op = t.regs.(46) land 15 in
   let arg = t.regs.(45) in
@@ -339,6 +377,7 @@ let exec_command t =
   let byte = cmd >= 0xc in
   let nx = if cmd = 0xe then 512 else reg16 t 40 41 in
   let ny = reg_y t 42 43 in
+  let ny_start = ny in
   let src_x = if cmd = 0xe then dx else sx in
   let copy = cmd = 9 || cmd = 0xd || cmd = 0xe in
   let nx =
@@ -353,7 +392,7 @@ let exec_command t =
   if cmd = 4 then t.regs.(44) <- point t mxs sx sy
   else if cmd = 5 then pset t mxd dx dy op t.regs.(44)
   else if cmd = 6 then srch t ~mxs ~arg ~sx ~sy
-  else if cmd = 7 then line t ~mxd ~arg ~op ~dx ~dy
+  else if cmd = 7 then set_reg_y t 38 39 (line t ~mxd ~arg ~op ~dx ~dy)
   else if cmd = 8 || cmd = 9 || cmd = 0xc || cmd = 0xd || cmd = 0xe then
     for row = 0 to ny - 1 do
       for col = 0 to nx - 1 do
@@ -369,7 +408,11 @@ let exec_command t =
             else t.regs.(44) in
           pset t mxd x y op value
         end
-      done
+      done;
+      let done_rows = row + 1 in
+      set_reg_y t 38 39 (dy + step_y done_rows);
+      set_reg_y t 42 43 (ny_start - done_rows);
+      if copy then set_reg_y t 34 35 (sy + step_y done_rows)
     done
 
 (* LMMC/HMMC 전송 한 바이트 — 전송 모드에서 R#44(CLR) 쓰기가 곧
@@ -395,6 +438,8 @@ let transfer_byte t v =
   t.tx_anx <- t.tx_anx - 1;
   if t.tx_anx = 0 then begin
     t.tx_dy <- t.tx_dy + (if diy then 1 else -1);
+    set_reg_y t 38 39 t.tx_dy;
+    set_reg_y t 42 43 (reg_y t 42 43 - 1);
     t.tx_adx <- t.tx_dx;
     t.tx_anx <- t.tx_nx;
     t.tx_ny <- t.tx_ny - 1;
@@ -405,11 +450,52 @@ let transfer_byte t v =
     end
   end
 
+(* LMCM: VRAM 의 점을 CPU 가 S#7 로 읽는다. 시작할 때 첫 점이 R#44(COL)에
+   들어오고, S#7 을 읽을 때마다 다음 점이 들어온다. 마지막 점이 COL 에
+   들어오는 순간 CE 가 내려가고 TR 은 그 점을 읽을 때까지 남는다
+   (openMSX startLmcm·executeLmcm·resetColor). tx_adx = ASX, tx_dx = SX,
+   tx_dy = SY, tx_anx = 이 줄에 남은 점, tx_ny = 남은 줄. SY·NY 는 줄을 마칠
+   때마다 레지스터에 되쓴다. *)
+let lmcm_fetch t =
+  let arg = t.regs.(45) in
+  let mxs = arg land 0x10 <> 0 in
+  t.regs.(44) <- point t mxs t.tx_adx t.tx_dy;
+  t.tx_adx <- t.tx_adx + (if arg land 4 <> 0 then -1 else 1);
+  t.tx_anx <- t.tx_anx - 1;
+  if t.tx_anx = 0 then begin
+    t.tx_dy <- t.tx_dy + (if arg land 8 <> 0 then -1 else 1);
+    set_reg_y t 34 35 t.tx_dy;
+    set_reg_y t 42 43 (reg_y t 42 43 - 1);
+    t.tx_adx <- t.tx_dx;
+    t.tx_anx <- t.tx_nx;
+    t.tx_ny <- t.tx_ny - 1;
+    if t.tx_ny = 0 then begin
+      t.tx_active <- false;
+      t.cmd_ce <- false
+    end
+  end
+
+let lmcm_active t = t.tx_active && t.regs.(46) lsr 4 = 0xa
+
 let start_command t =
   let cmr_v = t.regs.(46) in
   t.cmd_log <- (cmr_v, reg16 t 36 37, reg16 t 38 39, reg16 t 42 43) :: List.filteri (fun i _ -> i < 31) t.cmd_log;
   let cmd = t.regs.(46) lsr 4 in
-  if cmd = 0xB || cmd = 0xF then begin
+  if cmd = 0xA then begin
+    let reverse_x = t.regs.(45) land 4 <> 0 in
+    t.tx_active <- true;
+    t.tx_hm <- false;
+    t.tx_dx <- reg16 t 32 33;
+    t.tx_adx <- t.tx_dx;
+    t.tx_nx <- clip_x t ~byte:false ~reverse:reverse_x ~x:t.tx_dx ~nx:(reg16 t 40 41);
+    t.tx_anx <- t.tx_nx;
+    t.tx_dy <- reg_y t 34 35;
+    t.tx_ny <- clip_y ~reverse:(t.regs.(45) land 8 <> 0) ~y:t.tx_dy ~ny:(reg_y t 42 43);
+    t.cmd_ce <- true;
+    t.cmd_tr <- true;
+    lmcm_fetch t
+  end
+  else if cmd = 0xB || cmd = 0xF then begin
     t.tx_active <- true;
     t.tx_hm <- cmd = 0xF;
     t.tx_dx <- reg16 t 36 37;
@@ -438,9 +524,12 @@ let start_command t =
   end
 
 let write_reg t r v =
+  let old = t.regs.(r) in
   t.regs.(r) <- v land 0xff;
+  if r = 8 && (old lxor v) land vr_bit <> 0 then rewire_vram t ~vr:(v land vr_bit <> 0);
   if r = 44 then begin
-    if t.tx_active then transfer_byte t v else t.tx_pending <- true
+    if lmcm_active t then ()
+    else if t.tx_active then transfer_byte t v else t.tx_pending <- true
   end
   else if r = 46 then start_command t
   else if r = 16 then begin
@@ -575,7 +664,10 @@ let io_read t ~port =
         in
         if not t.tx_active then t.cmd_tr <- false;
         v
-      | 7 -> t.regs.(44)
+      | 7 ->
+        let v = t.regs.(44) in
+        if lmcm_active t then lmcm_fetch t else t.cmd_tr <- false;
+        v
       | 8 -> t.srch_x land 0xff
       | 9 ->
         t.cmd_bd <- false;
@@ -739,7 +831,7 @@ let mode_s5 t =
    공통 비트(GRAPHIC 4 는 bit3=0 이라 mode_s5 가 먼저 잡는다). *)
 let mode_bitmap_hi t = not (mode_text t) && t.regs.(0) land 0x08 <> 0
 
-let vram_read t addr = Char.code (Bytes.get t.vram (addr land 0x1ffff))
+let vram_read t addr = Char.code (Bytes.get t.vram (addr land vram_space))
 
 (* 스프라이트 그리기. 모드·줄 선택·패턴 기하는 [Sprites] 가 정한다 — 한 줄에
    모드 1 은 4개, 모드 2 는 8개까지 보이고 번호가 낮은 쪽이 위다. SPD(R#8
@@ -816,12 +908,15 @@ let render_lines t img ~w ~lo ~hi =
   in
   if blanked t then ()
   else begin
-    let vr addr = Char.code (Bytes.get t.vram (addr land 0x1ffff)) in
+    let vr addr = Char.code (Bytes.get t.vram (addr land address_mask t)) in
     let r = t.regs in
     if mode_s5 t || mode_bitmap_hi t then begin
       let layout = bitmap_layout t in
-      let page = if layout.planar then ((r.(2) lsr 6) land 1) * 256
-        else ((r.(2) lsr 5) land 3) * 256 in
+      (* R#2 비트 6-5 가 256줄짜리 페이지를 고른다. SCREEN7/8 은 한 줄이 두 배라
+         페이지가 둘뿐이고 비트 5 만 쓴다 — 1 페이지는 0x3F 다 (openMSX
+         SDLRasterizer 의 pageMaskOdd 가 평면 배치에서 비트 6 을 버린다). *)
+      let page_count = if layout.planar then 2 else 4 in
+      let page = ((r.(2) lsr 5) land (page_count - 1)) * 256 in
       for y = lo to hi - 1 do
         let vy = page + ((y + r.(23)) land 255) in
         for x = 0 to w - 1 do

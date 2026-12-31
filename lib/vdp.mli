@@ -1,7 +1,7 @@
 (** V9938 — TMS9918 호환 표면(텍스트/G1/G2) + 비트맵 렌더(G4~G7), 스프라이트,
     블록 명령(LMMV/HMMV/HMMM/YMMM/LMMM), POINT/SRCH/LINE, CPU 동기 전송
-    (LMMC/HMMC), 레지스터·VRAM 래치, 팔레트, VBlank·라인 인터럽트.
-    LMCM 은 아직 없다. *)
+    (LMMC/HMMC/LMCM), 레지스터·VRAM 래치, 팔레트, VBlank·라인 인터럽트.
+    명령은 즉시 끝난다(CE 가 서 있는 시간은 모델하지 않는다). *)
 
 type t
 
@@ -91,7 +91,8 @@ val display_mode : t -> display_mode
 val display_mode_to_string : display_mode -> string
 
 val vram_read : t -> int -> int
-(** VRAM 한 바이트 (주소는 17비트로 감싼다) — 관측자용. *)
+(** VRAM 셀 한 바이트 (주소는 17비트로 감싼다) — 관측자용. R#8 VR=0 의
+    주소 마스크와 G6/G7 평면 배치를 거치지 않은 물리 셀이다. *)
 
 (** Internal state codec; read only into a fresh unpublished VDP.
     Debug write history and global diagnostic counters are not execution state. *)

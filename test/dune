@@ -104,6 +104,16 @@
  (libraries vdpcore))
 
 (test
+ (name vdp_command_registers_test)
+ (modules vdp_command_registers_test)
+ (libraries vdpcore))
+
+(test
+ (name vdp_lmcm_test)
+ (modules vdp_lmcm_test)
+ (libraries vdpcore))
+
+(test
  (name state_test)
  (modules state_test)
  (libraries msx save_formats))
@@ -200,6 +210,11 @@
  (libraries msx))
 
 (test
+ (name fdc_write_test)
+ (modules fdc_write_test)
+ (libraries msx))
+
+(test
  (name rom_db_test)
  (modules rom_db_test)
  (libraries msx))
@@ -244,6 +259,11 @@
  (name z80_write_order_test)
  (modules z80_write_order_test)
  (libraries z80core))
+
+(test
+ (name fdc_geometry_test)
+ (modules fdc_geometry_test)
+ (libraries msx))
 
 (test
  (name core_purity_test)
@@ -365,3 +385,8 @@
  (modules boot_ram_cart_test)
  (action
   (run %{test} %{exe:../bin/boot.exe})))
+
+(test
+ (name vdp_vr_test)
+ (modules vdp_vr_test)
+ (libraries vdpcore))
