@@ -1635,8 +1635,7 @@ let eject_moonsound t =
 let moonsound_inserted t = Option.is_some t.moonsound
 
 let insert_ram_cartridge t =
-  t.cart <- Bytes.make ram_cart_bytes '\xff';
-  t.cart_mapper <- Ram64;
+  set_cart t Ram64 (Bytes.make ram_cart_bytes '\xff');
   t.cart_banks.(0) <- 0;
   t.cart_banks.(1) <- 1;
   t.cart_banks.(2) <- 2;
