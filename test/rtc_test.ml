@@ -200,14 +200,14 @@ let () =
   check "machine clock after 58 frames" (seconds m = 30);
   Msx.step m ~frames:1;
   let state = Msx.serialize m in
-  check "save state is format 8" (String.sub state 0 11 = "OCAML-MSX\000\008");
+  check "save state is the current format"
+    (String.sub state 0 11 = "OCAML-MSX\000" ^ String.make 1 (Char.chr State_codec.format));
   Msx.step m ~frames:1;
   check "machine clock after 60 frames" (seconds m = 31);
-  let header_size = String.length "OCAML-MSX\000\007" + 16 in
-  let payload = String.sub state header_size (String.length state - header_size - 16 - 1) in
-  let v6 = "OCAML-MSX\000\006" ^ Digest.string payload ^ payload in
-  let payload_v7 = String.sub state header_size (String.length state - header_size - 1) in
-  let v7 = "OCAML-MSX\000\007" ^ Digest.string payload_v7 ^ payload_v7 in
+  let v18 = Save_formats.v18_payload state in
+  let v6 =
+    Save_formats.wrap ~version:6 (String.sub v18 0 (String.length v18 - Save_formats.after 6))
+  in
   List.iter
     (fun (version, state) ->
       match Msx.restore ~state with
@@ -217,7 +217,7 @@ let () =
         check (version ^ " clock after 60 frames") (seconds restored = 31);
         check (version ^ " serializes like the original")
           (Msx.serialize restored = Msx.serialize m))
-    [ ("v6", v6); ("v7", v7); ("v8", state) ]
+    [ ("v6", v6); ("current", state) ]
 
 let () =
   if !failures > 0 then begin

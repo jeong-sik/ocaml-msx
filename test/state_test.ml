@@ -20,7 +20,7 @@ let rejection name expected state =
 (* Recompute the envelope after payload edits: these cases must reach the
    decoder, rather than merely fail the corruption checksum. *)
 let edit_payload state edit =
-  let magic = "OCAML-MSX\000\008" in
+  let magic = String.sub state 0 (String.length "OCAML-MSX\000" + 1) in
   let offset = String.length magic + 16 in
   let payload = String.sub state offset (String.length state - offset) |> edit in
   magic ^ Digest.string payload ^ payload
@@ -164,16 +164,26 @@ let () =
   Msx.mem_write copy 0x6000 6;
   Msx.mem_write copy 0x5000 7;
   check "NEO8 bank registers do not alias the original" (seg t 0x4000 = 0x105 && seg t 0x0000 = 9);
-  (* A format 6 state ends before the NEO registers: it restores, and the
-     machine saves back as the same bytes it had before. *)
-  let plain = fresh () in
-  let current = Msx.serialize plain in
-  let head = String.length "OCAML-MSX\000\008" in
-  let payload6 = String.sub current (head + 16) (String.length current - head - 16 - 16 - 1) in
-  let s6 = "OCAML-MSX\000\006" ^ Digest.string payload6 ^ payload6 in
-  (match Msx.restore ~state:s6 with
-   | Ok m -> check "a format 6 state restores" (Msx.serialize m = current)
-   | Error e -> failwith ("format 6 state: " ^ e));
+  (* The older payloads end before the fields added by later formats. *)
+  let check_legacy version added_bytes machine =
+    let current = Msx.serialize machine in
+    let v18 = Save_formats.v18_payload current in
+    let state =
+      Save_formats.wrap ~version (String.sub v18 0 (String.length v18 - added_bytes))
+    in
+    match Msx.restore ~state with
+    | Ok m ->
+        check (Printf.sprintf "a format %d state restores" version)
+          (Msx.serialize m = current)
+    | Error e -> failwith e
+  in
+  (* What each later format appends (Save_formats): the machines here have
+     no MSX-MUSIC ROM, slot 1 cartridge, disk interface, MSX-AUDIO or
+     Moonsound. *)
+  check_legacy 6 (Save_formats.after 6) (fresh ());
+  for version = 7 to State_codec.last_positional do
+    check_legacy version (Save_formats.after version) t
+  done;
   let t = fresh () in
   Msx.load_disk ~interface_rom:false t (String.init 737280 (fun i -> Char.chr (i land 255)));
   same "mounted disk bytes restored" t (restored t);
@@ -219,6 +229,8 @@ let () =
   check "checksum detects corruption" (Result.is_error (Msx.restore ~state:(Bytes.to_string broken)));
   check "trailing bytes rejected" (Result.is_error (Msx.restore ~state:(state ^ "extra")));
   check "unknown version rejected" (Result.is_error (Msx.restore ~state:("UNKNOWN" ^ state)));
+  (* state_section_test does the same to a state of sections *)
+  let state = Save_formats.v18 state in
   rejection "valid checksum with invalid RAM length" "invalid RAM size"
     (edit_payload state (fun payload ->
       let bytes = Bytes.of_string payload in Bytes.set_int64_be bytes 0 0L;

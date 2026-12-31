@@ -17,6 +17,13 @@ let check name cond =
 
 let pv z = Z80.dump_f z land 0x04 <> 0
 
+let cpu () =
+  Z80.create ~m1_wait:0
+    ~read:(fun ~at:_ -> read)
+    ~write:(fun ~at:_ -> write)
+    ~port_in:(fun ~at:_ _ -> 0xff)
+    ~port_out:(fun ~at:_ _ _ -> ())
+
 (* LD SP,0xF000; IM 1; EI; NOP; LD A,n; LD I,A or LD R,A; LD A,I or LD A,R;
    then [gap] NOPs. Interrupts are on and IFF2 is 1 at the LD A,I/R. *)
 let cpu_after ~load ~gap =
@@ -24,7 +31,7 @@ let cpu_after ~load ~gap =
   let set, get = match load with `I -> (0x47, 0x57) | `R -> (0x4f, 0x5f) in
   let code = [ 0x31; 0x00; 0xf0; 0xed; 0x56; 0xfb; 0x00; 0x3e; 0x80; 0xed; set; 0xed; get ] in
   List.iteri (fun i b -> write i b) code;
-  let z = Z80.create ~m1_wait:0 ~read ~write ~port_in:(fun ~at:_ _ -> 0xff) ~port_out:(fun ~at:_ _ _ -> ()) in
+  let z = cpu () in
   for _ = 1 to 7 + gap do ignore (Z80.step z) done;
   z
 
@@ -44,7 +51,7 @@ let () =
   let w = State_codec.writer () in
   Z80.write_state w z;
   Z80.write_irq_window w z;
-  let restored = Z80.create ~m1_wait:0 ~read ~write ~port_in:(fun ~at:_ _ -> 0xff) ~port_out:(fun ~at:_ _ _ -> ()) in
+  let restored = cpu () in
   let r = State_codec.reader (State_codec.finish w) in
   Z80.read_state r restored;
   Z80.read_irq_window r restored;

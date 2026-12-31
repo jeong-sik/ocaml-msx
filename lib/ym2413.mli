@@ -23,6 +23,14 @@ val write_data : t -> int -> unit
 (** Port 0x7D: write the latched register. Registers outside 0x00-0x3F are
     ignored; 0x19-0x1F, 0x29-0x2F and 0x39-0x3F mirror nine below. *)
 
+val registers : int
+(** 64: registers 0x00-0x3F. *)
+
+val canonical : int -> int
+(** The register a write to [r] lands in: 0x19-0x1F, 0x29-0x2F and
+    0x39-0x3F mirror nine below, the others are themselves. Raises
+    [Invalid_argument] outside 0x00-0x3F. *)
+
 val write_register : t -> int -> int -> unit
 (** [write_register t reg v] is [write_address t reg; write_data t v]
     without touching the latch. *)
@@ -45,3 +53,26 @@ val output : t -> int -> int
 val mix : t -> int
 (** The sum of the fourteen outputs, wrapped to 16 bits the way emu2413's
     [OPLL_calc] wraps it. *)
+
+val resume : sample:int -> registers:int array -> t
+(** [resume ~sample ~registers] is a chip about to make sample [sample]
+    (counted from reset) whose registers hold [registers] (64 values,
+    indexed as {!register} reads them; mirror indices are not read). Its
+    envelope counter, vibrato and tremolo phases and noise register are
+    where [sample] steps from reset leave them with the test register 0
+    throughout. Its slots are fresh: phases at 0, every envelope silent and
+    no feedback history. A chip that ran differs where the registers keep
+    no record:
+    - A key that [registers] holds on sounds only after a write turns it
+      off and on again. A note in its release is cut.
+    - The chip's phase generators run whenever an F-number is set, keyed
+      or not, and a modulator keeps its envelope and feedback after its key
+      goes off. The first note keyed on a channel can differ for its first
+      samples, until the two chips agree. Measured with instant and slow
+      attacks, feedback 0 and 7: up to 63 samples for a channel never keyed
+      before, 62 to 349 for one keyed and released before. A note shorter
+      than that passes the difference on to the next.
+    - The hi-hat and top cymbal read the phases of slots 14 and 17, which a
+      key-on does not reset in rhythm mode.
+    Raises [Invalid_argument] for a negative [sample] or a [registers]
+    whose length is not 64. *)
