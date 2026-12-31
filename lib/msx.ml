@@ -91,16 +91,23 @@ type machine = { ram_kb : int; vram_kb : int; roms : string list }
    the NEO flash carts' mappers (openMSX RomNeo8 / RomNeo16): 16-bit bank
    registers over 8KB / 16KB windows, so a ROM can be megabytes long. [Generic8] and
    [Generic16] (openMSX RomGeneric8kB / RomGeneric16kB) take a bank from a write
-   anywhere in the window it selects. [Ram64] is no ROM at
+   anywhere in the window it selects. [Ascii8_sram] and [Ascii16_sram] are the ASCII
+   carts with battery RAM (openMSX RomAscii8_8 / RomAscii16_2). [Ram64] is no ROM at
    all: 64KB of RAM over the whole slot (openMSX's ram64k extension), held in
    [cart] so a save keeps its contents. *)
+type ascii8_sram = Ascii8_2kb | Ascii8_8kb | Koei | Wizardry
+type ascii16_sram = Ascii16_2kb | Ascii16_8kb
+
 type cart_mapper =
-  | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Generic8 | Generic16 | Neo8 | Neo16
+  | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram of ascii8_sram
+  | Ascii16_sram of ascii16_sram | Generic8 | Generic16 | Neo8 | Neo16
   | Ram64 | Scc_cart | Scc_plus of Scc_plus.kind
 
 let mappers =
-  [ Flat; Konami; Konami_scc; Ascii8; Ascii16; Ascii8_sram; Generic8; Generic16; Neo8; Neo16; Ram64;
-    Scc_cart; Scc_plus Snatcher; Scc_plus Sd_snatcher; Scc_plus Expanded ]
+  [ Flat; Konami; Konami_scc; Ascii8; Ascii16; Ascii8_sram Ascii8_2kb; Ascii8_sram Ascii8_8kb;
+    Ascii8_sram Koei; Ascii8_sram Wizardry; Ascii16_sram Ascii16_2kb; Ascii16_sram Ascii16_8kb;
+    Generic8; Generic16; Neo8; Neo16; Ram64; Scc_cart; Scc_plus Snatcher; Scc_plus Sd_snatcher;
+    Scc_plus Expanded ]
 
 (* Saved states hold these names, so a name stays with its mapper. *)
 let mapper_name = function
@@ -109,7 +116,12 @@ let mapper_name = function
   | Konami_scc -> "konami-scc"
   | Ascii8 -> "ascii8"
   | Ascii16 -> "ascii16"
-  | Ascii8_sram -> "koei"
+  | Ascii8_sram Ascii8_2kb -> "ascii8sram2"
+  | Ascii8_sram Ascii8_8kb -> "ascii8sram8"
+  | Ascii8_sram Koei -> "koei"
+  | Ascii8_sram Wizardry -> "wizardry"
+  | Ascii16_sram Ascii16_2kb -> "ascii16sram2"
+  | Ascii16_sram Ascii16_8kb -> "ascii16sram8"
   | Generic8 -> "generic8"
   | Generic16 -> "generic16"
   | Neo8 -> "neo8"
@@ -121,7 +133,8 @@ let mapper_name = function
   | Scc_plus Expanded -> "scc+expanded"
 
 let takes_rom = function
-  | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Generic8 | Generic16 | Neo8 | Neo16 ->
+  | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram _ | Ascii16_sram _ | Generic8
+  | Generic16 | Neo8 | Neo16 ->
     true
   | Ram64 | Scc_cart | Scc_plus _ -> false
 
@@ -198,11 +211,11 @@ type t = {
           [.(0)..(5)], one per 8KB region of 0x0000-0xBFFF, NEO16 [.(0)..(2)]
           per 16KB region; a NEO register holds 14 bits. *)
   mutable cart_sram : Bytes.t;
-      (** battery RAM for an [Ascii8_sram] (Koei) cart: a bank whose value has
-          [cart_sram_bit] set reads/writes here instead of ROM. Empty otherwise. *)
+      (** the battery RAM of an [Ascii8_sram] or [Ascii16_sram] cart, as long as
+          [cart_sram_size] says. Empty otherwise. *)
   mutable cart_sram_bit : int;
-      (** the bank-value bit that selects SRAM (just above the ROM's segment
-          range), e.g. 0x20 for a 256KB cart. *)
+      (** the bits of an [Ascii8_sram] cart's bank value that select its SRAM:
+          the ROM's block count, 0x20 for a 256KB cart, or Wizardry's 0x80. *)
   mutable disk : Bytes.t;
       (** the floppy image, 512 bytes a sector (empty = no drive). The disk
           interface ROM itself rides in [cart]; see [load_disk]. *)
@@ -295,11 +308,12 @@ type t = {
 
 let rom_or_empty = function "" -> Bytes.make 0x4000 '\000' | s -> Bytes.of_string s
 
-(* The window (0..3) a MegaROM shows at CPU address [a] of its slot, or [None]
-   where the cart leaves the bus empty. 0x4000-0xBFFF is windows 0-3 for every
-   mapper. Konami mirrors windows 0-1 at 0x0000 and 2-3 at 0xC000, Konami SCC
-   the other way round (openMSX RomKonami / RomKonamiSCC bankSwitch); the
-   ASCII and generic mappers leave both pages unmapped. NEO carts have six 8KB regions over
+(* The window (0..3) a MegaROM shows at CPU address [a] of its slot, or -1 where
+   the cart leaves the bus empty: an int, since every instruction fetched from a
+   cartridge comes through here. 0x4000-0xBFFF is windows 0-3 for every mapper.
+   Konami mirrors windows 0-1 at 0x0000 and 2-3 at 0xC000, Konami SCC the other
+   way round (openMSX RomKonami / RomKonamiSCC bankSwitch); the ASCII and generic
+   mappers leave both pages unmapped. NEO carts have six 8KB regions over
    0x0000-0xBFFF, so for them the window is the region (0..5) and 0xC000-0xFFFF
    stays empty (openMSX RomNeo8 / RomNeo16 reset). A [Flat] cart has no window. *)
 let cart_window m a =
@@ -307,13 +321,13 @@ let cart_window m a =
   let inside = page8 >= 2 && page8 < 6 in
   match m.cart_mapper with
   | Konami ->
-    Some (if page8 < 2 then page8 else if inside then page8 - 2 else page8 - 4)
+    if page8 < 2 then page8 else if inside then page8 - 2 else page8 - 4
   | Konami_scc ->
-    Some (if page8 < 2 then page8 + 2 else if inside then page8 - 2 else page8 - 6)
-  | Ascii8 | Ascii16 | Ascii8_sram | Generic8 | Generic16 ->
-    if inside then Some (page8 - 2) else None
-  | Neo8 | Neo16 -> if page8 < 6 then Some page8 else None
-  | Flat | Ram64 | Scc_cart | Scc_plus _ -> None
+    if page8 < 2 then page8 + 2 else if inside then page8 - 2 else page8 - 6
+  | Ascii8 | Ascii16 | Ascii8_sram _ | Ascii16_sram _ | Generic8 | Generic16 ->
+    if inside then page8 - 2 else -1
+  | Neo8 | Neo16 -> if page8 < 6 then page8 else -1
+  | Flat | Ram64 | Scc_cart | Scc_plus _ -> -1
 
 (* A NEO register is 14 bits wide: an even address writes its low byte, an odd
    one the high six bits. *)
@@ -327,8 +341,9 @@ let neo_bank_write m reg a v =
 type bank_size = Kb8 | Kb16
 
 let bank_size = function
-  | Ascii16 | Generic16 | Neo16 -> Kb16
-  | Flat | Konami | Konami_scc | Ascii8 | Ascii8_sram | Generic8 | Neo8 | Ram64 | Scc_cart | Scc_plus _ ->
+  | Ascii16 | Ascii16_sram _ | Generic16 | Neo16 -> Kb16
+  | Flat | Konami | Konami_scc | Ascii8 | Ascii8_sram _ | Generic8 | Neo8 | Ram64 | Scc_cart
+  | Scc_plus _ ->
     Kb8
 
 let cart_rom_read m w off =
@@ -350,8 +365,49 @@ let cart_rom_read m w off =
     if block < blocks && offset < length then Char.code (Bytes.get m.cart offset)
     else 0xff
 
-(* Koei maps SRAM in windows 0, 2 and 3 (openMSX sramPages = 0x34). *)
-let koei_sram_window w = w <> 1
+let cart_sram_size = function
+  | Ascii8_sram Ascii8_2kb | Ascii16_sram Ascii16_2kb -> 0x800
+  | Ascii8_sram (Ascii8_8kb | Wizardry) | Ascii16_sram Ascii16_8kb -> 0x2000
+  | Ascii8_sram Koei -> 0x8000
+  | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Generic8 | Generic16 | Neo8 | Neo16 | Ram64
+  | Scc_cart | Scc_plus _ -> 0
+
+let wizardry_sram_bit = 0x80
+let ascii16_sram_bank = 0x10
+
+(* The SRAM byte window [w] shows at [off], or -1 while it shows ROM. The
+   low bits of an ASCII8 bank pick an 8KB page of the SRAM; one shorter than
+   its window repeats in it. *)
+let cart_sram_offset m w off =
+  let size = Bytes.length m.cart_sram in
+  match m.cart_mapper with
+  | Ascii8_sram _ ->
+    let bank = m.cart_banks.(w) in
+    if bank land m.cart_sram_bit = 0 then -1
+    else
+      let pages = (size + 0x1fff) / 0x2000 in
+      ((bank land (pages - 1)) * 0x2000) + (off land (size - 1))
+  | Ascii16_sram _ ->
+    if m.cart_banks.(w lsr 1) = ascii16_sram_bank then
+      (((w land 1) * 0x2000) + off) land (size - 1)
+    else -1
+  | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Generic8 | Generic16 | Neo8 | Neo16 | Ram64
+  | Scc_cart | Scc_plus _ -> -1
+
+(* Whether a store into window [w] reaches the SRAM it shows (openMSX
+   sramPages: 0x34 for Koei, 0x30 for the other ASCII8 carts). Window 1 has the
+   bank registers. *)
+let cart_sram_writable m w =
+  match m.cart_mapper with
+  | Ascii8_sram Koei -> w <> 1
+  | Ascii8_sram (Ascii8_2kb | Ascii8_8kb | Wizardry) | Ascii16_sram _ -> w >= 2
+  | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Generic8 | Generic16 | Neo8 | Neo16 | Ram64
+  | Scc_cart | Scc_plus _ -> false
+
+(* The SRAM byte a store to [a] reaches, or -1 *)
+let cart_sram_store m a =
+  let w = cart_window m a in
+  if w >= 0 && cart_sram_writable m w then cart_sram_offset m w (a land 0x1fff) else -1
 
 (* A write into the cart window selects a bank. Each mapper decodes the target
    address differently; a write that hits no register is ignored (ROM is not
@@ -369,14 +425,14 @@ let cart_bank_write m a v =
   | Konami_scc | Scc_cart ->
     (* Register at 0x5000/0x7000/0x9000/0xB000: (a land 0x1800) = 0x1000. *)
     if a land 0x1800 = 0x1000 then m.cart_banks.((a lsr 13) - 2) <- v
-  | Ascii8 | Ascii8_sram ->
+  | Ascii8 | Ascii8_sram _ ->
     (match a land 0xf800 with
      | 0x6000 -> m.cart_banks.(0) <- v
      | 0x6800 -> m.cart_banks.(1) <- v
      | 0x7000 -> m.cart_banks.(2) <- v
      | 0x7800 -> m.cart_banks.(3) <- v
      | _ -> ())
-  | Ascii16 ->
+  | Ascii16 | Ascii16_sram _ ->
     (match a land 0xf800 with
      | 0x6000 -> m.cart_banks.(0) <- v
      | 0x7000 -> m.cart_banks.(1) <- v
@@ -421,10 +477,10 @@ let guess_mapper rom =
         (match addr with 0x6000 | 0x7000 -> incr a16 | _ -> ())
       end
     done;
-    (* ASCII8 detection returns the SRAM-capable variant: the SRAM only engages
+    (* ASCII8 detection returns the Koei variant: the SRAM only engages
        when a bank sets its select bit (Koei games do; plain ASCII8 never does),
        so it is a safe superset and lets Koei carts boot without an override. *)
-    if !a8 > 0 && !a8 >= !scc && !a8 >= !konami then Ascii8_sram
+    if !a8 > 0 && !a8 >= !scc && !a8 >= !konami then Ascii8_sram Koei
     else if !scc > 0 && !scc >= !konami then Konami_scc
     else if !konami > 0 then Konami
     else if !a16 > 0 then Ascii16
@@ -546,7 +602,8 @@ let scc_weight = function
   | Konami_scc -> Some scc_weight_rom
   | Scc_cart -> Some scc_weight_empty_cart
   | Scc_plus _ -> Some scc_weight_plus
-  | Flat | Konami | Ascii8 | Ascii16 | Ascii8_sram | Generic8 | Generic16 | Neo8 | Neo16 | Ram64 -> None
+  | Flat | Konami | Ascii8 | Ascii16 | Ascii8_sram _ | Ascii16_sram _ | Generic8 | Generic16 | Neo8
+  | Neo16 | Ram64 -> None
 
 (* The T-state of a memory access: the instruction's first. The Z80 core
    gives memory callbacks no cycle within the instruction, so an SCC access
@@ -572,7 +629,8 @@ let scc_cart_read m a =
   | Scc_plus kind ->
     Scc_plus.read kind ~ram:m.cart ~banks:m.cart_banks ~mode:m.scc_plus_mode m.scc
       ~at:(mem_cycle m) a
-  | Flat | Konami | Ascii8 | Ascii16 | Ascii8_sram | Generic8 | Generic16 | Neo8 | Neo16 | Ram64 -> -1
+  | Flat | Konami | Ascii8 | Ascii16 | Ascii8_sram _ | Ascii16_sram _ | Generic8 | Generic16 | Neo8
+  | Neo16 | Ram64 -> -1
 
 (* A write slot 2's SCC cart takes; false leaves it to the bank registers.
    RomKonamiSCC ignores writes below 0x5000 and from 0xC000; the SCC window
@@ -593,7 +651,8 @@ let scc_cart_write m a v =
     m.scc_plus_mode <-
       Scc_plus.write kind ~ram:m.cart ~banks:m.cart_banks ~mode:m.scc_plus_mode m.scc ~at a v;
     true
-  | Flat | Konami | Ascii8 | Ascii16 | Ascii8_sram | Generic8 | Generic16 | Neo8 | Neo16 | Ram64 -> false
+  | Flat | Konami | Ascii8 | Ascii16 | Ascii8_sram _ | Ascii16_sram _ | Generic8 | Generic16 | Neo8
+  | Neo16 | Ram64 -> false
 
 (* An FM-PAC YM2413 data write (0x7FF5, or port 0x7D while enabled): the
    register the latch names, when it names one, takes [v] after the mix has
@@ -694,24 +753,15 @@ let mem_read m addr =
       v
     end
   else
-    match if slot = 2 && Bytes.length m.cart > 0 then cart_window m a else None with
-    | Some w ->
-    (* MegaROM: each 8KB window shows the segment its bank register selects
-       ([cart_window] says which window an address falls in). The cart sits in
-       slot 2 (see load_cartridge). *)
-    let bank = m.cart_banks.(w) in
-    if
-      koei_sram_window w && m.cart_mapper = Ascii8_sram && m.cart_sram_bit <> 0
-      && bank land m.cart_sram_bit <> 0 && Bytes.length m.cart_sram > 0
-    then begin
-      (* A Koei cart maps its battery RAM into a window whose bank has the SRAM
-         bit; the low bits pick the 8KB SRAM page. *)
-      let pages = Bytes.length m.cart_sram / 0x2000 in
-      let off = ((bank land (pages - 1)) * 0x2000) + (a land 0x1fff) in
-      Char.code (Bytes.get m.cart_sram off)
+    let w = if slot = 2 && Bytes.length m.cart > 0 then cart_window m a else -1 in
+    if w >= 0 then begin
+      (* MegaROM: each 8KB window shows the segment its bank register selects
+         ([cart_window] says which window an address falls in). The cart sits in
+         slot 2 (see load_cartridge). *)
+      let off = cart_sram_offset m w (a land 0x1fff) in
+      if off >= 0 then Char.code (Bytes.get m.cart_sram off) else cart_rom_read m w (a land 0x1fff)
     end
-    else cart_rom_read m w (a land 0x1fff)
-    | None ->
+    else
   begin
     let off = a land 0x3fff in
     match slot with
@@ -828,16 +878,8 @@ let mem_write m addr v =
     slot = 2 && m.cart_mapper <> Flat
     && (a >= 0x4000 && a < 0xc000 || m.cart_mapper = Neo8 || m.cart_mapper = Neo16)
   then begin
-    let w = (a lsr 13) - 2 in
-    if
-      koei_sram_window w && m.cart_mapper = Ascii8_sram && m.cart_sram_bit <> 0
-      && m.cart_banks.(w) land m.cart_sram_bit <> 0 && Bytes.length m.cart_sram > 0
-    then begin
-      (* A store into a window mapped to battery RAM lands in the SRAM. *)
-      let pages = Bytes.length m.cart_sram / 0x2000 in
-      let off = ((m.cart_banks.(w) land (pages - 1)) * 0x2000) + (a land 0x1fff) in
-      Bytes.set m.cart_sram off (Char.chr (v land 0xff))
-    end
+    let off = cart_sram_store m a in
+    if off >= 0 then Bytes.set m.cart_sram off (Char.chr (v land 0xff))
     else
       (* Otherwise a write into the cart window is a bank select, not a store. *)
       cart_bank_write m a (v land 0xff)
@@ -1280,7 +1322,8 @@ let cart_changed t =
   let mode : Scc.mode =
     match t.cart_mapper with
     | Scc_plus _ -> Scc_plus.chip_mode t.scc_plus_mode
-    | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Generic8 | Generic16 | Neo8 | Neo16
+    | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram _ | Ascii16_sram _ | Generic8
+    | Generic16 | Neo8 | Neo16
     | Ram64 | Scc_cart ->
       Real
   in
@@ -1291,6 +1334,16 @@ let cart_changed t =
   | Some a, Some w -> Msx_audio.set_scc a ~at (Some (t.scc, w))
   | Some _, None | None, _ -> ()
 
+(* The battery RAM of the cart in slot 2 as openMSX has it with no saved file *)
+let blank_cart_sram t =
+  t.cart_sram <- Bytes.make (cart_sram_size t.cart_mapper) '\xff';
+  t.cart_sram_bit <-
+    (match t.cart_mapper with
+     | Ascii8_sram Wizardry -> wizardry_sram_bit
+     | Ascii8_sram (Ascii8_2kb | Ascii8_8kb | Koei) -> (Bytes.length t.cart + 0x1fff) / 0x2000
+     | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii16_sram _ | Generic8 | Generic16 | Neo8
+     | Neo16 | Ram64 | Scc_cart | Scc_plus _ -> 0)
+
 let load_cartridge ?mapper t rom =
   if mapper = Some Ram64 then
     invalid_arg "Msx.load_cartridge: a RAM cartridge has no ROM; use insert_ram_cartridge";
@@ -1300,7 +1353,8 @@ let load_cartridge ?mapper t rom =
      if String.length rom > Scc_plus.ram_size kind then
        invalid_arg "Msx.load_cartridge: more bytes than the SCC+ cartridge's RAM"
    | Some
-       ( Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Generic8 | Generic16 | Neo8 | Neo16
+       ( Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram _ | Ascii16_sram _ | Generic8
+       | Generic16 | Neo8 | Neo16
        | Ram64 )
    | None -> ());
   (match mapper with
@@ -1315,17 +1369,11 @@ let load_cartridge ?mapper t rom =
   (* ASCII and NEO windows reset to block 0. Konami, the generic mappers and
      the SCC carts map blocks 0-3. *)
   (match t.cart_mapper with
-   | Ascii8 | Ascii8_sram | Ascii16 | Neo8 | Neo16 ->
+   | Ascii8 | Ascii8_sram _ | Ascii16 | Ascii16_sram _ | Neo8 | Neo16 ->
      Array.fill t.cart_banks 0 (Array.length t.cart_banks) 0
    | Flat | Ram64 | Konami | Konami_scc | Generic8 | Generic16 | Scc_cart | Scc_plus _ ->
      Array.iteri (fun i _ -> t.cart_banks.(i) <- i) t.cart_banks);
-  (match t.cart_mapper with
-   | Ascii8_sram ->
-     t.cart_sram_bit <- (Bytes.length t.cart + 0x1fff) / 0x2000;
-     t.cart_sram <- Bytes.make 0x8000 '\000'
-   | _ ->
-     t.cart_sram_bit <- 0;
-     t.cart_sram <- Bytes.make 0 '\000');
+  blank_cart_sram t;
   cart_changed t
 
 (* openMSX's ram64k extension (-extb ram64k): a plain MSXRam in primary slot 2,
@@ -1419,8 +1467,7 @@ let insert_ram_cartridge t =
   t.cart_banks.(1) <- 1;
   t.cart_banks.(2) <- 2;
   t.cart_banks.(3) <- 3;
-  t.cart_sram_bit <- 0;
-  t.cart_sram <- Bytes.make 0 '\000';
+  blank_cart_sram t;
   t.scc_plus_mode <- 0;
   cart_changed t
 
@@ -1903,13 +1950,15 @@ let boot_disk t =
         let holds_rom =
           match t.cart_mapper with
           | Scc_cart | Scc_plus _ -> false
-          | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Generic8 | Generic16 | Neo8
+          | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram _ | Ascii16_sram _
+          | Generic8 | Generic16 | Neo8
           | Neo16 | Ram64 ->
             Bytes.length t.cart >= disk_rom_size
         in
         if not holds_rom then begin
           set_cart t (Bytes.copy hle_interface_rom);
           t.cart_mapper <- Flat;
+          blank_cart_sram t;
           t.cart_banks.(0) <- 0;
           t.cart_banks.(1) <- 1;
           t.cart_banks.(2) <- 2;
@@ -3096,7 +3145,7 @@ let frame_rgb t = Vdp.frame_rgb t.vdp
 
 (* The mappers the saves of the section "cartridge" and of formats 1-18 number *)
 let mapper_of_code = function
-  | 0 -> Flat | 1 -> Konami | 2 -> Konami_scc | 3 -> Ascii8 | 4 -> Ascii16 | 5 -> Ascii8_sram
+  | 0 -> Flat | 1 -> Konami | 2 -> Konami_scc | 3 -> Ascii8 | 4 -> Ascii16 | 5 -> Ascii8_sram Koei
   | 6 -> Ram64 | 7 -> Neo8 | 8 -> Neo16 | 9 -> Scc_cart
   | 10 -> Scc_plus Snatcher | 11 -> Scc_plus Sd_snatcher | 12 -> Scc_plus Expanded
   | _ -> State_codec.fail "invalid cartridge mapper"
@@ -3162,19 +3211,19 @@ let write_cartridge t w =
 
 let read_cart_bytes t r =
   set_cart t (State_codec.get_bytes r);
-  t.cart_sram <- State_codec.get_bytes r;
-  let sram_size = Bytes.length t.cart_sram in
-  if sram_size <> 0 && (sram_size mod 8192 <> 0 || sram_size land (sram_size - 1) <> 0) then
-    State_codec.fail "invalid cartridge SRAM size"
+  t.cart_sram <- State_codec.get_bytes r
 
 let set_cart_mapper t mapper =
   t.cart_mapper <- mapper;
+  if Bytes.length t.cart_sram <> cart_sram_size mapper then
+    State_codec.fail "invalid cartridge SRAM size";
   (match mapper with
    | Scc_plus kind ->
      if Bytes.length t.cart <> Scc_plus.ram_size kind then
        State_codec.fail "invalid SCC+ cartridge RAM size"
    | Scc_cart -> if Bytes.length t.cart <> 0 then State_codec.fail "the SCC cartridge has no ROM"
-   | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Generic8 | Generic16 | Neo8 | Neo16
+   | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram _ | Ascii16_sram _ | Generic8
+   | Generic16 | Neo8 | Neo16
    | Ram64 -> ());
   if t.cart_mapper = Ram64 && Bytes.length t.cart <> ram_cart_bytes then
     State_codec.fail "invalid RAM cartridge size"
@@ -3435,7 +3484,8 @@ let set_scc_power_up_mode t =
   let mode : Scc.mode =
     match t.cart_mapper with
     | Scc_plus _ -> Compatible
-    | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Generic8 | Generic16 | Neo8 | Neo16
+    | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram _ | Ascii16_sram _ | Generic8
+    | Generic16 | Neo8 | Neo16
     | Ram64 | Scc_cart -> Real
   in
   Scc.set_mode t.scc mode
@@ -3445,7 +3495,8 @@ let read_scc t r =
   t.scc_plus_mode <- State_codec.get_int r ~min:0 ~max:255;
   (match t.cart_mapper with
    | Scc_plus _ -> Scc.set_mode t.scc (Scc_plus.chip_mode t.scc_plus_mode)
-   | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Generic8 | Generic16 | Neo8 | Neo16
+   | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram _ | Ascii16_sram _ | Generic8
+   | Generic16 | Neo8 | Neo16
    | Ram64 | Scc_cart ->
      if t.scc_plus_mode <> 0 then State_codec.fail "SCC+ mode register without an SCC+ cartridge");
   Scc.read_state r t.scc

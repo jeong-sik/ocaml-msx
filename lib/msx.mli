@@ -42,10 +42,22 @@ type machine = {
 
 type t
 
+(** ASCII8 carts with battery RAM. A bank value that has the bit just above the
+    ROM's banks (0x80 for Wizardry) shows the RAM in its 8KB window. *)
+type ascii8_sram =
+  | Ascii8_2kb  (** 2KB; stores reach 0x8000-0xBFFF *)
+  | Ascii8_8kb  (** 8KB; stores reach 0x8000-0xBFFF *)
+  | Koei  (** 32KB in four pages; stores reach 0x4000-0x5FFF and 0x8000-0xBFFF *)
+  | Wizardry  (** 8KB; stores reach 0x8000-0xBFFF *)
+
+(** ASCII16 carts with battery RAM. Bank 0x10 shows the RAM in its 16KB window;
+    stores reach 0x8000-0xBFFF. *)
+type ascii16_sram = Ascii16_2kb | Ascii16_8kb
+
 (** MegaROM cartridge mapper. [Flat] is a plain 16/32KB cart; the others bank
     8KB/16KB windows the way the named hardware does (openMSX RomKonami /
     RomKonamiSCC / RomAscii8 / RomAscii16 / RomGeneric8kB / RomGeneric16kB /
-    RomNeo8 / RomNeo16).
+    RomNeo8 / RomNeo16), some with battery RAM (RomAscii8_8 / RomAscii16_2).
     [Konami_scc] carts also carry the SCC sound chip ({!Scc}), at
     0x9800-0x9FFF while bank 3's register has its low six bits set.
     [Ram64] is the RAM cartridge {!insert_ram_cartridge} plugs in.
@@ -57,7 +69,8 @@ type t
     put at the front of its RAM). The disk interface has slot 3-3 of its
     own, so they stay next to a disk ({!load_disk}, {!boot_disk}). *)
 type cart_mapper =
-  | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram | Generic8 | Generic16 | Neo8 | Neo16
+  | Flat | Konami | Konami_scc | Ascii8 | Ascii16 | Ascii8_sram of ascii8_sram
+  | Ascii16_sram of ascii16_sram | Generic8 | Generic16 | Neo8 | Neo16
   | Ram64 | Scc_cart | Scc_plus of Scc_plus.kind
 
 val mappers : cart_mapper list
@@ -115,7 +128,8 @@ val load_cartridge : ?mapper:cart_mapper -> t -> string -> unit
 (** Plug in a cartridge. Without [mapper] the type is guessed from the ROM
     ({!guess_mapper}); pass it to override a wrong guess. ASCII and NEO
     banks reset to block 0. Konami, Konami SCC and the generic mappers reset
-    to blocks 0-3.
+    to blocks 0-3. Battery RAM starts at 0xFF, as openMSX's does with no saved
+    file.
     @raise Invalid_argument for [~mapper:Ram64]: use {!insert_ram_cartridge}. *)
 
 val insert_ram_cartridge : t -> unit

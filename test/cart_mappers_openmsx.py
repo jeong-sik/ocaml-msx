@@ -28,6 +28,14 @@ CARTS = [
     ("8kB", (16, 24)),
     ("16kB", (16, 24)),
 ]
+WITH_SRAM = [
+    ("ASCII8SRAM2", (16, 24)),
+    ("ASCII8SRAM8", (16, 24)),
+    ("KoeiSRAM32", (32, 24)),
+    ("Wizardry", (16, 24)),
+    ("ASCII16SRAM2", (16, 40)),
+    ("ASCII16SRAM8", (16, 40)),
+]
 
 # PPI port A, two bits for the slot of each 16KB page: the cartridge is in slot 2
 # and the RAM in slot 3. The program is in the RAM of page 3, or of page 2 while
@@ -97,6 +105,17 @@ def writes_for(name, banks):
     return writes
 
 
+def stores_for(banks):
+    """Each value that shows battery RAM on some cartridge, in every register, and
+    then a store at every mark of 0x4000-0xBFFF."""
+    writes = []
+    for shows_sram in (banks, banks + 1, 0x80, 0x10):
+        writes += [(register, shows_sram) for register in (0x6000, 0x6800, 0x7000, 0x7800)]
+        stores = [page * BANK + mark for page in (2, 4, 5) for mark in MARKS]
+        writes += [(address, 0x40 + len(writes) + n) for n, address in enumerate(stores)]
+    return [(address, value, slots_for(address)) for address, value in writes]
+
+
 def rom(banks):
     image = bytearray(banks * BANK)
     for bank in range(banks):
@@ -133,6 +152,10 @@ after time 0.05 next
 
 def main():
     carts = [(name, banks, writes_for(name, banks)) for name, sizes in CARTS for banks in sizes]
+    carts += [
+        (name, banks, writes_for(name, banks) + stores_for(banks))
+        for name, sizes in WITH_SRAM for banks in sizes
+    ]
     each = 8 * len(MARKS)
     with tempfile.TemporaryDirectory() as folder:
         folder = pathlib.Path(folder)
@@ -154,6 +177,8 @@ def main():
     print("#", version.splitlines()[0], "C-BIOS_MSX1, by cart_mappers_openmsx.py")
     for (name, banks, writes), raw in zip(carts, seen):
         looks = [raw[n : n + each].hex(" ", 2).split() for n in range(0, len(raw), each)]
+        if name == "ASCII8SRAM2":  # openMSX reads past the end of the 2KB there
+            looks = [[page[:2] + "--" if n in (2, 3) else page for n, page in enumerate(look)] for look in looks]
         print(name, banks)
         print("  reset     ", *looks[0])
         for (address, value, slots), look in zip(writes, looks[1:]):

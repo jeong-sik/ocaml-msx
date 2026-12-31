@@ -15,14 +15,20 @@ let sha1_hex_len = 40
 
 (* openMSX RomInfo.cc names and aliases, lowercased, for the types this
    emulator has. KoeiSRAM8 and KoeiSRAM32 both land on the one Koei mapper,
-   whose 32KB of battery RAM covers either. *)
+   whose 32KB of battery RAM covers either: the database has no KoeiSRAM8
+   dump. *)
 let kind_of_name name =
   match String.lowercase_ascii name with
   | "ascii8" | "4" -> Mapper Ascii8
   | "ascii16" | "5" -> Mapper Ascii16
   | "konami" | "konami4" | "3" -> Mapper Konami
   | "konamiscc" | "scc" | "konami5" | "2" -> Mapper Konami_scc
-  | "koeisram8" | "koeisram32" -> Mapper Ascii8_sram
+  | "koeisram8" | "koeisram32" -> Mapper (Ascii8_sram Koei)
+  | "ascii8sram2" -> Mapper (Ascii8_sram Ascii8_2kb)
+  | "ascii8sram8" -> Mapper (Ascii8_sram Ascii8_8kb)
+  | "wizardry" -> Mapper (Ascii8_sram Wizardry)
+  | "ascii16sram2" | "hydlide2" -> Mapper (Ascii16_sram Ascii16_2kb)
+  | "ascii16sram8" -> Mapper (Ascii16_sram Ascii16_8kb)
   | "8kb" | "0" | "generickonami" -> Mapper Generic8
   | "16kb" | "1" -> Mapper Generic16
   | "neo8" -> Mapper Neo8

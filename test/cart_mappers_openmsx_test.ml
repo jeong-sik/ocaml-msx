@@ -47,6 +47,11 @@ let shown t =
       String.concat ""
         (List.map (fun (mark, _) -> Printf.sprintf "%02x" (Msx.mem_read t ((page * bank) + mark))) marks))
 
+(* The recording has "--" for a byte openMSX itself has no answer for. *)
+let same_page expected here =
+  expected = here
+  || (String.ends_with ~suffix:"--" expected && String.sub expected 0 2 = String.sub here 0 2)
+
 let restored t =
   match Msx.restore ~state:(Msx.serialize t) with Ok copy -> copy | Error e -> failwith e
 
@@ -70,7 +75,7 @@ let difference cart =
           Msx.mem_write t address value)
         write;
       let here = shown t in
-      if here = expected then go t (n + 1) rest
+      if List.for_all2 same_page expected here then go t (n + 1) rest
       else
         Some
           (Printf.sprintf "%s, %d banks, step %d%s\n  openMSX %s\n  here    %s" cart.name cart.banks n

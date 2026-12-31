@@ -121,13 +121,13 @@ let detection () =
   check "scc from 0x5000/0x9000/0xB000"
     (Msx.guess_mapper (rom_with_writes [ 0x5000; 0x9000; 0xb000 ]) = Msx.Konami_scc);
   check "ascii8 from 0x6800/0x7800"
-    (Msx.guess_mapper (rom_with_writes [ 0x6800; 0x7800 ]) = Msx.Ascii8_sram);
+    (Msx.guess_mapper (rom_with_writes [ 0x6800; 0x7800 ]) = Msx.Ascii8_sram Koei);
   (* An ASCII8 game also writes 0x6000/0x7000 (two of its four registers), so a
      naive count reads it as ASCII16. The 0x6800/0x7800 writes must still win.
      This is the Deep Dungeon case. *)
   check "ascii8 wins over ascii16 when both register sets appear"
     (Msx.guess_mapper (rom_with_writes [ 0x6000; 0x6800; 0x7000; 0x7800; 0x6000; 0x7000 ])
-     = Msx.Ascii8_sram);
+     = Msx.Ascii8_sram Koei);
   check "ascii16 from 0x6000/0x7000"
     (Msx.guess_mapper (rom_with_writes [ 0x6000; 0x7000 ]) = Msx.Ascii16);
   check "a 64KB rom without a header at its first byte is plain"
@@ -142,7 +142,7 @@ let detection () =
    window stays; a ROM bank still reads its segment. *)
 let koei_sram () =
   let t = machine () in
-  Msx.load_cartridge ~mapper:Msx.Ascii8_sram t (synth 32);
+  Msx.load_cartridge ~mapper:(Msx.Ascii8_sram Koei) t (synth 32);
   show_cart t;
   (* register 0x7000 selects window 2 (0x8000); a plain segment reads ROM *)
   Msx.mem_write t 0x7000 5;
@@ -151,7 +151,7 @@ let koei_sram () =
   Msx.mem_write t 0x7000 0x20;
   Msx.mem_write t 0x8000 0xab;
   check "koei sram store is read back" (win t 0x8000 = 0xab);
-  check "koei sram starts clear" (win t 0x8001 = 0);
+  check "koei sram starts at 0xFF" (win t 0x8001 = 0xff);
   (* back to a ROM bank shows ROM again; the SRAM keeps its byte *)
   Msx.mem_write t 0x7000 5;
   check "koei rom again after sram" (win t 0x8000 = 5);
@@ -228,6 +228,12 @@ let ram_cart () =
      | Error e ->
        e = {|section "cartridge-by-name": cartridge mapper "another"; this build does not know it|}
      | Ok _ -> false);
+  check "a save whose battery RAM is not the size of its mapper's is refused"
+    (let koei = machine () in
+     Msx.load_cartridge ~mapper:(Msx.Ascii8_sram Koei) koei (synth 8);
+     match Msx.restore ~state:(with_mapper (Msx.serialize koei) "ascii8sram2") with
+     | Error e -> e = {|section "cartridge-by-name": invalid cartridge SRAM size|}
+     | Ok _ -> false);
   check "ram cart: load_cartridge refuses Ram64"
     (match Msx.load_cartridge ~mapper:Msx.Ram64 (machine ()) (synth 8) with
      | () -> false
@@ -302,7 +308,7 @@ let megarom_outside () =
         (fun a ->
           check (Printf.sprintf "%s: 0x%04x reads 0xFF" name a) (win t a = 0xff))
         [ 0x0000; 0x2000; 0xc000; 0xe000 ])
-    [ ("ascii8", Msx.Ascii8); ("ascii16", Msx.Ascii16); ("koei", Msx.Ascii8_sram) ]
+    [ ("ascii8", Msx.Ascii8); ("ascii16", Msx.Ascii16); ("koei", Msx.Ascii8_sram Koei) ]
 
 (* The RAM mapper in slot 3-2 (openMSX MSXMemoryMapperBase). A register
    keeps bit_ceil(segments) - 1 and reads back with the bits above set; one
@@ -500,21 +506,21 @@ let out_of_range () =
 
 (* Koei SRAM: openMSX RomAscii8_8 KOEI (sramPages 0x34) stores through
    windows 0, 2 and 3; a store into window 1 (0x6000-0x7FFF) is a bank
-   select and reads through ROM. The SRAM bit is the ROM's block count: 24 segments -> 0x18,
-   so bank 8 selects SRAM. *)
+   select. A window with the SRAM bit reads SRAM, window 1 too. The SRAM bit is
+   the ROM's block count: 24 segments -> 0x18, so bank 8 selects SRAM. *)
 let koei_windows () =
   let t = machine () in
-  Msx.load_cartridge ~mapper:Msx.Ascii8_sram t (synth 32);
+  Msx.load_cartridge ~mapper:(Msx.Ascii8_sram Koei) t (synth 32);
   show_cart t;
   Msx.mem_write t 0x6000 0x20;
   Msx.mem_write t 0x4000 0xcd;
   check "koei window 0 stores into sram" (win t 0x4000 = 0xcd);
   Msx.mem_write t 0x6800 0x21;
-  check "koei window 1 reads rom bank 1" (win t 0x6000 = 1);
+  check "koei window 1 reads sram page 1" (win t 0x6000 = 0xff);
   Msx.mem_write t 0x6800 0x20;
-  check "koei window 1 reads rom bank 0" (win t 0x6000 = 0);
+  check "koei window 1 reads sram page 0" (win t 0x6000 = 0xcd);
   let t = machine () in
-  Msx.load_cartridge ~mapper:Msx.Ascii8_sram t (synth 24);
+  Msx.load_cartridge ~mapper:(Msx.Ascii8_sram Koei) t (synth 24);
   show_cart t;
   Msx.mem_write t 0x7000 8;
   Msx.mem_write t 0x8000 0x5a;
@@ -522,7 +528,36 @@ let koei_windows () =
   Msx.mem_write t 0x7000 7;
   check "koei 24 segments: bank 7 is rom" (win t 0x8000 = 7)
 
+(* Every instruction fetched from a cartridge is a read of its slot, so a read
+   and a bank select must not feed the garbage collector. *)
+let nothing_allocated () =
+  let reads mapper bank =
+    let t = machine () in
+    Msx.load_cartridge ~mapper t (synth 32);
+    show_cart t;
+    let words n =
+      let before = Gc.minor_words () in
+      for i = 1 to n do
+        Msx.mem_write t 0x6000 (bank + (i land 3));
+        Msx.mem_write t 0xa000 i;
+        ignore (Msx.mem_read t (0x4000 + (i land 0x3fff)))
+      done;
+      Gc.minor_words () -. before
+    in
+    let few = words 1000 in
+    let many = words 100_000 in
+    check
+      (Printf.sprintf "%s allocates nothing (%.0f and %.0f words)" (Msx.mapper_name mapper) few many)
+      (many = few)
+  in
+  reads Msx.Konami 0;
+  reads Msx.Ascii16 0;
+  reads Msx.Neo8 0;
+  reads (Msx.Ascii8_sram Koei) 0;
+  reads (Msx.Ascii8_sram Koei) 0x20
+
 let () =
+  nothing_allocated ();
   ram_cart ();
   ppi_untouched ();
   konami ();

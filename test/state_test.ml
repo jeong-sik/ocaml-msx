@@ -135,7 +135,7 @@ let () =
   done;
   same "direction-switched transfer continues identically" reversed reversed_copy;
   let t = fresh () in
-  Msx.load_cartridge ~mapper:Msx.Ascii8_sram t (String.make 0x40000 '\x42');
+  Msx.load_cartridge ~mapper:(Msx.Ascii8_sram Koei) t (String.make 0x40000 '\x42');
   Msx.port_out t 0xa8 0xe8;
   Msx.mem_write t 0x7000 0x20;
   Msx.mem_write t 0x8000 0x5a;
