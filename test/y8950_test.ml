@@ -204,15 +204,13 @@ let restore_refusals () =
   Msx.port_out t 0xc0 0x04;
   Msx.port_out t 0xc1 0x60;
   let s = Msx.serialize t in
-  let header = String.length "OCAML-MSX\000" + 1 + 16 in
-  let p = String.sub s header (String.length s - header) in
+  let p = Save_formats.v18_payload s in
   let block_end = String.length p - after_adpcm - adpcm_block in
   let status_at = block_end - 32 and mask_at = block_end - 24 in
   let forged at v =
     let b = Bytes.of_string p in
     Bytes.set_int64_be b at (Int64.of_int v);
-    let p = Bytes.to_string b in
-    Printf.sprintf "OCAML-MSX\000%c" (Char.chr State_codec.format) ^ Digest.string p ^ p
+    Save_formats.wrap ~version:State_codec.last_positional (Bytes.to_string b)
   in
   let error state = match Msx.restore ~state with Ok _ -> "restored" | Error e -> e in
   check "the forging keeps a state the build takes" (error (forged status_at 0x88) = "restored");

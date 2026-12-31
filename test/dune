@@ -76,7 +76,7 @@
 (test
  (name mapper_test)
  (modules mapper_test)
- (libraries msx))
+ (libraries msx save_formats))
 
 (test
  (name palette_test)
@@ -166,7 +166,18 @@
 (test
  (name state_v1_compat_test)
  (modules state_v1_compat_test)
- (libraries msx))
+ (libraries msx save_formats))
+
+(test
+ (name state_v18_compat_test)
+ (modules state_v18_compat_test)
+ (deps saves/v18_disk.runs saves/v18_cart.runs)
+ (libraries msx save_formats))
+
+(test
+ (name state_section_test)
+ (modules state_section_test)
+ (libraries msx save_formats))
 
 (test
  (name enaslt_ram_call_test)
@@ -367,7 +378,7 @@
 (test
  (name moonsound_wave_test)
  (modules moonsound_wave_test)
- (libraries msx))
+ (libraries msx save_formats))
 
 (test
  (name boot_ram_cart_test)

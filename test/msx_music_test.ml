@@ -123,18 +123,17 @@ let ports () =
 
 (* 3. Save states: v10 keeps MSX-MUSIC and its ROM; v9 restores with it
    built in and no ROM. *)
-let header = String.length "OCAML-MSX\000" + 1 + 16
-
-let reenvelope version payload =
-  "OCAML-MSX\000" ^ String.make 1 (Char.chr version) ^ Digest.string payload ^ payload
+let reenvelope version payload = Save_formats.wrap ~version payload
 
 (* What later formats append after the v10 fields (Save_formats). A
    format 10 state ends before them. *)
 let after_v10 = Save_formats.after 10
 
-let as_format_10 state =
-  let p = String.sub state header (String.length state - header - after_v10) in
-  reenvelope 10 p
+let format_10_payload state =
+  let p = Save_formats.v18_payload state in
+  String.sub p 0 (String.length p - after_v10)
+
+let as_format_10 state = reenvelope 10 (format_10_payload state)
 
 let saves () =
   let restored state = match Msx.restore ~state with Ok t -> t | Error e -> failwith e in
@@ -154,12 +153,12 @@ let saves () =
   (* v9 is the v10 payload without its last 1 + 8 bytes (no ROM) *)
   let plain = ram_machine [] in
   let current = Msx.serialize plain in
-  let payload = String.sub current header (String.length current - header - after_v10) in
+  let payload = format_10_payload current in
   let v9 = reenvelope 9 (String.sub payload 0 (String.length payload - 9)) in
   let r9 = restored v9 in
   check "a format 9 state restores with MSX-MUSIC and no ROM"
     (Msx.msx_music r9 && Msx.serialize r9 = current);
-  let v10_payload = String.sub state header (String.length state - header - after_v10) in
+  let v10_payload = format_10_payload state in
   let forge f =
     let p = Bytes.of_string v10_payload in
     f p;

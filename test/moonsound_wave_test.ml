@@ -174,9 +174,9 @@ let status () =
 
 (* --- save state *)
 
-let header = String.length "OCAML-MSX\000" + 1 + 16
-let payload s = String.sub s header (String.length s - header)
-let wrap ~version p = Printf.sprintf "OCAML-MSX\000%c" (Char.chr version) ^ Digest.string p ^ p
+(* The checks below forge formats 1-18, whose payload is one run of fields. *)
+let payload = Save_formats.v18_payload
+let wrap = Save_formats.wrap
 let error state = match Msx.restore ~state with Ok _ -> "restored" | Error e -> e
 let ram_block = 8 + 655360
 
@@ -212,7 +212,7 @@ let save () =
   let forged off v =
     let b = Bytes.of_string p in
     Bytes.set_int64_be b (at + off) (Int64.of_int v);
-    error (wrap ~version:State_codec.format (Bytes.to_string b))
+    error (wrap ~version:State_codec.last_positional (Bytes.to_string b))
   in
   check "the forging keeps a state the build takes" (forged 0 0x10 = "restored");
   check "a wave latch past FFh is refused" (forged 0 0x100 <> "restored");
@@ -222,7 +222,7 @@ let save () =
   let b = Bytes.of_string p in
   Bytes.set_uint8 b (at + 16 + 8 + 3) 0x40;
   check "R#3 with bit 6 is refused"
-    (error (wrap ~version:State_codec.format (Bytes.to_string b)) = "invalid Moonsound memory address register");
+    (error (wrap ~version:State_codec.last_positional (Bytes.to_string b)) = "invalid Moonsound memory address register");
   check "a ROM of another size is refused" (forged (address_at + 8) 1 <> "restored")
 
 (* --- sound *)

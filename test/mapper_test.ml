@@ -165,21 +165,21 @@ let pages = [ 0x0000; 0x4000; 0x8000; 0xc000 ]
 (* PPI port A = 0xAA: every page on slot 2. 0x00: every page on slot 0. *)
 let all_slot2 t = Msx.port_out t 0xA8 0xAA
 
-(* A save whose mapper code is [code]: the blobs ram, main, logo, sub, cart,
-   cart SRAM and disk each carry an 8-byte length, and the mapper code
-   follows them. The checksum is recomputed so only the restore's own
-   checks can refuse the result. *)
+(* The state with another mapper code, which follows the ROM and its SRAM in
+   the cartridge section. The checksum is recomputed so only the restore's own
+   checks can refuse it. *)
 let with_mapper_code state code =
-  let magic_and_digest = 11 + 16 in
-  let b = Bytes.of_string state in
-  let pos = ref magic_and_digest in
-  for _ = 1 to 7 do
-    pos := !pos + 8 + Int64.to_int (Bytes.get_int64_be b !pos)
-  done;
-  Bytes.set_int64_be b !pos (Int64.of_int code);
-  let payload = Bytes.sub_string b magic_and_digest (Bytes.length b - magic_and_digest) in
-  Bytes.blit_string (Digest.string payload) 0 b 11 16;
-  Bytes.to_string b
+  let recoded body =
+    let c = Save_formats.cursor body in
+    let rom = Save_formats.block c in
+    let sram = Save_formats.block c in
+    ignore (Save_formats.read_int c);
+    rom ^ sram ^ Save_formats.int code ^ Save_formats.rest c
+  in
+  Save_formats.of_sections
+    (List.map
+       (fun (name, body) -> (name, if name = "cartridge" then recoded body else body))
+       (Save_formats.sections state))
 
 let ram_cart () =
   let t = machine () in

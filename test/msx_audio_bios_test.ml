@@ -159,9 +159,9 @@ let sound () =
   check "a late start plays the same samples" (early = late && peak early > 1000);
   check "the state is the same with sound on, late or off" (s0 = s1 && s1 = s2)
 
-let header = String.length "OCAML-MSX\000" + 1 + 16
-let payload s = String.sub s header (String.length s - header)
-let wrap ~version p = Printf.sprintf "OCAML-MSX\000%c" (Char.chr version) ^ Digest.string p ^ p
+(* The checks below forge formats 1-18, whose payload is one run of fields. *)
+let payload = Save_formats.v18_payload
+let wrap = Save_formats.wrap
 let error state = match Msx.restore ~state with Ok _ -> "restored" | Error e -> e
 
 (* The blocks at the end of a state with an MSX-AUDIO: the plugged flag,
@@ -195,7 +195,7 @@ let save () =
     ^ "\000" ^ String.sub p (String.length p - after_adpcm) after_adpcm
   in
   check "a BIOS without its chip is refused"
-    (error (wrap ~version:State_codec.format no_chip) = "MSX-AUDIO BIOS without its Y8950")
+    (error (wrap ~version:State_codec.last_positional no_chip) = "MSX-AUDIO BIOS without its Y8950")
 
 let () =
   cartridge ();
