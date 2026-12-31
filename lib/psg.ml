@@ -1,205 +1,159 @@
-(* AY-3-8910 PSG: three square-wave tones, one noise source and one
-   envelope. [chip_sample] gives the mixed level of one chip sample;
-   [Mixer] turns those levels into 44.1 kHz PCM.
+(* The MSX PSG as a sound source. psg.mli gives the sources for the timing,
+   the volume table and the noise register. *)
 
-   The model follows openMSX src/sound/AY8910.cc. The chip runs at half the
-   CPU clock and produces one internal sample every 8 of its clocks, so one
-   "chip sample" per 16 CPU cycles (223.7 kHz).
-   - Tone (ToneGenerator): a counter counts chip samples up to the period
-     (R#0-R#5, 12 bits, 0 counts as 1) and flips the output.
-   - Noise (NoiseGenerator): a 17-bit LFSR, stepped every 2 * R#6 chip
-     samples (5 bits, 0 counts as 1); its bit 0 is the noise output.
-   - Envelope (Envelope): 32 steps, one every R#11/R#12 chip samples
-     (0 counts as 1); the AY repeats each of its 16 levels twice.
-   - Mixer (generateChannels): a channel sounds while
-     (tone or tone disabled) and (noise or noise disabled), so with both
-     disabled the volume register alone sets a constant level.
-   - Volume (volumeTab): 3 dB per step; level 0 is silence. Levels are
-     unsigned: three channels at level 15 make 24573. *)
+let tick_cycles = 16
+let channels = 3
+let full_level = 4096
 
-(* 2^(-(15 - i) / 2) scaled to 8191: 3 dB per level, three channels fit in
-   16 bits. *)
-let volume = [| 0; 64; 90; 128; 181; 256; 362; 512; 724; 1024; 1448; 2048; 2896; 4096; 5792; 8191 |]
+(* round (4096 * 10 ** (-1.5 * (31 - l) / 20)), l = 1-31; entry 0 is
+   silence. psg_test recomputes it. *)
+let levels =
+  [| 0; 23; 27; 33; 39; 46; 55; 65; 77; 92; 109; 130; 154; 183; 217; 258; 307; 365; 434;
+     516; 613; 728; 866; 1029; 1223; 1453; 1727; 2053; 2440; 2900; 3446; 4096 |]
 
-type tone = { mutable period : int; mutable count : int; mutable high : bool }
+let max_volume = Array.length levels - 1
+
+let volume_level l = levels.(l)
+
+(* Registers the synthesizer reads: R#0-R#13. *)
+let registers = 14
+let r_noise_period = 6
+let r_mixer = 7
+let r_volume = 8
+let r_envelope_low = 11
+let r_envelope_high = 12
+let r_shape = 13
+
+let volume_envelope_bit = 0x10
+let volume_mask = 0x0f
+let tone_high_mask = 0x0f
+let noise_period_mask = 0x1f
+let shape_mask = 0x0f
+
+(* R#13 bits. *)
+let shape_cont = 8
+let shape_att = 4
+let shape_alt = 2
+let shape_hold = 1
+
+let envelope_steps = max_volume + 1
+
+(* The noise register shifts every 2 NP ticks. *)
+let noise_prescale = 2
+let noise_bits = 17
+let noise_seed = 1
+let noise_step s = (s lsr 1) lor (((s lxor (s lsr 3)) land 1) lsl (noise_bits - 1))
 
 type t = {
   regs : int array;
-  tones : tone array;
-  mutable noise_period : int;
+  tone_period : int array;
+  tone_count : int array;
+  tone_out : int array;  (** 0 low, 1 high *)
+  mutable noise_period : int;  (** ticks per shift: 2 NP *)
   mutable noise_count : int;
-  mutable random : int;
-  (* Envelope: [env_period] and [env_count] are in half steps, as openMSX
-     keeps them: the count gains 2 per chip sample. *)
-  mutable env_period : int;
-  mutable env_count : int;
-  mutable env_step : int;
-  mutable env_attack : int;
-  mutable env_hold : bool;
-  mutable env_alternate : bool;
-  mutable env_holding : bool;
+  mutable noise : int;
+  mutable envelope_period : int;
+  mutable envelope_count : int;
+  mutable envelope_step : int;  (** steps since R#13 was written *)
+  channel : int array;  (** each channel's level now *)
+  mutable level : int;
 }
 
-let tone_period t ch = max 1 (t.regs.(2 * ch) + (256 * (t.regs.((2 * ch) + 1) land 0x0f)))
-let noise_period t = 2 * max 1 (t.regs.(6) land 0x1f)
-let env_period t = 2 * max 1 (t.regs.(11) + (256 * t.regs.(12)))
+let envelope_level ~shape p =
+  let ramp = p / envelope_steps and i = p mod envelope_steps in
+  let along rising = if rising then i else max_volume - i in
+  let att = shape land shape_att <> 0 and alt = shape land shape_alt <> 0 in
+  if ramp = 0 then along att
+  else if shape land shape_cont = 0 then 0
+  else if shape land shape_hold <> 0 then (if att <> alt then max_volume else 0)
+  else if alt then along (att <> (ramp land 1 = 1))
+  else along att
 
-(* A period write keeps the count below the new period (openMSX
-   Generator::setPeriod: the chip counts up until count >= period). *)
-let set_tone_period t ch =
-  let tone = t.tones.(ch) in
-  tone.period <- tone_period t ch;
-  tone.count <- min tone.count (tone.period - 1)
+let tone_period_of regs c =
+  max 1 (regs.(2 * c) lor ((regs.((2 * c) + 1) land tone_high_mask) lsl 8))
 
-let set_noise_period t =
-  t.noise_period <- noise_period t;
-  t.noise_count <- min t.noise_count (t.noise_period - 1)
+let noise_period_of regs = noise_prescale * max 1 (regs.(r_noise_period) land noise_period_mask)
 
-let set_env_period t =
-  t.env_period <- env_period t;
-  t.env_count <- min t.env_count (t.env_period - 1)
+let envelope_period_of regs = max 1 (regs.(r_envelope_low) lor (regs.(r_envelope_high) lsl 8))
 
-(* Envelope::setShape. Continue = 0 maps to the equivalent Continue = 1
-   shape. The step restarts; the period counter keeps running. *)
-let set_shape t v =
-  t.env_attack <- (if v land 0x04 <> 0 then 0x1f else 0);
-  if v land 0x08 = 0 then begin
-    t.env_hold <- true;
-    t.env_alternate <- t.env_attack <> 0
-  end
-  else begin
-    t.env_hold <- v land 0x01 <> 0;
-    t.env_alternate <- v land 0x02 <> 0
-  end;
-  t.env_step <- 0x1f;
-  t.env_holding <- false
+(* A fixed volume v is table entry 2v + 1; 0 is silence. *)
+let fixed_volume v = if v = 0 then 0 else (2 * v) + 1
 
-let create () =
+let refresh t =
+  let mixer = t.regs.(r_mixer) in
+  let envelope = envelope_level ~shape:(t.regs.(r_shape) land shape_mask) t.envelope_step in
+  let noise_high = t.noise land 1 = 1 in
+  let sum = ref 0 in
+  for c = 0 to channels - 1 do
+    let tone_off = mixer land (1 lsl c) <> 0 and noise_off = mixer land (8 lsl c) <> 0 in
+    let high = (tone_off || t.tone_out.(c) = 1) && (noise_off || noise_high) in
+    let v = t.regs.(r_volume + c) in
+    let volume = if v land volume_envelope_bit <> 0 then envelope else fixed_volume (v land volume_mask) in
+    let l = if high then levels.(volume) else 0 in
+    t.channel.(c) <- l;
+    sum := !sum + l
+  done;
+  t.level <- !sum
+
+let create ~tick regs =
+  if Array.length regs < registers then invalid_arg "Psg.create: fewer than 14 registers";
+  if tick < 0 then invalid_arg "Psg.create: negative tick";
+  let regs = Array.init registers (fun r -> regs.(r) land 0xff) in
+  let tone_period = Array.init channels (tone_period_of regs) in
+  let noise_period = noise_period_of regs and envelope_period = envelope_period_of regs in
   let t =
-    {
-      regs = Array.make 16 0;
-      tones = Array.init 3 (fun _ -> { period = 1; count = 0; high = false });
-      noise_period = 2;
-      noise_count = 0;
-      random = 1;
-      env_period = 2;
-      env_count = 0;
-      env_step = 0x1f;
-      env_attack = 0;
-      env_hold = true;
-      env_alternate = false;
-      env_holding = false;
-    }
+    { regs;
+      tone_period;
+      tone_count = Array.map (fun p -> tick mod p) tone_period;
+      tone_out = Array.map (fun p -> (tick / p) land 1) tone_period;
+      noise_period;
+      noise_count = tick mod noise_period;
+      noise = Lfsr.advance ~bits:noise_bits ~step:noise_step noise_seed (tick / noise_period);
+      envelope_period;
+      envelope_count = tick mod envelope_period;
+      envelope_step = tick / envelope_period;
+      channel = Array.make channels 0;
+      level = 0 }
   in
-  set_shape t 0;
+  refresh t;
   t
 
-let reg t r = t.regs.(r)
-
 let write t r v =
-  let v = v land 0xff in
-  t.regs.(r) <- v;
-  match r with
-  | 0 | 1 | 2 | 3 | 4 | 5 -> set_tone_period t (r / 2)
-  | 6 -> set_noise_period t
-  | 11 | 12 -> set_env_period t
-  | 13 -> set_shape t v
-  | 7 | 8 | 9 | 10 | 14 | 15 -> ()
-  | _ -> invalid_arg "Psg.write: register out of range"
-
-(* Envelope::doSteps. *)
-let env_steps t steps =
-  if not t.env_holding then begin
-    t.env_step <- t.env_step - steps;
-    if t.env_step < 0 then
-      if t.env_hold then begin
-        if t.env_alternate then t.env_attack <- t.env_attack lxor 0x1f;
-        t.env_holding <- true;
-        t.env_step <- 0
-      end
-      else begin
-        (* An odd number of wraps inverts the direction. *)
-        if t.env_alternate && t.env_step land 0x10 <> 0 then
-          t.env_attack <- t.env_attack lxor 0x1f;
-        t.env_step <- t.env_step land 0x1f
-      end
+  if r >= 0 && r < registers then begin
+    t.regs.(r) <- v land 0xff;
+    (match r with
+     | 0 | 1 | 2 | 3 | 4 | 5 -> t.tone_period.(r / 2) <- tone_period_of t.regs (r / 2)
+     | 6 -> t.noise_period <- noise_period_of t.regs
+     | 11 | 12 -> t.envelope_period <- envelope_period_of t.regs
+     | 13 ->
+       t.envelope_count <- 0;
+       t.envelope_step <- 0
+     | _ -> ());
+    refresh t
   end
 
-(* The level the four generators give now, then one chip sample on. *)
-let chip_sample t =
-  let mixer = t.regs.(7) in
-  let noise_on = t.random land 1 = 1 in
-  let env_level = volume.((t.env_step lxor t.env_attack) lsr 1) in
-  let level = ref 0 in
-  for ch = 0 to 2 do
-    let tone_off = mixer land (0x01 lsl ch) <> 0
-    and noise_off = mixer land (0x08 lsl ch) <> 0 in
-    if (t.tones.(ch).high || tone_off) && (noise_on || noise_off) then begin
-      let a = t.regs.(8 + ch) in
-      level := !level + if a land 0x10 <> 0 then env_level else volume.(a land 0x0f)
+let tick t =
+  for c = 0 to channels - 1 do
+    let n = t.tone_count.(c) + 1 in
+    if n >= t.tone_period.(c) then begin
+      t.tone_count.(c) <- 0;
+      t.tone_out.(c) <- 1 - t.tone_out.(c)
     end
+    else t.tone_count.(c) <- n
   done;
-  for ch = 0 to 2 do
-    let tone = t.tones.(ch) in
-    tone.count <- tone.count + 1;
-    if tone.count >= tone.period then begin
-      tone.count <- 0;
-      tone.high <- not tone.high
-    end
-  done;
-  t.noise_count <- t.noise_count + 1;
-  if t.noise_count >= t.noise_period then begin
+  let n = t.noise_count + 1 in
+  if n >= t.noise_period then begin
     t.noise_count <- 0;
-    let b = t.random land 1 in
-    t.random <- (t.random lsr 1) lxor (b lsl 13) lxor (b lsl 16)
-  end;
-  t.env_count <- t.env_count + 2;
-  if t.env_count >= t.env_period then begin
-    let steps = t.env_count / t.env_period in
-    t.env_count <- t.env_count - (steps * t.env_period);
-    env_steps t steps
-  end;
-  !level
+    t.noise <- noise_step t.noise
+  end
+  else t.noise_count <- n;
+  let n = t.envelope_count + 1 in
+  if n >= t.envelope_period then begin
+    t.envelope_count <- 0;
+    t.envelope_step <- t.envelope_step + 1
+  end
+  else t.envelope_count <- n;
+  refresh t
 
-let write_regs w t = State_codec.put_int_array w t.regs
-
-let read_regs r t =
-  State_codec.fill_int_array r ~min:0 ~max:255 t.regs;
-  for ch = 0 to 2 do set_tone_period t ch done;
-  set_noise_period t;
-  set_env_period t;
-  set_shape t t.regs.(13)
-
-let write_state w t =
-  Array.iter
-    (fun tone ->
-      State_codec.put_int w tone.count;
-      State_codec.put_bool w tone.high)
-    t.tones;
-  State_codec.put_int w t.noise_count;
-  State_codec.put_int w t.random;
-  State_codec.put_int w t.env_count;
-  State_codec.put_int w t.env_step;
-  State_codec.put_int w t.env_attack;
-  State_codec.put_bool w t.env_hold;
-  State_codec.put_bool w t.env_alternate;
-  State_codec.put_bool w t.env_holding
-
-(* Counters are read back below their periods, which [read_regs] has set
-   from the registers. *)
-let read_state r t =
-  Array.iter
-    (fun tone ->
-      tone.count <- State_codec.get_int r ~min:0 ~max:(tone.period - 1);
-      tone.high <- State_codec.get_bool r)
-    t.tones;
-  t.noise_count <- State_codec.get_int r ~min:0 ~max:(t.noise_period - 1);
-  t.random <- State_codec.get_int r ~min:1 ~max:0x1ffff;
-  t.env_count <- State_codec.get_int r ~min:0 ~max:(t.env_period - 1);
-  t.env_step <- State_codec.get_int r ~min:0 ~max:0x1f;
-  let attack = State_codec.get_int r ~min:0 ~max:0x1f in
-  if attack <> 0 && attack <> 0x1f then State_codec.fail "invalid PSG envelope attack";
-  t.env_attack <- attack;
-  t.env_hold <- State_codec.get_bool r;
-  t.env_alternate <- State_codec.get_bool r;
-  t.env_holding <- State_codec.get_bool r
+let level t = t.level
+let channel_level t c = t.channel.(c)
