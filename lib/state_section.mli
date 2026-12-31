@@ -17,7 +17,9 @@ type t =
       (** where the callers of {!constructor-Slot_returns} go on, when the call
           returns to a trap in place of the caller *)
   | Z80
+  | Z80_irq_window  (** whether an IRQ now follows LD A,I or LD A,R *)
   | Vdp  (** the VDP and the count of its frames *)
+  | Vdp_command_time  (** what is left of the VDP block command that is running *)
   | Cassette
   | Rtc
   | Msx_music  (** the YM2413's registers, and MSX-MUSIC's ROM *)

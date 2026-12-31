@@ -81,3 +81,9 @@ val dump_sp : t -> int
 val write_state : State_codec.writer -> t -> unit
 
 val read_state : State_codec.reader -> t -> unit
+
+(** Whether the last instruction was LD A,I or LD A,R: an IRQ taken now
+    leaves P/V at 0. {!write_state} does not hold it. *)
+val write_irq_window : State_codec.writer -> t -> unit
+
+val read_irq_window : State_codec.reader -> t -> unit

@@ -34,7 +34,13 @@ let machines = [ ("a bare machine", bare ()); ("a loaded machine", loaded ()) ]
 let added : (State_section.t * (string * string)) list =
   [ (* no call is pending, so nothing else fits these machines:
        dos1_kernel_test saves one in a call *)
-    (Slot_return_targets, Save_formats.(int 0, int 0)) ]
+    (Slot_return_targets, Save_formats.(int 0, int 0));
+    (* whether the last instruction was LD A,I or LD A,R *)
+    (Z80_irq_window, ("\000", "\001"));
+    (* the command, the ticks before its first unit, the units to go: none
+       runs, and the last one was a YMMM *)
+    (Vdp_command_time,
+     Save_formats.(int 0 ^ int 0 ^ int 0, int 4 ^ int 0 ^ int 0)) ]
 
 (* The section [s] with its body changed *)
 let edit s f =
