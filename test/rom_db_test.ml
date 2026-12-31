@@ -83,6 +83,47 @@ let () =
        (fun s -> check ("not listed: " ^ s) (Rom_db.find db s = None))
        [ "stray"; "in comment"; "in cdata" ]);
 
+  (* The shape of openMSX 22's database. *)
+  let xml =
+    String.concat "\n"
+      [ {|<?xml version="1.0" encoding="UTF-8"?>|};
+        {|<!DOCTYPE softwaredb SYSTEM "softwaredb1.dtd">|};
+        {|<softwaredb timestamp="1">|};
+        Printf.sprintf {|<!-- <rom sha1="%s" type="ASCII8" /> -->|} (Sha1.hex "in comment");
+        {|<software title="A > B" system="MSX" company="A &amp; B" year="1986">|};
+        Printf.sprintf {|<rom sha1="%s" type="KonamiSCC" status="GoodMSX" remark="a > b" />|} (h 1);
+        (* other quotes, an upper-case hash, spaces and lines between *)
+        Printf.sprintf "<rom type = 'NEO-16'\n\tsha1 = '%s'/>" (String.uppercase_ascii (h 2));
+        (* an end tag of its own *)
+        Printf.sprintf {|<rom sha1="%s" type="0x4000"></rom>|} (h 3);
+        (* no type: openMSX guesses, so this is not Mirrored *)
+        Printf.sprintf {|<rom sha1="%s" remark="Hack" />|} (h 4);
+        Printf.sprintf {|<rom sha1="%s" type="Halnote" />|} (h 5);
+        (* dropped: a bad hash, no hash, a repeat of rom 1's hash *)
+        {|<rom sha1="not a sha1" type="ASCII8" />|};
+        {|<rom type="ASCII8" />|};
+        Printf.sprintf {|<rom sha1="%s" type="ASCII8" />|} (h 1);
+        "</software>";
+        (* the older shape in the same file *)
+        Printf.sprintf {|<software><dump><rom><hash>%s</hash></rom></dump></software>|} (h 6);
+        "</softwaredb>" ]
+  in
+  (match Rom_db.parse xml with
+   | Error m -> check ("parse, openMSX 22: " ^ m) false
+   | Ok db ->
+     check "entries, openMSX 22" (Rom_db.entries db = 6);
+     check "skipped, openMSX 22" (Rom_db.skipped db = 3);
+     let is i want =
+       check (Printf.sprintf "rom %d, openMSX 22" i) (Rom_db.find db (rom i) = Some want)
+     in
+     is 1 (Mapper Konami_scc);
+     is 2 (Mapper Neo16);
+     is 3 (Mapper (Plain (Normal At_4000)));
+     is 4 Untyped;
+     is 5 (Not_emulated "Halnote");
+     is 6 (Mapper (Plain (Mirrored Header)));
+     check "not listed: in comment, openMSX 22" (Rom_db.find db "in comment" = None));
+
   List.iter
     (fun (name, xml) ->
       check ("malformed: " ^ name)
@@ -90,7 +131,11 @@ let () =
     [ ("comment", "<a><!-- no end");
       ("CDATA", "<a><![CDATA[ no end");
       ("tag", "<dump><rom");
-      ("declaration", "<?xml no end") ];
+      ("declaration", "<?xml no end");
+      ("attribute without a value", "<rom sha1>");
+      ("value without quotes", "<rom sha1=0>");
+      ("value", {|<rom sha1="0/>|});
+      ("no ROM", {|<softwaredb><software title="A"></software></softwaredb>|}) ];
 
   (* openMSX RomInfo.cc names and aliases, any case. *)
   List.iter
@@ -110,7 +155,7 @@ let () =
       ("R-Type", Msx.R_type); ("RTYPE", Msx.R_type); ("HarryFox", Msx.Harry_fox);
       ("CrossBlaim", Msx.Cross_blaim); ("WonderKid", Msx.Wonder_kid);
       ("SuperLodeRunner", Msx.Super_lode_runner); ("Majutsushi", Msx.Majutsushi);
-      ("NEO8", Msx.Neo8); ("neo16", Msx.Neo16);
+      ("NEO-8", Msx.Neo8); ("NEO8", Msx.Neo8); ("NEO-16", Msx.Neo16); ("neo16", Msx.Neo16);
       ("Mirrored", Msx.Plain (Mirrored Header)); ("MirroredC000", Msx.Plain (Mirrored At_c000));
       ("Normal", Msx.Plain (Normal Header)); ("Normal8000", Msx.Plain (Normal At_8000));
       ("page23", Msx.Plain (Pages Page23)); ("Page0123", Msx.Plain (Pages Page0123));

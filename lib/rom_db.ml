@@ -1,12 +1,12 @@
-(* A reader for openMSX's softwaredb.xml that keeps only what picks a
-   mapper: per <dump>, the type and start of its <rom>/<megarom> and the
-   SHA-1 in its <hash>. The rules follow openMSX RomDatabase.cc DBParser: a
-   <rom> with no <type> is "Mirrored", a <megarom> has to name one, a
-   "Mirrored" or "Normal" one with a <start> of 0xNNNN is of the type with NNNN
-   after its name, a dump without a usable hash is dropped. Everything else (titles, remarks, <original>)
-   is skipped over without being read. *)
+(* A reader for openMSX's softwaredb.xml that keeps only what picks a mapper: a
+   ROM's SHA-1 and its type. The rules follow openMSX RomDatabase.cc DBParser,
+   which reads two shapes. Since openMSX 22 a <software> holds <rom> tags with
+   the hash and the type as attributes. Before, it held <dump> tags, each with a
+   <rom> or <megarom> whose <type>, <start> and <hash> are elements. A ROM
+   without a usable hash is dropped. Everything else (titles, remarks,
+   <original>) is skipped over without being read. *)
 
-type kind = Mapper of Msx.cart_mapper | Not_emulated of string
+type kind = Mapper of Msx.cart_mapper | Not_emulated of string | Untyped
 
 type t = { table : (string, kind) Hashtbl.t; entries : int; skipped : int }
 
@@ -38,8 +38,8 @@ let kind_of_name name =
   | "wonderkid" -> Mapper Wonder_kid
   | "superloderunner" -> Mapper Super_lode_runner
   | "majutsushi" -> Mapper Majutsushi
-  | "neo8" -> Mapper Neo8
-  | "neo16" -> Mapper Neo16
+  | "neo-8" | "neo8" -> Mapper Neo8
+  | "neo-16" | "neo16" -> Mapper Neo16
   | "mirrored" | "64kb" | "plain" -> Mapper (Plain (Mirrored Header))
   | "mirrored0000" -> Mapper (Plain (Mirrored At_0000))
   | "mirrored4000" -> Mapper (Plain (Mirrored At_4000))
@@ -87,89 +87,128 @@ let past s i close what =
   in
   go i
 
-(* The index of the '>' that ends the tag at [i]. A '>' inside an
-   attribute value would end it early, but attributes come after the name
-   and only the name is read. *)
-let tag_end s i =
-  match String.index_from_opt s i '>' with
-  | Some e -> e
-  | None -> raise (Malformed (Printf.sprintf "tag at %d never closes" i))
+type tag = {
+  name : string;
+  attributes : (string * string) list;
+  closed : bool; (* ends in "/>" *)
+  next : int; (* the index past its '>' *)
+}
 
-let is_name_char c = not (List.mem c [ ' '; '\t'; '\n'; '\r'; '/'; '>' ])
+let is_space c = match c with ' ' | '\t' | '\n' | '\r' -> true | _ -> false
+let is_name_char c = not (is_space c || List.mem c [ '/'; '>'; '='; '"'; '\'' ])
+
+(* The tag whose name starts at [i]. A quoted value may hold a '>'. *)
+let read_tag s i =
+  let n = String.length s in
+  let malformed what = raise (Malformed (Printf.sprintf "tag at %d %s" i what)) in
+  let rec skip p j = if j < n && p s.[j] then skip p (j + 1) else j in
+  let name_end = skip is_name_char i in
+  let name = String.sub s i (name_end - i) in
+  let rec rest attributes j =
+    let j = skip is_space j in
+    if j >= n then malformed "never closes"
+    else if s.[j] = '>' then { name; attributes; closed = false; next = j + 1 }
+    else if at s j "/>" then { name; attributes; closed = true; next = j + 2 }
+    else begin
+      let key_end = skip is_name_char j in
+      let equals = skip is_space key_end in
+      if key_end = j || not (at s equals "=") then malformed "has an attribute without a value";
+      let quote = skip is_space (equals + 1) in
+      if not (at s quote "\"" || at s quote "'") then malformed "has a value without quotes";
+      match String.index_from_opt s (quote + 1) s.[quote] with
+      | None -> malformed "has a value that never closes"
+      | Some e ->
+        let value = String.sub s (quote + 1) (e - quote - 1) in
+        rest ((String.sub s j (key_end - j), value) :: attributes) (e + 1)
+    end
+  in
+  rest [] name_end
 
 (* The text from [i] up to the next tag, trimmed. *)
 let text s i =
   let j = match String.index_from_opt s i '<' with Some j -> j | None -> String.length s in
   String.trim (String.sub s i (j - i))
 
-(* The <rom> or <megarom> being read. A <type>, <start> or <hash> outside one
-   is not read. *)
-type rom = { mutable typ : string; mutable start : string; mutable hash : string option }
+(* A <rom> or <megarom> of a <dump>: a <rom> with no <type> is "Mirrored", a
+   <megarom> has to name one. *)
+type rom = { typ : string option; start : string; hash : string option }
+
+(* Where the reader is; a [Dump] has its ROM's type and hash once the rom
+   closes. A <type>, <start> or <hash> outside a dump's rom is not read. *)
+type place = Outside | Dump of (kind * string) option | Rom of rom
+
+let kind_of_type = function None -> Untyped | Some name -> kind_of_name name
 
 (* openMSX DBParser: the four characters after the "0x" of a six-character start
    go behind "Mirrored" or "Normal", as in "Normal4000". *)
-let typed_name { typ; start; hash = _ } =
-  if (typ = "Mirrored" || typ = "Normal")
-     && String.length start = 6
-     && String.starts_with ~prefix:"0x" start
-  then typ ^ String.sub start 2 4
-  else typ
+let rom_kind { typ; start; hash = _ } =
+  kind_of_type
+    (match typ with
+     | Some (("Mirrored" | "Normal") as name)
+       when String.length start = 6 && String.starts_with ~prefix:"0x" start ->
+       Some (name ^ String.sub start 2 4)
+     | Some _ | None -> typ)
 
 let parse xml =
   let table = Hashtbl.create 8192 in
-  let kept = ref 0 and dropped = ref 0 in
-  let dump = ref None (* the dump's (kind, hash) once its rom closes *)
-  and rom = ref None in
-  let start_tag name i =
-    match (name, !rom) with
-    | "rom", None -> rom := Some { typ = "Mirrored"; start = ""; hash = None }
-    | "megarom", None -> rom := Some { typ = ""; start = ""; hash = None }
-    | "type", Some r -> r.typ <- text xml i
-    | "start", Some r -> r.start <- text xml i
-    | "hash", Some r ->
+  let kept = ref 0 and dropped = ref 0 and place = ref Outside in
+  let keep = function
+    | Some (kind, hash) when not (Hashtbl.mem table hash) ->
+      Hashtbl.add table hash kind;
+      incr kept
+    | Some _ | None -> incr dropped
+  in
+  let open_tag { name; attributes; next; closed = _ } =
+    match (!place, name) with
+    | Outside, "dump" -> place := Dump None
+    | Outside, "rom" ->
+      let kind = kind_of_type (List.assoc_opt "type" attributes) in
+      keep
+        (Option.map
+           (fun hash -> (kind, hash))
+           (Option.bind (List.assoc_opt "sha1" attributes) hash_of_text))
+    | Dump _, "rom" -> place := Rom { typ = Some "Mirrored"; start = ""; hash = None }
+    | Dump _, "megarom" -> place := Rom { typ = None; start = ""; hash = None }
+    | Rom r, "type" -> place := Rom { r with typ = Some (text xml next) }
+    | Rom r, "start" -> place := Rom { r with start = text xml next }
+    | Rom r, "hash" -> (
+      match hash_of_text (text xml next) with
+      | Some _ as hash -> place := Rom { r with hash }
       (* openMSX skips a bad hash and keeps what the dump had. *)
-      Option.iter (fun h -> r.hash <- Some h) (hash_of_text (text xml i))
-    | _ -> ()
+      | None -> ())
+    | (Outside | Dump _ | Rom _), _ -> ()
   in
-  let end_tag name =
-    match (name, !rom) with
-    | ("rom" | "megarom"), Some r ->
-      dump := Option.map (fun h -> (kind_of_name (typed_name r), h)) r.hash;
-      rom := None
-    | "dump", _ ->
-      (match !dump with
-       | Some (k, h) when not (Hashtbl.mem table h) ->
-         Hashtbl.add table h k;
-         incr kept
-       | Some _ | None -> incr dropped);
-      dump := None
-    | _ -> ()
+  let close_tag name =
+    match (!place, name) with
+    | Rom r, ("rom" | "megarom") ->
+      place := Dump (Option.map (fun hash -> (rom_kind r, hash)) r.hash)
+    | Dump rom, "dump" ->
+      keep rom;
+      place := Outside
+    | (Outside | Dump _ | Rom _), _ -> ()
   in
-  let n = String.length xml in
   let rec scan i =
     match String.index_from_opt xml i '<' with
     | None -> ()
-    | Some i when i >= n - 1 -> ()
     | Some i ->
       if at xml i "<!--" then scan (past xml (i + 4) "-->" "comment")
       else if at xml i "<![CDATA[" then scan (past xml (i + 9) "]]>" "CDATA")
       else if at xml i "<?" then scan (past xml (i + 2) "?>" "declaration")
-      else if at xml i "<!" then scan (tag_end xml (i + 2) + 1)
+      else if at xml i "<!" then scan (past xml (i + 2) ">" "declaration")
       else if at xml i "</" then begin
-        let e = tag_end xml (i + 2) in
-        end_tag (String.trim (String.sub xml (i + 2) (e - i - 2)));
-        scan (e + 1)
+        let tag = read_tag xml (i + 2) in
+        close_tag tag.name;
+        scan tag.next
       end
       else begin
-        let e = tag_end xml (i + 1) in
-        let j = ref (i + 1) in
-        while !j < e && is_name_char xml.[!j] do incr j done;
-        let name = String.sub xml (i + 1) (!j - i - 1) in
-        start_tag name (e + 1);
-        scan (e + 1)
+        let tag = read_tag xml (i + 1) in
+        open_tag tag;
+        if tag.closed then close_tag tag.name;
+        scan tag.next
       end
   in
   match scan 0 with
+  | () when !kept = 0 -> Error "no ROM with a SHA-1 in it"
   | () -> Ok { table; entries = !kept; skipped = !dropped }
   | exception Malformed m -> Error m
 

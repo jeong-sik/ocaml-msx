@@ -66,7 +66,7 @@ let difference cart =
   let mapper =
     match Rom_db.kind_of_name cart.name with
     | Mapper mapper -> mapper
-    | Not_emulated name -> failwith (name ^ " is not emulated")
+    | Not_emulated _ | Untyped -> failwith (cart.name ^ " is not emulated")
   in
   let t = Msx.create ~machine:{ Msx.ram_kb = 64; vram_kb = 128; roms = [ ""; ""; "" ] } in
   Msx.load_cartridge ~mapper t (rom cart);
