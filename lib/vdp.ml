@@ -1056,7 +1056,8 @@ let sprite_status t s0 =
 let is_text_timing t =
   match display_mode t with Text1 | Text2 -> true | _ -> false
 
-let left_edge_cycle t = if is_text_timing t then 49 else 43
+(* 표시가 시작되는 순간(43, 글자 모드 49)에 쓴 값까지 그 줄에 들어간다. *)
+let left_edge_cycle t = if is_text_timing t then 50 else 44
 let right_edge_cycle t = if is_text_timing t then 209 else 214
 
 (* 새 줄의 처리는 왼쪽 가장자리보다 먼저, 줄의 144 틱에서 시작한다

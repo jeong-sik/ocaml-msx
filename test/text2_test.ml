@@ -96,7 +96,7 @@ let () =
     (is_col scrolled 19 7 15 && is_col scrolled 18 8 4);
   let t = text2 () in
   vram_w t 0 0x41;
-  ignore (Vdp.advance t ~cycles:49);
+  ignore (Vdp.advance t ~cycles:50);
   set_reg t 7 0x25;
   let cycles_per_line = 228 in
   ignore (Vdp.advance t ~cycles:cycles_per_line);
