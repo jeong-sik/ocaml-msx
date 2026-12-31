@@ -14,6 +14,7 @@ type t =
   | Bdos  (** the BDOS traps: transfer address, open files, console *)
   | Slot_returns  (** the inter-slot calls that have yet to return *)
   | Z80
+  | Z80_irq_window  (** whether an IRQ now follows LD A,I or LD A,R *)
   | Vdp  (** the VDP and the count of its frames *)
   | Vdp_command_time  (** what is left of the VDP block command that is running *)
   | Cassette

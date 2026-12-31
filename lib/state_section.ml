@@ -8,6 +8,7 @@ type t =
   | Bdos
   | Slot_returns
   | Z80
+  | Z80_irq_window
   | Vdp
   | Vdp_command_time
   | Cassette
@@ -30,6 +31,7 @@ let name = function
   | Bdos -> "bdos"
   | Slot_returns -> "slot-returns"
   | Z80 -> "z80"
+  | Z80_irq_window -> "z80-irq-window"
   | Vdp -> "vdp"
   | Vdp_command_time -> "vdp-command-time"
   | Cassette -> "cassette"
@@ -41,15 +43,15 @@ let name = function
   | Moonsound -> "moonsound"
 
 let all =
-  [ Memory; Cartridge; Disk; Fdc; Ppi; Psg; Bdos; Slot_returns; Z80; Vdp; Vdp_command_time;
-    Cassette; Rtc; Msx_music; Scc; Slot1; Msx_audio; Moonsound ]
+  [ Memory; Cartridge; Disk; Fdc; Ppi; Psg; Bdos; Slot_returns; Z80; Z80_irq_window; Vdp;
+    Vdp_command_time; Cassette; Rtc; Msx_music; Scc; Slot1; Msx_audio; Moonsound ]
 
 let when_absent = function
   (* The sections of the first sectioned format: every state has them. *)
   | Memory | Cartridge | Disk | Fdc | Ppi | Psg | Bdos | Slot_returns | Z80 | Vdp | Cassette
   | Rtc | Msx_music | Scc | Slot1 | Msx_audio | Moonsound -> Refuse
   (* Sections added since *)
-  | Vdp_command_time -> Fill
+  | Z80_irq_window | Vdp_command_time -> Fill
 
 let write body =
   let w = State_codec.writer () in

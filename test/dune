@@ -144,6 +144,11 @@
  (libraries z80core))
 
 (test
+ (name z80_ldai_irq_test)
+ (modules z80_ldai_irq_test)
+ (libraries z80core state_codec))
+
+(test
  (name z80_xy_flags_test)
  (modules z80_xy_flags_test)
  (libraries z80core))
