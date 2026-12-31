@@ -31,6 +31,8 @@ let kind_of_name name =
   | "ascii16sram8" -> Mapper (Ascii16_sram Ascii16_8kb)
   | "8kb" | "0" | "generickonami" -> Mapper Generic8
   | "16kb" | "1" -> Mapper Generic16
+  | "r-type" | "rtype" -> Mapper R_type
+  | "harryfox" -> Mapper Harry_fox
   | "neo8" -> Mapper Neo8
   | "neo16" -> Mapper Neo16
   | "mirrored" | "mirrored0000" | "mirrored4000" | "mirrored8000" | "mirroredc000"

@@ -51,7 +51,7 @@ let () =
         (* an alias, in lower case *)
         Printf.sprintf {|<dump><megarom><type>konami4</type><hash>%s</hash></megarom></dump>|} (h 4);
         (* a type with no mapper here *)
-        Printf.sprintf {|<dump><megarom><type>R-Type</type><hash>%s</hash></megarom></dump>|} (h 5);
+        Printf.sprintf {|<dump><megarom><type>Halnote</type><hash>%s</hash></megarom></dump>|} (h 5);
         (* dropped: bad hashes, no hash, a repeat of rom 4's hash *)
         {|<dump><megarom><type>ASCII8</type><hash>not a sha1</hash></megarom></dump>|};
         Printf.sprintf {|<dump><megarom><type>ASCII8</type><hash>%s</hash></megarom></dump>|}
@@ -77,7 +77,7 @@ let () =
      is 2 (Some (Mapper Flat));
      is 3 (Some (Mapper Flat));
      is 4 (Some (Mapper Konami));
-     is 5 (Some (Not_emulated "R-Type"));
+     is 5 (Some (Not_emulated "Halnote"));
      is 6 (Some (Mapper Ascii8));
      List.iter
        (fun s -> check ("not listed: " ^ s) (Rom_db.find db s = None))
@@ -107,6 +107,7 @@ let () =
       ("HYDLIDE2", Msx.Ascii16_sram Ascii16_2kb); ("ASCII16SRAM8", Msx.Ascii16_sram Ascii16_8kb);
       ("8kB", Msx.Generic8); ("0", Msx.Generic8); ("GenericKonami", Msx.Generic8);
       ("16kB", Msx.Generic16); ("1", Msx.Generic16);
+      ("R-Type", Msx.R_type); ("RTYPE", Msx.R_type); ("HarryFox", Msx.Harry_fox);
       ("NEO8", Msx.Neo8); ("neo16", Msx.Neo16);
       ("Mirrored", Msx.Flat); ("MirroredC000", Msx.Flat); ("Normal8000", Msx.Flat);
       ("page23", Msx.Flat); ("Page0123", Msx.Flat); ("64kB", Msx.Flat);
@@ -114,7 +115,7 @@ let () =
   List.iter
     (fun name ->
       check ("not emulated " ^ name) (Rom_db.kind_of_name name = Rom_db.Not_emulated name))
-    [ "R-Type"; "" ];
+    [ "Halnote"; "" ];
 
   if !failures > 0 then exit 1;
   print_endline "rom_db_test: all pass"

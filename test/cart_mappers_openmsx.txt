@@ -339,6 +339,142 @@ ASCII16 24
   bfff b3 ea ffff ffff 0080 0181 0686 0787 ffff ffff
   0900 13 eb ffff ffff 0080 0181 0686 0787 ffff ffff
   6800 18 ea ffff ffff 1090 1191 0686 0787 ffff ffff
+R-Type 48
+  reset      ffff ffff 2eae 2faf 0080 0181 ffff ffff
+  9000 1c ea ffff ffff 2eae 2faf 0080 0181 ffff ffff
+  8900 10 ea ffff ffff 2eae 2faf 0080 0181 ffff ffff
+  6800 33 ea ffff ffff 2eae 2faf 26a6 27a7 ffff ffff
+  9000 02 ea ffff ffff 2eae 2faf 26a6 27a7 ffff ffff
+  b800 21 ea ffff ffff 2eae 2faf 26a6 27a7 ffff ffff
+  8000 10 ea ffff ffff 2eae 2faf 26a6 27a7 ffff ffff
+  7fff 82 ea ffff ffff 2eae 2faf 0484 0585 ffff ffff
+  4800 2a ea ffff ffff 2eae 2faf 1494 1595 ffff ffff
+  7800 b2 ea ffff ffff 2eae 2faf 24a4 25a5 ffff ffff
+  ffff 1c ba ffff ffff 2eae 2faf 24a4 25a5 ffff ffff
+  6100 31 ea ffff ffff 2eae 2faf 22a2 23a3 ffff ffff
+  7800 10 ea ffff ffff 2eae 2faf 20a0 21a1 ffff ffff
+  6800 32 ea ffff ffff 2eae 2faf 24a4 25a5 ffff ffff
+  6000 1b ea ffff ffff 2eae 2faf 26a6 27a7 ffff ffff
+  a900 31 ea ffff ffff 2eae 2faf 26a6 27a7 ffff ffff
+  7000 06 ea ffff ffff 2eae 2faf 0c8c 0d8d ffff ffff
+  7800 81 ea ffff ffff 2eae 2faf 0282 0383 ffff ffff
+  a000 83 ea ffff ffff 2eae 2faf 0282 0383 ffff ffff
+  7800 bf ea ffff ffff 2eae 2faf 2eae 2faf ffff ffff
+  7fff 10 ea ffff ffff 2eae 2faf 20a0 21a1 ffff ffff
+  6000 10 ea ffff ffff 2eae 2faf 20a0 21a1 ffff ffff
+  6100 33 ea ffff ffff 2eae 2faf 26a6 27a7 ffff ffff
+  6100 19 ea ffff ffff 2eae 2faf 22a2 23a3 ffff ffff
+  6100 83 ea ffff ffff 2eae 2faf 0686 0787 ffff ffff
+  7800 fd ea ffff ffff 2eae 2faf 2aaa 2bab ffff ffff
+  6800 3e ea ffff ffff 2eae 2faf 2cac 2dad ffff ffff
+  a900 10 ea ffff ffff 2eae 2faf 2cac 2dad ffff ffff
+  a900 1b ea ffff ffff 2eae 2faf 2cac 2dad ffff ffff
+  6100 d4 ea ffff ffff 2eae 2faf 28a8 29a9 ffff ffff
+  0000 82 ea ffff ffff 2eae 2faf 28a8 29a9 ffff ffff
+  6900 81 ea ffff ffff 2eae 2faf 0282 0383 ffff ffff
+  6800 10 ea ffff ffff 2eae 2faf 20a0 21a1 ffff ffff
+R-Type 128
+  reset      ffff ffff 2eae 2faf 0080 0181 ffff ffff
+  7fff 00 ea ffff ffff 2eae 2faf 0080 0181 ffff ffff
+  6800 80 ea ffff ffff 2eae 2faf 0080 0181 ffff ffff
+  7fff 82 ea ffff ffff 2eae 2faf 0484 0585 ffff ffff
+  8900 1d ea ffff ffff 2eae 2faf 0484 0585 ffff ffff
+  5fff 80 ea ffff ffff 2eae 2faf 0080 0181 ffff ffff
+  7000 75 ea ffff ffff 2eae 2faf 2aaa 2bab ffff ffff
+  7000 2d ea ffff ffff 2eae 2faf 1a9a 1b9b ffff ffff
+  8800 37 ea ffff ffff 2eae 2faf 1a9a 1b9b ffff ffff
+  4100 80 ea ffff ffff 2eae 2faf 0080 0181 ffff ffff
+  6800 9e ea ffff ffff 2eae 2faf 2cac 2dad ffff ffff
+  6800 e6 ea ffff ffff 2eae 2faf 0c8c 0d8d ffff ffff
+  7000 5d ea ffff ffff 2eae 2faf 2aaa 2bab ffff ffff
+  5fff 10 ea ffff ffff 2eae 2faf 20a0 21a1 ffff ffff
+  3fff 82 eb ffff ffff 2eae 2faf 20a0 21a1 ffff ffff
+  8800 98 ea ffff ffff 2eae 2faf 20a0 21a1 ffff ffff
+  6100 10 ea ffff ffff 2eae 2faf 20a0 21a1 ffff ffff
+  6800 50 ea ffff ffff 2eae 2faf 20a0 21a1 ffff ffff
+  6000 10 ea ffff ffff 2eae 2faf 20a0 21a1 ffff ffff
+  6100 15 ea ffff ffff 2eae 2faf 2aaa 2bab ffff ffff
+  e100 83 ba ffff ffff 2eae 2faf 2aaa 2bab ffff ffff
+  6000 10 ea ffff ffff 2eae 2faf 20a0 21a1 ffff ffff
+  6900 82 ea ffff ffff 2eae 2faf 0484 0585 ffff ffff
+  7000 82 ea ffff ffff 2eae 2faf 0484 0585 ffff ffff
+  2900 83 ea ffff ffff 2eae 2faf 0484 0585 ffff ffff
+  4800 81 ea ffff ffff 2eae 2faf 0282 0383 ffff ffff
+  a100 42 ea ffff ffff 2eae 2faf 0282 0383 ffff ffff
+  ffff 82 ba ffff ffff 2eae 2faf 0282 0383 ffff ffff
+  4100 76 ea ffff ffff 2eae 2faf 2cac 2dad ffff ffff
+  5fff 69 ea ffff ffff 2eae 2faf 1292 1393 ffff ffff
+  7000 82 ea ffff ffff 2eae 2faf 0484 0585 ffff ffff
+  bfff 17 ea ffff ffff 2eae 2faf 0484 0585 ffff ffff
+  7fff 81 ea ffff ffff 2eae 2faf 0282 0383 ffff ffff
+HarryFox 8
+  reset      ffff ffff 0080 0181 0282 0383 ffff ffff
+  6900 08 ea ffff ffff 0080 0181 0282 0383 ffff ffff
+  5fff 01 ea ffff ffff 0080 0181 0282 0383 ffff ffff
+  dfff 10 ba ffff ffff 0080 0181 0282 0383 ffff ffff
+  7fff 00 ea ffff ffff 0080 0181 0282 0383 ffff ffff
+  7fff 10 ea ffff ffff 0080 0181 0282 0383 ffff ffff
+  dfff 00 ba ffff ffff 0080 0181 0282 0383 ffff ffff
+  6900 10 ea ffff ffff 0080 0181 0282 0383 ffff ffff
+  b800 80 ea ffff ffff 0080 0181 0282 0383 ffff ffff
+  6800 10 ea ffff ffff 0080 0181 0282 0383 ffff ffff
+  7fff 3f ea ffff ffff 0080 0181 0686 0787 ffff ffff
+  7000 73 ea ffff ffff 0080 0181 0686 0787 ffff ffff
+  e800 82 ba ffff ffff 0080 0181 0686 0787 ffff ffff
+  6000 10 ea ffff ffff 0080 0181 0686 0787 ffff ffff
+  6000 00 ea ffff ffff 0080 0181 0686 0787 ffff ffff
+  7fff 05 ea ffff ffff 0080 0181 0686 0787 ffff ffff
+  6900 92 ea ffff ffff 0080 0181 0686 0787 ffff ffff
+  7000 01 ea ffff ffff 0080 0181 0686 0787 ffff ffff
+  9800 72 ea ffff ffff 0080 0181 0686 0787 ffff ffff
+  7fff 0a ea ffff ffff 0080 0181 0282 0383 ffff ffff
+  9000 82 ea ffff ffff 0080 0181 0282 0383 ffff ffff
+  6000 10 ea ffff ffff 0080 0181 0282 0383 ffff ffff
+  dfff 80 ba ffff ffff 0080 0181 0282 0383 ffff ffff
+  7fff 01 ea ffff ffff 0080 0181 0686 0787 ffff ffff
+  7fff 10 ea ffff ffff 0080 0181 0282 0383 ffff ffff
+  c900 57 ba ffff ffff 0080 0181 0282 0383 ffff ffff
+  4900 d9 ea ffff ffff 0080 0181 0282 0383 ffff ffff
+  d000 02 ba ffff ffff 0080 0181 0282 0383 ffff ffff
+  7800 81 ea ffff ffff 0080 0181 0686 0787 ffff ffff
+  0000 80 ea ffff ffff 0080 0181 0686 0787 ffff ffff
+  6100 07 ea ffff ffff 0484 0585 0686 0787 ffff ffff
+  b800 82 ea ffff ffff 0484 0585 0686 0787 ffff ffff
+  a900 43 ea ffff ffff 0484 0585 0686 0787 ffff ffff
+HarryFox 16
+  reset      ffff ffff 0080 0181 0282 0383 ffff ffff
+  a800 0d ea ffff ffff 0080 0181 0282 0383 ffff ffff
+  6000 10 ea ffff ffff 0080 0181 0282 0383 ffff ffff
+  b800 10 ea ffff ffff 0080 0181 0282 0383 ffff ffff
+  7000 f5 ea ffff ffff 0080 0181 0686 0787 ffff ffff
+  6000 44 ea ffff ffff 0080 0181 0686 0787 ffff ffff
+  6000 11 ea ffff ffff 0484 0585 0686 0787 ffff ffff
+  2800 be eb ffff ffff 0484 0585 0686 0787 ffff ffff
+  7800 01 ea ffff ffff 0484 0585 0686 0787 ffff ffff
+  9800 10 ea ffff ffff 0484 0585 0686 0787 ffff ffff
+  6900 10 ea ffff ffff 0080 0181 0686 0787 ffff ffff
+  9800 80 ea ffff ffff 0080 0181 0686 0787 ffff ffff
+  8800 10 ea ffff ffff 0080 0181 0686 0787 ffff ffff
+  5000 10 ea ffff ffff 0080 0181 0686 0787 ffff ffff
+  6800 10 ea ffff ffff 0080 0181 0686 0787 ffff ffff
+  a800 12 ea ffff ffff 0080 0181 0686 0787 ffff ffff
+  7000 10 ea ffff ffff 0080 0181 0282 0383 ffff ffff
+  9000 83 ea ffff ffff 0080 0181 0282 0383 ffff ffff
+  7000 81 ea ffff ffff 0080 0181 0686 0787 ffff ffff
+  f000 05 ba ffff ffff 0080 0181 0686 0787 ffff ffff
+  6900 81 ea ffff ffff 0484 0585 0686 0787 ffff ffff
+  2100 11 ea ffff ffff 0484 0585 0686 0787 ffff ffff
+  bfff 11 ea ffff ffff 0484 0585 0686 0787 ffff ffff
+  4000 12 ea ffff ffff 0484 0585 0686 0787 ffff ffff
+  6800 10 ea ffff ffff 0080 0181 0686 0787 ffff ffff
+  5000 10 ea ffff ffff 0080 0181 0686 0787 ffff ffff
+  0900 0f ea ffff ffff 0080 0181 0686 0787 ffff ffff
+  b800 08 ea ffff ffff 0080 0181 0686 0787 ffff ffff
+  6000 0a ea ffff ffff 0080 0181 0686 0787 ffff ffff
+  a800 77 ea ffff ffff 0080 0181 0686 0787 ffff ffff
+  7800 10 ea ffff ffff 0080 0181 0282 0383 ffff ffff
+  2900 10 ea ffff ffff 0080 0181 0282 0383 ffff ffff
+  6900 f2 ea ffff ffff 0080 0181 0282 0383 ffff ffff
 ASCII8SRAM2 16
   reset      ffff ffff 00-- 00-- 0080 0080 ffff ffff
   6100 81 ea ffff ffff 01-- 00-- 0080 0080 ffff ffff
