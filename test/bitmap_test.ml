@@ -14,7 +14,16 @@ let fresh mode = let t = Vdp.create () in reg t 8 0x08; reg t 0 mode; reg t 1 0x
 let xy t r x = reg t r (x land 255); reg t (r + 1) (x lsr 8)
 let command t ~cmd ~dx ~dy ~nx ~ny ~arg ~color =
   xy t 36 dx; xy t 38 dy; xy t 40 nx; xy t 42 ny;
-  reg t 45 arg; reg t 44 color; reg t 46 cmd
+  reg t 45 arg; reg t 44 color; reg t 46 cmd;
+  (* A transfer waits for the CPU; any other command runs to its end. *)
+  let transfer = match cmd lsr 4 with 0xa | 0xb | 0xf -> true | _ -> false in
+  let running () =
+    reg t 15 2;
+    let s2 = Vdp.io_read t ~port:0x99 in
+    reg t 15 0;
+    s2 land 1 <> 0
+  in
+  if not transfer then while running () do ignore (Vdp.advance t ~cycles:228) done
 let pixel t x y =
   let width, _ = Vdp.frame_dims t in
   let rgb = Vdp.frame_rgb t in let i = (y * width + x) * 3 in

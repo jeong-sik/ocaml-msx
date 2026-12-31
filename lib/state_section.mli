@@ -22,7 +22,10 @@ type t =
   | Z80
   | Z80_irq_window  (** whether an IRQ now follows LD A,I or LD A,R *)
   | Vdp  (** the VDP and the count of its frames *)
-  | Vdp_command_time  (** what is left of the VDP block command that is running *)
+  | Vdp_command_time
+      (** the time a VDP block command had left in the builds that wrote its
+          result when it started; read, no longer written *)
+  | Vdp_engine  (** the VDP command that is running and its next VRAM access *)
   | Cassette
   | Rtc
   | Msx_music  (** the YM2413's registers, and MSX-MUSIC's ROM *)

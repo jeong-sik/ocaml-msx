@@ -6,17 +6,34 @@
    팔레트 쓰기: 0x9A 인덱스, 0x9B 두 번 — 첫 (R<<4|B), 둘째 (G<<4).
    VBlank: 라인 192 진입에서 status0 bit7 과 INT. IE = R1 bit5. *)
 
-(* 시간이 걸리는 블록 명령. 단위는 HMMV·HMMM·YMMM 이 VRAM 바이트, LMMV·LMMM 이
-   점, LINE 이 긴 변의 한 걸음이다. POINT·PSET·SRCH 는 폴링 한 번 안에 끝나서
-   여기에 없다. *)
-type timed = Hmmv | Lmmv | Hmmm | Lmmm | Ymmm | Line
+(* The next VRAM access of a command that the engine runs by itself. A write
+   holds the byte read for it: HMMM and YMMM copy it, a dot command changes one
+   dot of it. LMMM reads its source dot first. *)
+type access =
+  | Point_read
+  | Pset_read
+  | Pset_write of int
+  | Srch_read
+  | Line_read
+  | Line_write of int
+  | Hmmv_write
+  | Hmmm_read
+  | Hmmm_write of int
+  | Ymmm_read
+  | Ymmm_write of int
+  | Lmmv_read
+  | Lmmv_write of int
+  | Lmmm_source
+  | Lmmm_read of int
+  | Lmmm_write of { source : int; under : int }
 
-let timed_code = function
-  | Hmmv -> 0 | Lmmv -> 1 | Hmmm -> 2 | Lmmm -> 3 | Ymmm -> 4 | Line -> 5
-
-let timed_of_code = function
-  | 0 -> Hmmv | 1 -> Lmmv | 2 -> Hmmm | 3 -> Lmmm | 4 -> Ymmm | 5 -> Line
-  | _ -> State_codec.fail "invalid VDP command kind"
+type engine = {
+  mutable next : access;
+  mutable at : int;  (* when: the VDP tick from the start of [line] *)
+  mutable x : int;  (* ADX, the X of the destination *)
+  mutable units : int;  (* ANX: the units left in the row; LINE counts its dots up *)
+  mutable cpu_slots : int list;  (* the slots the CPU has taken, as [at], in order *)
+}
 
 type t = {
   regs : int array;
@@ -44,13 +61,9 @@ type t = {
   line_pal : int array;
   line_seen : bool array;
   mutable int_pending : bool;
-  mutable cmd_ce : bool;
-  (* 블록 명령은 시작할 때 결과를 VRAM 에 한꺼번에 쓰고, CE 만 걸리는 시간만큼
-     선 채로 남는다. [cmd_wait] 는 엔진이 일을 시작하기까지 남은 VDP 틱,
-     [cmd_left] 는 남은 단위 수의 [unit_scale] 배. [cmd_left] > 0 이면 CE 가 서 있다. *)
-  mutable cmd_kind : timed;
-  mutable cmd_wait : int;
-  mutable cmd_left : int;
+  (* The command that runs, one VRAM access at a time in the slots the display
+     leaves free. CE is set while there is one, or a transfer. *)
+  mutable engine : engine option;
   (* LMMC/HMMC 전송 상태 — CMR 를 쓰면 진입, R#44(CLR) 쓰기마다
      1바이트가 흘러간다 (openMSX setCmdReg case 0x0C). *)
   mutable tx_active : bool;
@@ -63,9 +76,10 @@ type t = {
   mutable tx_ny : int;
   mutable cmd_tr : bool;
   (* SRCH 가 경계를 찾으면 서고 S#9 를 읽으면 내려가는 S#2 bit4(BD), 그리고
-     S#8/S#9 가 돌려주는 마지막 SRCH 의 X(openMSX 의 ASX). *)
+     S#8/S#9 가 돌려주는 ASX. 명령 엔진이 원본의 X 를 세는 10비트 레지스터라
+     SRCH 만이 아니라 LINE·LMMM·HMMM·LMCM 도 움직인다(openMSX getBorderX). *)
   mutable cmd_bd : bool;
-  mutable srch_x : int;
+  mutable cmd_asx : int;
   (* CMR 발행 전 R#44 쓰기 — 명령 시작 시 첫 픽셀로 소비된다
      (openMSX transfer 플래그는 명령 밖에서도 세운다). *)
   mutable tx_pending : bool;
@@ -122,10 +136,7 @@ let create () =
     line_pal = Array.make (max_snap_lines * 16) 0;
     line_seen = Array.make max_snap_lines false;
     int_pending = false;
-    cmd_ce = false;
-    cmd_kind = Hmmv;
-    cmd_wait = 0;
-    cmd_left = 0;
+    engine = None;
     tx_active = false;
     tx_hm = false;
     tx_dx = 0;
@@ -136,7 +147,7 @@ let create () =
     tx_ny = 0;
     cmd_tr = false;
     cmd_bd = false;
-    srch_x = 0;
+    cmd_asx = 0;
     tx_pending = false;
     wlog = Array.make 65536 (0, 0, 0);
     wlog_i = 0;
@@ -286,15 +297,18 @@ let read_vram t a = if a >= 0x20000 then 0xff else Char.code (Bytes.get t.vram a
 let write_vram t a v =
   if a < 0x20000 then Bytes.set t.vram a (Char.chr (v land 0xff))
 
+(* What a logical operation makes of the dot [a] and the colour [c]. None:
+   it writes nothing, because the operation is transparent and the colour 0 or
+   because the code is no operation (openMSX DummyOp). *)
 let logical op a c =
-  if op land 8 <> 0 && c = 0 then a
+  if op land 8 <> 0 && c = 0 then None
   else match op land 7 with
-  | 0 -> c
-  | 1 -> a land c
-  | 2 -> a lor c
-  | 3 -> a lxor c
-  | 4 -> lnot c
-  | _ -> a
+  | 0 -> Some c
+  | 1 -> Some (a land c)
+  | 2 -> Some (a lor c)
+  | 3 -> Some (a lxor c)
+  | 4 -> Some (lnot c)
+  | _ -> None
 
 let pixel_shift t x =
   let ppb = pixels_per_byte t in
@@ -302,11 +316,18 @@ let pixel_shift t x =
 let pixel_mask t = (1 lsl (8 / pixels_per_byte t)) - 1
 let point t extended x y =
   (read_vram t (vram_addr t extended x y) lsr pixel_shift t x) land pixel_mask t
+
+(* Draws the dot [x] of the byte at [a], which was read as [under]. *)
+let draw_dot t a ~under x op color =
+  let mask = pixel_mask t and shift = pixel_shift t x in
+  match logical op ((under lsr shift) land mask) (color land mask) with
+  | None -> ()
+  | Some dot ->
+    write_vram t a ((under land lnot (mask lsl shift)) lor ((dot land mask) lsl shift))
+
 let pset t extended x y op color =
   let a = vram_addr t extended x y in
-  let old = read_vram t a and mask = pixel_mask t and shift = pixel_shift t x in
-  let color = logical op ((old lsr shift) land mask) (color land mask) land mask in
-  write_vram t a ((old land (lnot (mask lsl shift))) lor (color lsl shift))
+  draw_dot t a ~under:(read_vram t a) x op color
 
 let clip_x t ~byte ~reverse ~x ~nx =
   let unit_size = if byte then pixels_per_byte t else 1 in
@@ -318,128 +339,324 @@ let clip_y ~reverse ~y ~ny =
   let n = if ny = 0 then 1024 else ny in
   if reverse then min n (y + 1) else n
 
-(* SRCH: (SX, SY) 에서 한 줄을 훑어 R#44 의 색과 같은 점(EQ=0) 또는 다른 점
-   (EQ=1)을 찾는다. 찾으면 BD 를 세운다. 줄 끝(X 가 폭을 넘거나 음수)에서
-   멈추면 BD 는 그대로다. 멈춘 X 는 S#8/S#9 로 읽힌다(openMSX
-   VDPCmdEngine::executeSrch). *)
-let srch t ~mxs ~arg ~sx ~sy =
-  let cl = t.regs.(44) land pixel_mask t in
-  let tx = if arg land 4 <> 0 then -1 else 1 in
-  let want_different = arg land 2 <> 0 in
-  let width = (bitmap_layout t).width in
-  let rec scan x =
-    if (point t mxs x sy = cl) <> want_different then begin
-      t.cmd_bd <- true;
-      x
-    end else
-      let x = x + tx in
-      if x land width <> 0 then x else scan x
-  in
-  t.srch_x <- scan sx
+(* The V9938 engine runs only in GRAPHIC 4-7; elsewhere a CMR write ends at
+   once (openMSX VDPCmdEngine::executeCommand, scrMode < 0). *)
+let commands_enabled t =
+  match display_mode t with
+  | Graphic4 | Graphic5 | Graphic6 | Graphic7 -> true
+  | Text1 | Text2 | Multicolor | Graphic1 | Graphic2 | Graphic3 | Undefined _ -> false
 
-(* SY·DY·NY 는 10비트다. 명령이 줄을 마칠 때마다 레지스터가 갱신되어, 다음
-   명령이 DY·NY 를 다시 쓰지 않으면 그 값에서 시작한다
-   (openMSX VDPCmdEngine::executeLmmv 등의 `DY += TY; --NY`). SX·DX·NX 는
-   명령이 바꾸지 않는다. *)
+let arg_dix = 0x04
+let arg_diy = 0x08
+let arg_mxs = 0x10
+let arg_mxd = 0x20
+let arg_maj = 0x01  (* LINE: the long side is Y *)
+let arg_eq = 0x02  (* SRCH: stop at a dot of another colour *)
+
+let arg t bit = t.regs.(45) land bit <> 0
+let dir_x t = if arg t arg_dix then -1 else 1
+let dir_y t = if arg t arg_diy then -1 else 1
+let logical_op t = t.regs.(46) land 0x0f
+
+(* The registers of a command. The engine runs on them as they are: it moves
+   DY, NY and SY at the end of a row, a write to one while a command runs
+   counts from there, and a command that starts without rewriting them goes on
+   from where the last one left them (openMSX VDPCmdEngine). SX and DX are 9
+   bits, the others 10. *)
+let reg_sx t = reg16 t 32 33
+let reg_sy t = reg_y t 34 35
+let reg_dx t = reg16 t 36 37
+let reg_dy t = reg_y t 38 39
+let reg_nx t = reg_y t 40 41
+let reg_ny t = reg_y t 42 43
+
 let set_reg_y t lo hi v =
   t.regs.(lo) <- v land 0xff;
   t.regs.(hi) <- (t.regs.(hi) land lnot 3) lor ((v lsr 8) land 3)
 
-(* LINE: NX 는 긴 변, NY 는 짧은 변이고 MAJ(ARG bit0)가 긴 변의 축(0 = X)이다.
-   브레젠험 오차 ASX 로 긴 변을 한 칸씩 가며 NX + 1 개를 찍는다
-   (openMSX VDPCmdEngine::executeLine, 실기로 확인한 종료 판정 순서).
-   끝난 줄의 DY 를 돌려준다 — 짧은 변으로 한 칸 갈 때마다 DY 가 레지스터에서
-   바뀌므로 다음 명령이 그 값에서 시작한다. *)
-let line t ~mxd ~arg ~op ~dx ~dy =
-  let cl = t.regs.(44) land pixel_mask t in
-  let width = (bitmap_layout t).width in
-  let nx = reg16 t 40 41 and ny = reg_y t 42 43 in
-  let tx = if arg land 4 <> 0 then -1 else 1
-  and ty = if arg land 8 <> 0 then -1 else 1 in
-  let major_y = arg land 1 <> 0 in
-  (* ASX 는 32비트 부호 없는 값이라 NX = 0 이면 (0 - 1) 이 0xFFFFFFFF 가 된다. *)
-  let rec draw ~adx ~dy ~asx ~anx =
-    pset t mxd adx dy op cl;
-    let finished = anx = nx in
-    if not major_y then begin
-      let adx = adx + tx in
-      if finished || adx land width <> 0 then dy
-      else begin
-        let asx, dy, stop =
-          if asx < ny then (asx + nx, dy + ty, ty < 0 && dy + ty < 0)
-          else (asx, dy, false) in
-        if stop then dy
-        else draw ~adx ~dy ~asx:((asx - ny) land 1023) ~anx:(anx + 1)
-      end
-    end else begin
-      let dy = dy + ty in
-      if ty < 0 && dy < 0 then dy
-      else begin
-        let asx, adx = if asx < ny then (asx + nx, adx + tx) else (asx, adx) in
-        let asx = (asx - ny) land 1023 in
-        if finished || adx land width <> 0 then dy
-        else draw ~adx ~dy ~asx ~anx:(anx + 1)
-      end
-    end
-  in
-  draw ~adx:dx ~dy ~asx:(((nx - 1) land 0xffffffff) lsr 1) ~anx:0
+let set_sy t v = set_reg_y t 34 35 v
+let set_dy t v = set_reg_y t 38 39 v
+let set_ny t v = set_reg_y t 42 43 v
 
-(* 블록 명령 실행 — 결과를 한꺼번에 VRAM 에 쓰고, 걸리는 시간은 반환한 단위
-   수로 [start_command] 가 CE 에 반영한다(POINT·PSET·SRCH 는 0). 줄을 마칠 때마다 DY·NY
-   (복사 명령은 SY 도)를 레지스터에 되써서, 다음 명령이 그 값에서 시작한다.
-   CPU 동기 전송 LMMC/HMMC 는 R#44 쓰기가 구동하는 transfer_byte 로, LMCM 은
-   S#7 읽기가 구동하는 lmcm_fetch 로 처리한다. *)
-let exec_command t =
-  let cmd = t.regs.(46) lsr 4 and op = t.regs.(46) land 15 in
-  let line_steps = reg16 t 40 41 in
-  let arg = t.regs.(45) in
-  let reverse_x = arg land 4 <> 0 and reverse_y = arg land 8 <> 0 in
-  let mxs = arg land 0x10 <> 0 and mxd = arg land 0x20 <> 0 in
-  let sx = reg16 t 32 33 and sy = reg_y t 34 35 in
-  let dx = reg16 t 36 37 and dy = reg_y t 38 39 in
-  let byte = cmd >= 0xc in
-  let nx = if cmd = 0xe then 512 else reg16 t 40 41 in
-  let ny = reg_y t 42 43 in
-  let ny_start = ny in
-  let src_x = if cmd = 0xe then dx else sx in
-  let copy = cmd = 9 || cmd = 0xd || cmd = 0xe in
-  let nx =
-    let dest = clip_x t ~byte ~reverse:reverse_x ~x:dx ~nx in
-    if copy then min dest (clip_x t ~byte ~reverse:reverse_x ~x:src_x ~nx)
-    else dest in
-  let ny =
-    let dest = clip_y ~reverse:reverse_y ~y:dy ~ny in
-    if copy then min dest (clip_y ~reverse:reverse_y ~y:sy ~ny) else dest in
-  let step_x n = (if reverse_x then -n else n) * (if byte then pixels_per_byte t else 1) in
-  let step_y n = if reverse_y then -n else n in
-  if cmd = 4 then (t.regs.(44) <- point t mxs sx sy; 0)
-  else if cmd = 5 then (pset t mxd dx dy op t.regs.(44); 0)
-  else if cmd = 6 then (srch t ~mxs ~arg ~sx ~sy; 0)
-  else if cmd = 7 then (set_reg_y t 38 39 (line t ~mxd ~arg ~op ~dx ~dy); line_steps)
-  else if cmd = 8 || cmd = 9 || cmd = 0xc || cmd = 0xd || cmd = 0xe then begin
-    for row = 0 to ny - 1 do
-      for col = 0 to nx - 1 do
-        let x = dx + step_x col and y = dy + step_y row in
-        if byte then begin
-          let value = if copy then
-              read_vram t (vram_addr t (if cmd = 0xe then mxd else mxs)
-                (src_x + step_x col) (sy + step_y row))
-            else t.regs.(44) in
-          write_vram t (vram_addr t mxd x y) value
-        end else begin
-          let value = if copy then point t mxs (sx + step_x col) (sy + step_y row)
-            else t.regs.(44) in
-          pset t mxd x y op value
-        end
-      done;
-      let done_rows = row + 1 in
-      set_reg_y t 38 39 (dy + step_y done_rows);
-      set_reg_y t 42 43 (ny_start - done_rows);
-      if copy then set_reg_y t 34 35 (sy + step_y done_rows)
-    done;
-    nx * ny
+(* The X counters go one unit past either end of a row before the engine looks
+   at them; 10 bits keep that apart from a dot of a 512-dot row. *)
+let x_counter v = v land 0x3ff
+let past_row t x = x land (bitmap_layout t).width <> 0
+let set_asx t v = t.cmd_asx <- x_counter v
+
+(* A dot the engine reads. Without the expansion RAM the dot is 0xFF, not cut
+   to the bits of a dot (openMSX executePoint). *)
+let command_point t x y = if arg t arg_mxs then 0xff else point t false x y
+
+(* The block commands: HM in bytes, LM in dots. *)
+type block = Hmmv | Hmmm | Ymmm | Lmmv | Lmmm
+
+let unit_width t = function
+  | Hmmv | Hmmm | Ymmm -> pixels_per_byte t
+  | Lmmv | Lmmm -> 1
+
+(* ASX follows the source of HMMM and LMMM; the others leave it. *)
+let walks_source = function Hmmm | Lmmm -> true | Hmmv | Ymmm | Lmmv -> false
+
+(* The units in a row and the rows left, cut at the edges of the screen for
+   the destination and, in a copy, the source. YMMM moves the rest of the row
+   from DX on. *)
+let row_units t block =
+  let byte = match block with Hmmv | Hmmm | Ymmm -> true | Lmmv | Lmmm -> false in
+  let clip x nx = clip_x t ~byte ~reverse:(arg t arg_dix) ~x ~nx in
+  match block with
+  | Hmmv | Lmmv -> clip (reg_dx t) (reg_nx t)
+  | Hmmm | Lmmm -> min (clip (reg_sx t) (reg_nx t)) (clip (reg_dx t) (reg_nx t))
+  | Ymmm -> clip (reg_dx t) 0
+
+let rows_left t block =
+  let clip y = clip_y ~reverse:(arg t arg_diy) ~y ~ny:(reg_ny t) in
+  match block with
+  | Hmmv | Lmmv -> clip (reg_dy t)
+  | Hmmm | Lmmm | Ymmm -> min (clip (reg_sy t)) (clip (reg_dy t))
+
+(* The ticks the engine waits from one access to the next (openMSX
+   VDPCmdEngine, measured on a V9938): inside a unit, from a unit to the next
+   one in the row, and how much longer when the row is done. *)
+let read_to_write = 24
+let lmmm_source_to_destination = 32
+let hmmv_unit = 46
+let hmmv_row = 58
+let hmmm_unit = 60
+let hmmm_row = 68
+let ymmm_unit = 36
+let ymmm_row = 68
+let lmmv_unit = 72
+let lmmv_row = 58
+let lmmm_unit = 60
+let lmmm_row = 68
+let line_unit = 84
+let line_short_side = 36
+let srch_unit = 88
+
+type step = Next of access * int | Done
+
+(* A unit is written. The next one starts with the access [first], [wait]
+   ticks on. At the end of a row DY, and SY of a copy, go one row on and NY
+   counts it. *)
+let next_unit t e block ~first ~wait ~row =
+  let dx = dir_x t * unit_width t block in
+  e.x <- x_counter (e.x + dx);
+  if walks_source block then set_asx t (t.cmd_asx + dx);
+  e.units <- e.units - 1;
+  if e.units > 0 then Next (first, wait)
+  else begin
+    let last = rows_left t block = 1 in
+    (match block with
+     | Hmmv | Lmmv -> ()
+     | Hmmm | Ymmm | Lmmm -> set_sy t (reg_sy t + dir_y t));
+    set_dy t (reg_dy t + dir_y t);
+    set_ny t (reg_ny t - 1);
+    e.x <- reg_dx t;
+    if walks_source block then set_asx t (reg_sx t);
+    e.units <- row_units t block;
+    if last then Done else Next (first, wait + row)
   end
-  else 0
+
+(* LINE draws NX + 1 dots along its long side, the axis MAJ names, and moves
+   along the other one each time the sum in ASX says so. The order of the end
+   tests is the hardware's (openMSX executeLine): past the side of the screen
+   the line ends after its dot, past the top it ends, past the bottom it goes
+   on at the top. *)
+let next_line_dot t e =
+  let nx = reg_nx t and ny = reg_ny t in
+  let counted_last () =
+    let last = e.units = nx in
+    e.units <- x_counter (e.units + 1);
+    last || past_row t e.x
+  in
+  let past_top () =
+    let dy = reg_dy t + dir_y t in
+    set_dy t dy;
+    dy < 0
+  in
+  let step_x () = e.x <- x_counter (e.x + dir_x t) in
+  let short_side = t.cmd_asx < ny in
+  let add_long () = set_asx t (t.cmd_asx + nx) and take_short () = set_asx t (t.cmd_asx - ny) in
+  let next () = Next (Line_read, if short_side then line_unit + line_short_side else line_unit) in
+  if arg t arg_maj then
+    if past_top () then Done
+    else begin
+      if short_side then begin add_long (); step_x () end;
+      take_short ();
+      if counted_last () then Done else next ()
+    end
+  else begin
+    step_x ();
+    if counted_last () then Done
+    else begin
+      if short_side then add_long ();
+      if short_side && past_top () then Done
+      else begin take_short (); next () end
+    end
+  end
+
+(* One VRAM access of the command, and what the engine does before the next. *)
+let engine_step t e =
+  let destination x = vram_addr t (arg t arg_mxd) x (reg_dy t) in
+  let at_x () = destination e.x in
+  let draw ~under color = draw_dot t (at_x ()) ~under e.x (logical_op t) color in
+  let color = t.regs.(44) in
+  match e.next with
+  | Point_read ->
+    t.regs.(44) <- command_point t (reg_sx t) (reg_sy t);
+    Done
+  | Pset_read -> Next (Pset_write (read_vram t (destination (reg_dx t))), read_to_write)
+  | Pset_write under ->
+    draw_dot t (destination (reg_dx t)) ~under (reg_dx t) (logical_op t) color;
+    Done
+  | Srch_read ->
+    let same = command_point t t.cmd_asx (reg_sy t) = color land pixel_mask t in
+    if same <> arg t arg_eq then begin
+      t.cmd_bd <- true;
+      Done
+    end
+    else begin
+      set_asx t (t.cmd_asx + dir_x t);
+      if past_row t t.cmd_asx then Done else Next (Srch_read, srch_unit)
+    end
+  | Line_read -> Next (Line_write (read_vram t (at_x ())), read_to_write)
+  | Line_write under ->
+    draw ~under color;
+    next_line_dot t e
+  | Hmmv_write ->
+    write_vram t (at_x ()) color;
+    next_unit t e Hmmv ~first:Hmmv_write ~wait:hmmv_unit ~row:hmmv_row
+  | Hmmm_read ->
+    let byte = read_vram t (vram_addr t (arg t arg_mxs) t.cmd_asx (reg_sy t)) in
+    Next (Hmmm_write byte, read_to_write)
+  | Hmmm_write byte ->
+    write_vram t (at_x ()) byte;
+    next_unit t e Hmmm ~first:Hmmm_read ~wait:hmmm_unit ~row:hmmm_row
+  | Ymmm_read ->
+    (* MXD picks the memory of both ends (openMSX executeYmmm). *)
+    let byte = read_vram t (vram_addr t (arg t arg_mxd) e.x (reg_sy t)) in
+    Next (Ymmm_write byte, read_to_write)
+  | Ymmm_write byte ->
+    write_vram t (at_x ()) byte;
+    next_unit t e Ymmm ~first:Ymmm_read ~wait:ymmm_unit ~row:ymmm_row
+  | Lmmv_read -> Next (Lmmv_write (read_vram t (at_x ())), read_to_write)
+  | Lmmv_write under ->
+    draw ~under color;
+    next_unit t e Lmmv ~first:Lmmv_read ~wait:lmmv_unit ~row:lmmv_row
+  | Lmmm_source ->
+    Next (Lmmm_read (command_point t t.cmd_asx (reg_sy t)), lmmm_source_to_destination)
+  | Lmmm_read source ->
+    Next (Lmmm_write { source; under = read_vram t (at_x ()) }, read_to_write)
+  | Lmmm_write { source; under } ->
+    draw ~under source;
+    next_unit t e Lmmm ~first:Lmmm_source ~wait:lmmm_unit ~row:lmmm_row
+
+let ticks_per_cycle = 6
+
+(* A line of this model starts at the right border of the line before, 1282
+   ticks after its sync. The clock counts CPU cycles, and the first at or after
+   the border is at tick 1284. *)
+let line_start_tick = 1284
+
+(* The place in the display line, from its sync, of a tick of this model's. *)
+let sync_tick tick = (tick + line_start_tick) mod Vdp_slots.ticks_per_line
+
+(* The cycle of a line that is [tick] ticks after its sync. *)
+let cycle_of_sync tick = (tick + Vdp_slots.ticks_per_line - line_start_tick) / ticks_per_cycle
+
+(* The VDP looks at the screen mode 144 ticks into a line (openMSX
+   syncAtNextLine). The slots change with the sprite fetch, which starts 162
+   ticks into the line before the first display line and ends as far into the
+   line after the last (openMSX isSlotTableDisplayEnabled). *)
+let mode_cycle = cycle_of_sync 144
+let slots_cycle = cycle_of_sync 162
+
+let slot_table t =
+  let visible = visible_lines t in
+  let display =
+    if t.cycle_in_line < slots_cycle then t.line <= visible
+    else t.line < visible || t.line = frame_lines t - 1
+  in
+  if t.regs.(1) land 0x40 = 0 || not display then Vdp_slots.screen_off
+  else if t.regs.(8) land 0x02 <> 0 then Vdp_slots.sprites_off
+  else Vdp_slots.sprites_on
+
+let now_tick t = t.cycle_in_line * ticks_per_cycle
+
+(* The engine moves on from a slot that the CPU has taken. *)
+let rec leave_cpu_slot table e =
+  if List.mem e.at e.cpu_slots then begin
+    e.at <- e.at + Vdp_slots.next_slot table ~tick:(sync_tick e.at);
+    leave_cpu_slot table e
+  end
+
+(* The engine makes the accesses due before the tick [upto] of the line. Its
+   slots must not change between now and then. *)
+let run_engine t ~upto =
+  match t.engine with
+  | None -> ()
+  | Some e ->
+    let table = slot_table t in
+    let rec run () =
+      if e.at < upto then
+        match engine_step t e with
+        | Done -> t.engine <- None
+        | Next (next, wait) ->
+          e.next <- next;
+          e.at <- e.at + Vdp_slots.engine_slot table ~tick:(sync_tick e.at) ~wait;
+          leave_cpu_slot table e;
+          run ()
+    in
+    run ();
+    e.cpu_slots <- List.filter (fun slot -> slot >= upto) e.cpu_slots
+
+(* The line is over: the engine's ticks count from the next one. *)
+let engine_next_line t =
+  Option.iter
+    (fun e ->
+      e.at <- e.at - Vdp_slots.ticks_per_line;
+      e.cpu_slots <- List.map (fun slot -> slot - Vdp_slots.ticks_per_line) e.cpu_slots)
+    t.engine
+
+(* From a port access of the CPU to the VDP registering it (openMSX
+   CPU_REQUEST_DELAY, measured). *)
+let cpu_request_ticks = 29
+
+(* A VRAM access of the CPU takes a slot from the engine. The access itself is
+   done at once, and none is lost however close they come. *)
+let cpu_takes_slot t =
+  match t.engine with
+  | None -> ()
+  | Some e ->
+    let table = slot_table t and request = now_tick t + cpu_request_ticks in
+    let last = List.fold_left (fun _ slot -> Some (slot - request)) None e.cpu_slots in
+    let taken = Vdp_slots.cpu_slots table ~tick:(sync_tick request) ~last in
+    e.cpu_slots <- e.cpu_slots @ List.map (( + ) request) taken;
+    leave_cpu_slot table e
+
+(* The ticks from the CMR write to the first access of a command, measured per
+   command (openMSX CMD_START). *)
+let point_start = 63
+let lmmm_start = 64
+let read_start = 88  (* LMMV, PSET and SRCH *)
+let copy_start = 100  (* HMMM and YMMM *)
+let write_start = 112  (* HMMV and LINE *)
+
+let start_engine t first ~wait ~units =
+  let now = now_tick t in
+  let at = now + Vdp_slots.engine_slot (slot_table t) ~tick:(sync_tick now) ~wait in
+  t.engine <- Some { next = first; at; x = reg_dx t; units; cpu_slots = [] }
+
+let start_block t block first ~wait =
+  if walks_source block then set_asx t (reg_sx t);
+  start_engine t first ~wait ~units:(row_units t block)
+
+let command_running t = t.tx_active || Option.is_some t.engine
+
+let end_command t =
+  t.tx_active <- false;
+  t.engine <- None
 
 (* LMMC/HMMC 전송 한 바이트 — 전송 모드에서 R#44(CLR) 쓰기가 곧
    데이터다 (openMSX setCmdReg case 0x0C → executeLmmc/executeHmmc).
@@ -464,16 +681,13 @@ let transfer_byte t v =
   t.tx_anx <- t.tx_anx - 1;
   if t.tx_anx = 0 then begin
     t.tx_dy <- t.tx_dy + (if diy then 1 else -1);
-    set_reg_y t 38 39 t.tx_dy;
-    set_reg_y t 42 43 (reg_y t 42 43 - 1);
+    set_dy t t.tx_dy;
+    set_ny t (reg_ny t - 1);
     t.tx_adx <- t.tx_dx;
     t.tx_anx <- t.tx_nx;
     t.tx_ny <- t.tx_ny - 1;
-    if t.tx_ny = 0 then begin
-      t.tx_active <- false;
-      t.cmd_ce <- false
-      (* TR 은 다음 S#2 읽기에서 해제된다 — openMSX commandDone. *)
-    end
+    (* TR 은 다음 S#2 읽기에서 해제된다 — openMSX commandDone. *)
+    if t.tx_ny = 0 then end_command t
   end
 
 (* LMCM: VRAM 의 점을 CPU 가 S#7 로 읽는다. 시작할 때 첫 점이 R#44(COL)에
@@ -483,144 +697,75 @@ let transfer_byte t v =
    tx_dy = SY, tx_anx = 이 줄에 남은 점, tx_ny = 남은 줄. SY·NY 는 줄을 마칠
    때마다 레지스터에 되쓴다. *)
 let lmcm_fetch t =
-  let arg = t.regs.(45) in
-  let mxs = arg land 0x10 <> 0 in
-  t.regs.(44) <- point t mxs t.tx_adx t.tx_dy;
-  t.tx_adx <- t.tx_adx + (if arg land 4 <> 0 then -1 else 1);
+  t.regs.(44) <- command_point t t.tx_adx t.tx_dy;
+  t.tx_adx <- t.tx_adx + dir_x t;
   t.tx_anx <- t.tx_anx - 1;
   if t.tx_anx = 0 then begin
-    t.tx_dy <- t.tx_dy + (if arg land 8 <> 0 then -1 else 1);
-    set_reg_y t 34 35 t.tx_dy;
-    set_reg_y t 42 43 (reg_y t 42 43 - 1);
+    t.tx_dy <- t.tx_dy + dir_y t;
+    set_sy t t.tx_dy;
+    set_ny t (reg_ny t - 1);
     t.tx_adx <- t.tx_dx;
     t.tx_anx <- t.tx_nx;
     t.tx_ny <- t.tx_ny - 1;
-    if t.tx_ny = 0 then begin
-      t.tx_active <- false;
-      t.cmd_ce <- false
-    end
-  end
+    if t.tx_ny = 0 then end_command t
+  end;
+  set_asx t t.tx_adx
 
 let lmcm_active t = t.tx_active && t.regs.(46) lsr 4 = 0xa
-
-(* 블록 명령이 걸리는 시간.
-
-   명령 엔진은 VRAM 슬롯이 비는 틈에만 접근해서, 같은 명령도 표시가 켜진
-   활성 줄(스프라이트가 켜지면 더 느리게)에서는 표시가 꺼졌거나 VBlank 인
-   줄보다 느리다. 값은 openMSX(my8250cbios, V9938)에서 같은 명령을 NX·NY 를
-   바꿔 가며 돌려 CE 가 서 있던 시간을 잰 기울기다. 단위당 VDP 틱(21.477 MHz)
-   의 10배이고, SCREEN 5·7(G4·G7)에서 잰 값이 1% 안에서 같아 모드별로 가르지
-   않는다. 틱 하나는 Z80 사이클의 1/6 이다. *)
-type engine_state = Blank | Display | Sprites
-
-let unit_cost10 kind state =
-  match kind, state with
-  | Hmmv, Blank -> 499 | Hmmv, Display -> 629 | Hmmv, Sprites -> 651
-  | Lmmv, Blank -> 981 | Lmmv, Display -> 1241 | Lmmv, Sprites -> 1387
-  | Hmmm, Blank -> 920 | Hmmm, Display -> 980 | Hmmm, Sprites -> 1342
-  | Lmmm, Blank -> 1303 | Lmmm, Display -> 1329 | Lmmm, Sprites -> 1529
-  | Ymmm, Blank -> 652 | Ymmm, Display -> 910 | Ymmm, Sprites -> 1220
-  | Line, Blank -> 1304 | Line, Display -> 1400 | Line, Sprites -> 1592
-
-(* 남은 단위 수를 정수로 세는 배율. 명령어 하나(4~23 사이클 = 24~138 틱)가 지나는
-   동안 한 일을 나눗셈으로 내려 버릴 때 잃는 몫이 1 단위의 100만분의 1 안이다. *)
-let unit_scale = 1_000_000
-
-(* 가장 긴 명령: 한 줄 512점(NX = 0)이 1024줄(NY = 0) *)
-let max_units = 512 * 1024
-
-(* 명령을 발행한 뒤 엔진이 첫 단위를 시작하기까지 걸리는 VDP 틱. *)
-let command_start_ticks = 400
-let ticks_per_cycle = 6
-
-let engine_state t ~line =
-  if t.regs.(1) land 0x40 = 0 || line >= visible_lines t then Blank
-  else if t.regs.(8) land 0x02 = 0 then Sprites
-  else Display
-
-(* [cycles] Z80 사이클 동안 명령 엔진을 진행한다. 줄이 바뀔 때마다 그 줄의
-   상태로 비용을 다시 고른다. 호출은 [t.line]·[t.cycle_in_line] 을 옮기기 전이다. *)
-let advance_command t ~cycles =
-  if t.cmd_left > 0 then begin
-    let line = ref t.line and col = ref t.cycle_in_line and todo = ref cycles in
-    while !todo > 0 && t.cmd_left > 0 do
-      let seg = min !todo (cycles_per_line - !col) in
-      let ticks = seg * ticks_per_cycle in
-      let waited = min t.cmd_wait ticks in
-      t.cmd_wait <- t.cmd_wait - waited;
-      let busy = ticks - waited in
-      if busy > 0 then begin
-        let cost = unit_cost10 t.cmd_kind (engine_state t ~line:!line) in
-        t.cmd_left <- max 0 (t.cmd_left - (busy * 10 * unit_scale / cost))
-      end;
-      todo := !todo - seg;
-      col := !col + seg;
-      if !col >= cycles_per_line then begin
-        col := 0;
-        line := if !line + 1 >= frame_lines t then 0 else !line + 1
-      end
-    done;
-    if t.cmd_left = 0 then t.cmd_ce <- false
-  end
 
 let start_command t =
   let cmr_v = t.regs.(46) in
   t.cmd_log <- (cmr_v, reg16 t 36 37, reg16 t 38 39, reg16 t 42 43) :: List.filteri (fun i _ -> i < 31) t.cmd_log;
-  let cmd = t.regs.(46) lsr 4 in
-  t.cmd_wait <- 0;
-  t.cmd_left <- 0;
-  if cmd = 0xA then begin
-    let reverse_x = t.regs.(45) land 4 <> 0 in
-    t.tx_active <- true;
-    t.tx_hm <- false;
-    t.tx_dx <- reg16 t 32 33;
-    t.tx_adx <- t.tx_dx;
-    t.tx_nx <- clip_x t ~byte:false ~reverse:reverse_x ~x:t.tx_dx ~nx:(reg16 t 40 41);
-    t.tx_anx <- t.tx_nx;
-    t.tx_dy <- reg_y t 34 35;
-    t.tx_ny <- clip_y ~reverse:(t.regs.(45) land 8 <> 0) ~y:t.tx_dy ~ny:(reg_y t 42 43);
-    t.cmd_ce <- true;
-    t.cmd_tr <- true;
-    lmcm_fetch t
-  end
-  else if cmd = 0xB || cmd = 0xF then begin
-    t.tx_active <- true;
-    t.tx_hm <- cmd = 0xF;
-    t.tx_dx <- reg16 t 36 37;
-    t.tx_adx <- t.tx_dx;
-    (* openMSX clipNX_1_byte / clipNX_1_pixel: 한 줄 폭을 넘는 NX 는
-       잘린다 — HMMC 는 바이트 단위, LMMC 는 픽셀 단위. *)
-    t.tx_nx <- clip_x t ~byte:t.tx_hm ~reverse:(t.regs.(45) land 4 <> 0)
-        ~x:t.tx_dx ~nx:(reg16 t 40 41);
-    t.tx_anx <- t.tx_nx;
-    t.tx_dy <- reg_y t 38 39;
-    t.tx_ny <- clip_y ~reverse:(t.regs.(45) land 8 <> 0)
-        ~y:t.tx_dy ~ny:(reg_y t 42 43);
-    t.cmd_ce <- true;
-    t.cmd_tr <- true;
-    (* 발행 전 R#44 에 쓰인 첫 픽셀이 큐에 있으면 즉시 소비. *)
-    if t.tx_pending then begin
-      t.tx_pending <- false;
-      transfer_byte t t.regs.(44)
-    end
-  end
-  else begin
-    t.tx_active <- false;
-    t.cmd_tr <- false;
-    let units = exec_command t in
-    let kind =
-      match cmd with
-      | 7 -> Some Line | 8 -> Some Lmmv | 9 -> Some Lmmm
-      | 0xc -> Some Hmmv | 0xd -> Some Hmmm | 0xe -> Some Ymmm
-      | _ -> None in
-    match kind with
-    | Some kind when units > 0 ->
-      t.cmd_kind <- kind;
-      t.cmd_wait <- command_start_ticks;
-      t.cmd_left <- units * unit_scale;
-      t.cmd_ce <- true
-    | Some _ | None -> t.cmd_ce <- false
-  end
+  end_command t;
+  if commands_enabled t then
+    match cmr_v lsr 4 with
+    | 0xA ->
+      let reverse_x = arg t arg_dix in
+      t.tx_active <- true;
+      t.tx_hm <- false;
+      t.tx_dx <- reg_sx t;
+      t.tx_adx <- t.tx_dx;
+      t.tx_nx <- clip_x t ~byte:false ~reverse:reverse_x ~x:t.tx_dx ~nx:(reg_nx t);
+      t.tx_anx <- t.tx_nx;
+      t.tx_dy <- reg_sy t;
+      t.tx_ny <- clip_y ~reverse:(arg t arg_diy) ~y:t.tx_dy ~ny:(reg_ny t);
+      t.cmd_tr <- true;
+      lmcm_fetch t
+    | (0xB | 0xF) as cmd ->
+      t.tx_active <- true;
+      t.tx_hm <- cmd = 0xF;
+      t.tx_dx <- reg_dx t;
+      t.tx_adx <- t.tx_dx;
+      (* openMSX clipNX_1_byte / clipNX_1_pixel: 한 줄 폭을 넘는 NX 는
+         잘린다 — HMMC 는 바이트 단위, LMMC 는 픽셀 단위. *)
+      t.tx_nx <- clip_x t ~byte:t.tx_hm ~reverse:(arg t arg_dix) ~x:t.tx_dx ~nx:(reg_nx t);
+      t.tx_anx <- t.tx_nx;
+      t.tx_dy <- reg_dy t;
+      t.tx_ny <- clip_y ~reverse:(arg t arg_diy) ~y:t.tx_dy ~ny:(reg_ny t);
+      t.cmd_tr <- true;
+      (* 발행 전 R#44 에 쓰인 첫 픽셀이 큐에 있으면 즉시 소비. *)
+      if t.tx_pending then begin
+        t.tx_pending <- false;
+        transfer_byte t t.regs.(44)
+      end
+    | cmd ->
+      t.cmd_tr <- false;
+      (match cmd with
+       | 4 -> start_engine t Point_read ~wait:point_start ~units:0
+       | 5 -> start_engine t Pset_read ~wait:read_start ~units:0
+       | 6 ->
+         set_asx t (reg_sx t);
+         start_engine t Srch_read ~wait:read_start ~units:0
+       | 7 ->
+         (* (NX - 1) >> 1 without a sign: NX = 0 gives all ones. *)
+         set_asx t (((reg_nx t - 1) land 0xffffffff) lsr 1);
+         start_engine t Line_read ~wait:write_start ~units:0
+       | 8 -> start_block t Lmmv Lmmv_read ~wait:read_start
+       | 9 -> start_block t Lmmm Lmmm_source ~wait:lmmm_start
+       | 0xC -> start_block t Hmmv Hmmv_write ~wait:write_start
+       | 0xD -> start_block t Hmmm Hmmm_read ~wait:copy_start
+       | 0xE -> start_block t Ymmm Ymmm_read ~wait:copy_start
+       | _ -> () (* 0-3: STOP *))
 
 let write_reg t r v =
   let old = t.regs.(r) in
@@ -678,6 +823,7 @@ let increment_addr t =
   if t.addr = 0 && t.regs.(0) land 0x0c <> 0 then
     t.regs.(14) <- (t.regs.(14) + 1) land 7
 let prefetch t =
+  cpu_takes_slot t;
   t.read_buf <- read_vram t (cpu_addr t);
   increment_addr t
 
@@ -689,6 +835,7 @@ let io_write t ~port v =
   log_w t (port land 0xff) t.addr v;
   match port with
   | 0x98 ->
+    cpu_takes_slot t;
     write_vram t (cpu_addr t) v;
     t.read_buf <- v land 0xff;
     increment_addr t;
@@ -754,7 +901,7 @@ let io_read t ~port =
            해제한다 (openMSX commandDone: "TR is reset when S#2 is
            read next") — 완료 감지는 그다음 읽기부터 TR=0 && CE=0. *)
         let v =
-          ((if t.cmd_ce then 1 else 0)
+          ((if command_running t then 1 else 0)
            lor (if t.cmd_tr || t.tx_active then 0x80 else 0)
            lor (if vertical_retrace t then 0x40 else 0)
            lor (if horizontal_retrace t then 0x20 else 0))
@@ -767,10 +914,10 @@ let io_read t ~port =
         let v = t.regs.(44) in
         if lmcm_active t then lmcm_fetch t else t.cmd_tr <- false;
         v
-      | 8 -> t.srch_x land 0xff
+      | 8 -> t.cmd_asx land 0xff
       | 9 ->
         t.cmd_bd <- false;
-        ((t.srch_x lsr 8) land 1) lor 0xfe
+        ((t.cmd_asx lsr 8) land 1) lor 0xfe
       | _ -> 0xff
     in
     t.latch_first <- true;
@@ -840,7 +987,6 @@ let fill_all_lines t =
   done
 
 let advance t ~cycles =
-  advance_command t ~cycles;
   let hit = ref false in
   (* 줄 하나 안에서 from..upto 사이클을 지나는 동안 일어나는 일: 표시 시작
      가장자리를 지나면 그 줄의 레지스터를 잡고, 오른쪽 가장자리를 지날 때 줄
@@ -862,11 +1008,9 @@ let advance t ~cycles =
       hit := true
     end
   in
-  let from = t.cycle_in_line in
-  t.cycle_in_line <- from + cycles;
-  line_events ~from ~upto:t.cycle_in_line;
-  while t.cycle_in_line >= cycles_per_line do
-    t.cycle_in_line <- t.cycle_in_line - cycles_per_line;
+  let next_line () =
+    t.cycle_in_line <- 0;
+    engine_next_line t;
     t.line <- t.line + 1;
     if t.line = visible_lines t then begin
       t.status0 <- sprite_status t t.status0 lor 0x80;
@@ -876,9 +1020,27 @@ let advance t ~cycles =
     if t.line >= frame_lines t then begin
       t.line <- 0;
       t.pal <- t.regs.(9) land 0x02 <> 0
-    end;
-    line_events ~from:0 ~upto:t.cycle_in_line
-  done;
+    end
+  in
+  let rec run left =
+    if left > 0 then begin
+      let from = t.cycle_in_line in
+      (* The engine has one table of slots up to here. *)
+      let until =
+        if from < mode_cycle then mode_cycle
+        else if from < slots_cycle then slots_cycle
+        else cycles_per_line
+      in
+      let upto = min until (from + left) in
+      run_engine t ~upto:(upto * ticks_per_cycle);
+      t.cycle_in_line <- upto;
+      if upto = mode_cycle && not (commands_enabled t) then end_command t;
+      line_events ~from ~upto;
+      if upto = cycles_per_line then next_line ();
+      run (left - (upto - from))
+    end
+  in
+  run cycles;
   !hit
 
 (* CPU 가 VBlank 인터럽트를 받으면 상태 레지스터 선택(R#15)을 0 으로 되돌린다.
@@ -1244,7 +1406,7 @@ let write_state w t =
   State_codec.put_bool w t.write_mode;
   State_codec.put_bool w t.latch_first;
   State_codec.put_bool w t.int_pending;
-  State_codec.put_bool w t.cmd_ce;
+  State_codec.put_bool w (command_running t);
   State_codec.put_bool w t.tx_active;
   State_codec.put_bool w t.tx_hm;
   State_codec.put_bool w t.cmd_tr;
@@ -1252,12 +1414,59 @@ let write_state w t =
 
 let write_search_state w t =
   State_codec.put_bool w t.cmd_bd;
-  State_codec.put_int w t.srch_x
+  State_codec.put_int w t.cmd_asx
 
-let write_command_time w t =
-  State_codec.put_int w (timed_code t.cmd_kind);
-  State_codec.put_int w t.cmd_wait;
-  State_codec.put_int w t.cmd_left
+let write_access w access =
+  let put code held = List.iter (State_codec.put_int w) (code :: held) in
+  match access with
+  | Point_read -> put 0 []
+  | Pset_read -> put 1 []
+  | Pset_write under -> put 2 [ under ]
+  | Srch_read -> put 3 []
+  | Line_read -> put 4 []
+  | Line_write under -> put 5 [ under ]
+  | Hmmv_write -> put 6 []
+  | Hmmm_read -> put 7 []
+  | Hmmm_write byte -> put 8 [ byte ]
+  | Ymmm_read -> put 9 []
+  | Ymmm_write byte -> put 10 [ byte ]
+  | Lmmv_read -> put 11 []
+  | Lmmv_write under -> put 12 [ under ]
+  | Lmmm_source -> put 13 []
+  | Lmmm_read source -> put 14 [ source ]
+  | Lmmm_write { source; under } -> put 15 [ source; under ]
+
+let read_access r =
+  let byte () = State_codec.get_int r ~min:0 ~max:255 in
+  match State_codec.get_int r ~min:0 ~max:15 with
+  | 0 -> Point_read
+  | 1 -> Pset_read
+  | 2 -> Pset_write (byte ())
+  | 3 -> Srch_read
+  | 4 -> Line_read
+  | 5 -> Line_write (byte ())
+  | 6 -> Hmmv_write
+  | 7 -> Hmmm_read
+  | 8 -> Hmmm_write (byte ())
+  | 9 -> Ymmm_read
+  | 10 -> Ymmm_write (byte ())
+  | 11 -> Lmmv_read
+  | 12 -> Lmmv_write (byte ())
+  | 13 -> Lmmm_source
+  | 14 -> Lmmm_read (byte ())
+  | 15 ->
+    let source = byte () in
+    Lmmm_write { source; under = byte () }
+  | _ -> State_codec.fail "invalid VDP command access"
+
+let write_engine w t =
+  State_codec.put_bool w (Option.is_some t.engine);
+  Option.iter
+    (fun e ->
+      write_access w e.next;
+      List.iter (State_codec.put_int w) [ e.at; e.x; e.units; List.length e.cpu_slots ];
+      List.iter (State_codec.put_int w) e.cpu_slots)
+    t.engine
 
 let read_state r t =
   State_codec.fill_int_array r ~min:0 ~max:255 t.regs;
@@ -1288,22 +1497,37 @@ let read_state r t =
   t.write_mode <- State_codec.get_bool r;
   t.latch_first <- State_codec.get_bool r;
   t.int_pending <- State_codec.get_bool r;
-  t.cmd_ce <- State_codec.get_bool r;
+  (* CE follows from the transfer below and the engine's own section. *)
+  ignore (State_codec.get_bool r);
   t.tx_active <- State_codec.get_bool r;
   t.tx_hm <- State_codec.get_bool r;
   t.cmd_tr <- State_codec.get_bool r;
   t.tx_pending <- State_codec.get_bool r;
   t.cmd_bd <- false;
-  t.srch_x <- 0;
+  t.cmd_asx <- 0;
   if t.tx_active && (t.tx_nx = 0 || t.tx_anx = 0 || t.tx_anx > t.tx_nx || t.tx_ny = 0) then
     State_codec.fail "invalid active VDP transfer"
 
 let read_search_state r t =
   t.cmd_bd <- State_codec.get_bool r;
-  t.srch_x <- State_codec.get_int r ~min:(-1024) ~max:2047
+  set_asx t (State_codec.get_int r ~min:(-1024) ~max:2047)
 
-let read_command_time r t =
-  t.cmd_kind <- timed_of_code (State_codec.get_int r ~min:0 ~max:max_int);
-  t.cmd_wait <- State_codec.get_int r ~min:0 ~max:command_start_ticks;
-  t.cmd_left <- State_codec.get_int r ~min:0 ~max:(max_units * unit_scale);
-  if t.cmd_left > 0 && not t.cmd_ce then State_codec.fail "invalid active VDP command"
+let read_engine r t =
+  if State_codec.get_bool r then begin
+    if t.tx_active then State_codec.fail "a VDP command beside a transfer";
+    (* Two lines are more than the longest wait and the CPU's slots after it. *)
+    let tick () = State_codec.get_int r ~min:(now_tick t) ~max:(2 * Vdp_slots.ticks_per_line) in
+    let counter () = State_codec.get_int r ~min:0 ~max:1023 in
+    let next = read_access r in
+    let at = tick () in
+    let x = counter () in
+    let units = counter () in
+    let taken = State_codec.get_int r ~min:0 ~max:(State_codec.remaining r / 8) in
+    let cpu_slots = List.init taken (fun _ -> tick ()) in
+    t.engine <- Some { next; at; x; units; cpu_slots }
+  end
+
+(* Builds that saved a command's time had written its whole result when it
+   started, so what is left of it is nothing. *)
+let read_finished_command r (_ : t) =
+  for _ = 1 to 3 do ignore (State_codec.get_int r ~min:0 ~max:max_int) done

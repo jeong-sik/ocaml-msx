@@ -24,13 +24,18 @@ let status t n =
   set_reg t 15 0;
   v
 
+(* CE 가 내려갈 때까지 기다린다. openMSX 에서 돌린 ROM 도 S#2 를 읽으며 기다렸다. *)
+let finish t =
+  while status t 2 land 1 <> 0 do ignore (Vdp.advance t ~cycles:228) done
+
 (* (sx, sy, dx, dy, nx, ny, colour, arg, command) *)
 let issue t (sx, sy, dx, dy, nx, ny, col, arg, cmd) =
   List.iteri (fun i v -> set_reg t (32 + i) v)
     [ sx land 255; (sx lsr 8) land 1; sy land 255; (sy lsr 8) land 3;
       dx land 255; (dx lsr 8) land 1; dy land 255; (dy lsr 8) land 3;
       nx land 255; (nx lsr 8) land 1; ny land 255; (ny lsr 8) land 3;
-      col; arg; cmd ]
+      col; arg; cmd ];
+  finish t
 
 let band_digest t ~planar ~stride ~y0 =
   let b = Bytes.create (32 * stride) in

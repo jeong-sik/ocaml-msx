@@ -114,6 +114,7 @@ let () =
   reg t 45 0;
   reg t 44 0x9a;
   reg t 46 0xc0;
+  ignore (Vdp.advance t ~cycles:228);
   check "VR=0: HMMV at 0x8000 fills cell 0" (cell t 0 = 0x9a && cell t 0x8000 = 0);
 
   (* GRAPHIC 7 interleaves first and masks after (openMSX applies sizeMask
