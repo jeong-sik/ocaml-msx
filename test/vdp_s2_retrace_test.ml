@@ -42,7 +42,7 @@ let beam v ~line ~cycle =
     + cycle - cur_cycle
   in
   let delta = if delta < 0 then delta + (lines_per_frame * cycles_per_line) else delta in
-  ignore (Vdp.advance v ~cycles:delta)
+  Vdp.advance v ~cycles:delta
 
 let () =
   let hr_is_high v (first, last) name =

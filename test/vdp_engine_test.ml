@@ -33,10 +33,10 @@ let status t n =
 
 (* A new VDP is at the start of a frame, some lines above the display. *)
 let to_display t =
-  while fst (Vdp.line_now t) <> 0 do ignore (Vdp.advance t ~cycles:cycles_per_line) done
+  while fst (Vdp.line_now t) <> 0 do Vdp.advance t ~cycles:cycles_per_line done
 
 let ce t = status t 2 land 1 <> 0
-let run t cycles = ignore (Vdp.advance t ~cycles)
+let run t cycles = Vdp.advance t ~cycles
 
 let poke t a v =
   reg t 14 (a lsr 14);

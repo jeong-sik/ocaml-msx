@@ -34,7 +34,7 @@ let status t n =
 
 (* CE 가 내려갈 때까지 기다린다. openMSX 에서 돌린 ROM 도 S#2 를 읽으며 기다렸다. *)
 let finish t =
-  while status t 2 land 1 <> 0 do ignore (Vdp.advance t ~cycles:228) done
+  while status t 2 land 1 <> 0 do Vdp.advance t ~cycles:228 done
 
 (* LMMC·HMMC 는 CPU 가 바이트를 보내야 끝난다. *)
 let waits_for_cpu writes =
@@ -69,7 +69,7 @@ let run_mode (label, r0, planar, stride, scenarios, whole) =
   List.iter (fun (r, v) -> set_reg t r v)
     [ (1, 0x00); (0, r0); (2, 0x1f); (7, 0); (8, 0x0a); (9, 0x80) ];
   (* The mode counts from the start of the line. *)
-  ignore (Vdp.advance t ~cycles:24);
+  Vdp.advance t ~cycles:24;
   List.iter (fun (r, v) -> set_reg t r v)
     [ (32, 0); (33, 0); (34, 0); (35, 0); (36, 0); (37, 0); (38, 0); (39, 0);
       (40, 0); (41, 0); (42, 0); (43, 0); (44, 0); (45, 0); (46, 0x80) ];

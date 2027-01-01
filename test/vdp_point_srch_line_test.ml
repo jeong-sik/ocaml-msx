@@ -26,7 +26,7 @@ let status t n =
 
 (* CE 가 내려갈 때까지 기다린다. openMSX 에서 돌린 ROM 도 S#2 를 읽으며 기다렸다. *)
 let finish t =
-  while status t 2 land 1 <> 0 do ignore (Vdp.advance t ~cycles:228) done
+  while status t 2 land 1 <> 0 do Vdp.advance t ~cycles:228 done
 
 (* (sx, sy, dx, dy, nx, ny, colour, arg, command) *)
 let issue t (sx, sy, dx, dy, nx, ny, col, arg, cmd) =
@@ -54,7 +54,7 @@ let run_mode (label, r0, planar, stride, scenarios, whole) =
   List.iter (fun (r, v) -> set_reg t r v)
     [ (1, 0x00); (0, r0); (2, 0x1f); (7, 0); (8, 0x0a); (9, 0x80) ];
   (* The mode counts from the start of the line. *)
-  ignore (Vdp.advance t ~cycles:24);
+  Vdp.advance t ~cycles:24;
   issue t (0, 0, 0, 0, 0, 0, 0, 0, 0x80);
   List.iter
     (fun (name, _, cmds, results, _) ->
@@ -192,7 +192,7 @@ let modes =
 let state_round_trip () =
   let t = Vdp.create () in
   List.iter (fun (r, v) -> set_reg t r v) [ (0, 0x06); (1, 0); (9, 0x80) ];
-  ignore (Vdp.advance t ~cycles:24);
+  Vdp.advance t ~cycles:24;
   issue t (0, 0, 50, 1, 11, 1, 3, 0x00, 0x80);
   issue t (10, 1, 0, 0, 0, 0, 3, 0x00, 0x60);
   let w = State_codec.writer () in

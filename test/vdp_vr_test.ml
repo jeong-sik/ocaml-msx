@@ -108,7 +108,7 @@ let () =
   reg t 0 0x06;
   reg t 1 0x40;
   (* The mode counts from the start of the line. *)
-  ignore (Vdp.advance t ~cycles:24);
+  Vdp.advance t ~cycles:24;
   xy t 36 0;
   xy t 38 256;
   xy t 40 2;
@@ -116,7 +116,7 @@ let () =
   reg t 45 0;
   reg t 44 0x9a;
   reg t 46 0xc0;
-  ignore (Vdp.advance t ~cycles:228);
+  Vdp.advance t ~cycles:228;
   check "VR=0: HMMV at 0x8000 fills cell 0" (cell t 0 = 0x9a && cell t 0x8000 = 0);
 
   (* GRAPHIC 7 interleaves first and masks after (openMSX applies sizeMask
@@ -124,7 +124,7 @@ let () =
      folds onto cell 0. *)
   let t = Vdp.create () in
   reg t 0 0x0e;
-  ignore (Vdp.advance t ~cycles:24);
+  Vdp.advance t ~cycles:24;
   poke t 0x0001 0x5c;
   check "VR=0 G7: address 1 is cell 0" (cell t 0 = 0x5c && cell t 0x10000 = 0);
 
@@ -171,7 +171,7 @@ let () =
   List.iteri (fun i v -> poke t (0x1000 + i) v)
     [ 0xff; 16; 1; 15; 0xff; 16; 1; 15; 0xd0 ];
   poke t 8 0x80;
-  ignore (Vdp.advance t ~cycles:(262 * 228));
+  Vdp.advance t ~cycles:(262 * 228);
   check "VR=0: sprites collide on the low alias" (Vdp.io_read t ~port:0x99 land 0x20 <> 0);
 
   if !failures > 0 then begin

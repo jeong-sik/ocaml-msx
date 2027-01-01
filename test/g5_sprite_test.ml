@@ -46,7 +46,7 @@ let scene ?(r0 = 0x08) ~color ~tp () =
     [ (0, r0); (1, 0x40); (2, 0x1f); (3, 0xff); (4, 3); (5, 0x3f); (6, 7);
       (7, 0); (8, if tp then 0x20 else 0) ];
   (* The mode counts from the start of the line. *)
-  ignore (Vdp.advance t ~cycles:24);
+  Vdp.advance t ~cycles:24;
   set_palette t 0 ~r:7 ~g:7 ~b:7;
   set_palette t 1 ~r:7 ~g:0 ~b:0;
   set_palette t 2 ~r:0 ~g:7 ~b:0;

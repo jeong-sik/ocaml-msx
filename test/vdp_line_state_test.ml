@@ -23,11 +23,11 @@ let set_reg t r v =
 let cycles_per_line = 228
 let cycles_per_frame = 262 * cycles_per_line
 
-let advance t n = ignore (Vdp.advance t ~cycles:n)
+let advance t n = Vdp.advance t ~cycles:n
 
 (* A new VDP is at the start of a frame, some lines above the display. *)
 let to_display t =
-  while fst (Vdp.line_now t) <> 0 do ignore (Vdp.advance t ~cycles:cycles_per_line) done
+  while fst (Vdp.line_now t) <> 0 do Vdp.advance t ~cycles:cycles_per_line done
 
 (* SCREEN5 가득 컬러 0: TP=0 이라 모든 픽셀이 R#7 하위 4비트의 백드롭 색이다. *)
 let g4 () =

@@ -24,7 +24,7 @@ let set_reg t r v =
   Vdp.io_write t ~port:0x99 v;
   Vdp.io_write t ~port:0x99 (0x80 lor r)
 
-let advance t n = ignore (Vdp.advance t ~cycles:n)
+let advance t n = Vdp.advance t ~cycles:n
 
 let () =
   (* A VDP alone: NTSC first, PAL from the frame after the write. *)

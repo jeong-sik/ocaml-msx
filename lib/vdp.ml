@@ -53,11 +53,11 @@ type t = {
   vram : Bytes.t;
   mutable addr : int;
   mutable write_mode : bool;
-  mutable latch_first : bool;
-  mutable latch_lo : int;
+  mutable latch_first : bool;  (* the next 0x99 byte is a first one *)
+  mutable pal_first : bool;  (* the next 0x9A byte is a first one *)
+  mutable data_latch : int;  (* the first byte of either, and the last 0x9B byte *)
   mutable read_buf : int;
   mutable pal_idx : int;
-  mutable pal_first : int option;
   palette : int array;
   mutable status0 : int;
   mutable status1 : int;
@@ -89,7 +89,6 @@ type t = {
   line_pal : int array;
   line_phase : phase array;
   line_seen : bool array;
-  mutable int_pending : bool;
   (* The command that runs, one VRAM access at a time in the slots the display
      leaves free. CE is set while there is one, or a transfer. *)
   mutable engine : engine option;
@@ -175,10 +174,10 @@ let create () =
     addr = 0;
     write_mode = false;
     latch_first = true;
-    latch_lo = 0;
+    pal_first = true;
+    data_latch = 0;
     read_buf = 0;
     pal_idx = 0;
-    pal_first = None;
     palette = pal;
     status0 = 0;
     status1 = 0;
@@ -198,7 +197,6 @@ let create () =
     line_pal = Array.make (max_snap_lines * 16) 0;
     line_phase = Array.make max_snap_lines first_phase;
     line_seen = Array.make max_snap_lines false;
-    int_pending = false;
     engine = None;
     tx_active = false;
     tx_hm = false;
@@ -901,7 +899,7 @@ let write_reg t r v =
   else if r = 16 then begin
     (* R#16 이 팔레트 인덱스를 다시 고르면 진행 중이던 첫 바이트는 버린다.
        흘러들면 다음 색의 채널이 한 칸 어긋난다. *)
-    t.pal_first <- None
+    t.pal_first <- true
   end
   else if r = 0 && v land 0x10 = 0 then
     (* IE1 을 끄면 라인 인터럽트 플래그(S#1 bit0)도 지운다 — openMSX 가
@@ -952,7 +950,10 @@ let prefetch t =
 (* Port 0x99 takes two bytes, and the VDP drops a first byte left waiting
    when the CPU writes port 0x98 or reads port 0x98 or 0x99 (openMSX
    VDP::writeIO case 0 and VDP::readIO clear registerDataStored). The next
-   0x99 byte is then a first byte again. *)
+   0x99 byte is then a first byte again.
+
+   Ports 0x99, 0x9A and 0x9B share one latch, as in openMSX: a byte written to
+   one of them between the two bytes of another takes the first one's place. *)
 let io_write t ~port v =
   log_w t (port land 0xff) t.addr v;
   match port with
@@ -964,7 +965,7 @@ let io_write t ~port v =
     t.latch_first <- true
   | 0x99 ->
     if t.latch_first then begin
-      t.latch_lo <- v land 0xff;
+      t.data_latch <- v land 0xff;
       t.latch_first <- false
     end else begin
       let b2 = v land 0xff in
@@ -972,9 +973,9 @@ let io_write t ~port v =
         (* 레지스터 쓰기: 첫 바이트가 값, 둘째가 0x80|번호. bit 6 도 서
            있으면(0xC0-0xFF) 레지스터 쓰기가 아니다 — openMSX VDP::writeIO
            는 V9938 에서 이 경우를 아무것도 하지 않는다(SNOW26 데모). *)
-        if b2 land 0x40 = 0 then set_reg t (b2 land 0x3f) (t.latch_lo land 0xff)
+        if b2 land 0x40 = 0 then set_reg t (b2 land 0x3f) t.data_latch
       end else begin
-        t.addr <- ((b2 land 0x3f) lsl 8) lor t.latch_lo;
+        t.addr <- ((b2 land 0x3f) lsl 8) lor t.data_latch;
         t.write_mode <- b2 land 0x40 <> 0;
         if not t.write_mode then prefetch t
       end;
@@ -982,17 +983,21 @@ let io_write t ~port v =
     end
   | 0x9A ->
     (* V9938 palette bytes: 0RRR0BBB, then 00000GGG. *)
-    (match t.pal_first with
-     | None -> t.pal_first <- Some (v land 0xff)
-     | Some lo ->
-       let r = (lo lsr 4) land 7 and b = lo land 7 in
-       let g = v land 7 in
-       let idx = t.regs.(16) land 0x0f in
-       t.palette.(idx) <- (g lsl 8) lor (r lsl 4) lor b;
-       t.regs.(16) <- (idx + 1) land 0x0f;
-       t.pal_first <- None)
+    if t.pal_first then begin
+      t.data_latch <- v land 0xff;
+      t.pal_first <- false
+    end else begin
+      let lo = t.data_latch in
+      let r = (lo lsr 4) land 7 and b = lo land 7 in
+      let g = v land 7 in
+      let idx = t.regs.(16) land 0x0f in
+      t.palette.(idx) <- (g lsl 8) lor (r lsl 4) lor b;
+      t.regs.(16) <- (idx + 1) land 0x0f;
+      t.pal_first <- true
+    end
   | 0x9B ->
     (* 간접 레지스터 쓰기: R#17 이 포인터, bit7=1 이면 증가 금지. *)
+    t.data_latch <- v land 0xff;
     let p = t.regs.(17) in
     set_reg t (p land 0x3f) v;
     if p land 0x80 = 0 then t.regs.(17) <- (p + 1) land 0x3f
@@ -1100,7 +1105,6 @@ let io_read t ~port =
         check_sprites_so_far t;
         let x = t.status0 in
         t.status0 <- x land 0x1f;
-        t.int_pending <- false;
         x
       | 1 when line_interrupts t ->
         let x = t.status1 in
@@ -1172,11 +1176,6 @@ let fill_all_lines t =
   done
 
 let advance t ~cycles =
-  let hit = ref false in
-  let interrupt () =
-    t.int_pending <- true;
-    hit := true
-  in
   (* 표시 시작을 지나면 그 줄의 레지스터를 잡고, 오른쪽 가장자리를 지날 때 줄
      인터럽트 줄이면 S#1 bit0 을 세운다. FH 플래그는 IE1(R#0 bit4) 이 켜져
      있을 때만 래치된다 — V9938 정본(openMSX execHScan: "if (controlRegs[0] &
@@ -1191,10 +1190,7 @@ let advance t ~cycles =
       passes (cycle_at (right_edge t))
       && line_interrupts t
       && t.line = matched_line t
-    then begin
-      t.status1 <- t.status1 lor 1;
-      interrupt ()
-    end
+    then t.status1 <- t.status1 lor 1
   in
   let next_line () =
     check_sprites t;
@@ -1231,16 +1227,14 @@ let advance t ~cycles =
         else if t.line = visible_lines t then t.in_display <- false;
       if upto = border_cycle && t.line = visible_lines t then begin
         t.in_display <- false;
-        t.status0 <- t.status0 lor 0x80;
-        interrupt ()
+        t.status0 <- t.status0 lor 0x80
       end;
       line_events ~from ~upto;
       if upto = cycles_per_line then next_line ();
       run (left - (upto - from))
     end
   in
-  run cycles;
-  !hit
+  run cycles
 
 (* CPU 가 VBlank 인터럽트를 받으면 상태 레지스터 선택(R#15)을 0 으로 되돌린다.
    BIOS KEYINT 는 `in a,(0x99)` 후 `jp p,int_end` 로 VBlank 플래그(S#0 bit7)를
@@ -1620,10 +1614,10 @@ let write_state w t =
   State_codec.put_int_array w t.regs;
   State_codec.put_bytes w t.vram;
   State_codec.put_int_array w t.palette;
-  State_codec.put_bool w (Option.is_some t.pal_first);
-  Option.iter (State_codec.put_int w) t.pal_first;
+  State_codec.put_bool w (not t.pal_first);
+  if not t.pal_first then State_codec.put_int w t.data_latch;
   State_codec.put_int w t.addr;
-  State_codec.put_int w t.latch_lo;
+  State_codec.put_int w t.data_latch;
   State_codec.put_int w t.read_buf;
   State_codec.put_int w t.pal_idx;
   State_codec.put_int w t.status0;
@@ -1642,7 +1636,9 @@ let write_state w t =
   State_codec.put_int w t.tx_ny;
   State_codec.put_bool w t.write_mode;
   State_codec.put_bool w t.latch_first;
-  State_codec.put_bool w t.int_pending;
+  (* An interrupt request nothing ever read: S#0 F, S#1 FH and their enable bits
+     are the interrupt line ([int_active]). The layout keeps its place. *)
+  State_codec.put_bool w false;
   State_codec.put_bool w (command_running t);
   State_codec.put_bool w t.tx_active;
   State_codec.put_bool w t.tx_hm;
@@ -1756,9 +1752,12 @@ let read_state r t =
      section too. *)
   restart_blink t;
   t.waiting <- [];
-  t.pal_first <- (if State_codec.get_bool r then Some (State_codec.get_int r ~min:0 ~max:255) else None);
+  let palette_byte =
+    if State_codec.get_bool r then Some (State_codec.get_int r ~min:0 ~max:255) else None
+  in
+  t.pal_first <- Option.is_none palette_byte;
   t.addr <- State_codec.get_int r ~min:(0) ~max:16383;
-  t.latch_lo <- State_codec.get_int r ~min:(0) ~max:255;
+  t.data_latch <- State_codec.get_int r ~min:(0) ~max:255;
   t.read_buf <- State_codec.get_int r ~min:(0) ~max:255;
   t.pal_idx <- State_codec.get_int r ~min:(0) ~max:15;
   t.status0 <- State_codec.get_int r ~min:(0) ~max:255;
@@ -1780,7 +1779,12 @@ let read_state r t =
   t.tx_ny <- State_codec.get_int r ~min:(0) ~max:1024;
   t.write_mode <- State_codec.get_bool r;
   t.latch_first <- State_codec.get_bool r;
-  t.int_pending <- State_codec.get_bool r;
+  (* The builds whose ports had a latch each kept the palette's byte apart. It is
+     the one still wanted, unless port 0x99 waits for its second byte too. *)
+  (match palette_byte with
+   | Some byte when t.latch_first -> t.data_latch <- byte
+   | Some _ | None -> ());
+  ignore (State_codec.get_bool r);
   (* CE follows from the transfer below and the engine's own section. *)
   ignore (State_codec.get_bool r);
   t.tx_active <- State_codec.get_bool r;

@@ -82,7 +82,7 @@ let () =
   let f_at =
     let v = Vdp.create () and n = ref 0 in
     while Vdp.status0 v land 0x80 = 0 do
-      ignore (Vdp.advance v ~cycles:1);
+      Vdp.advance v ~cycles:1;
       incr n
     done;
     !n
@@ -143,7 +143,7 @@ let () =
     let v = Vdp.create () and n = ref 0 in
     let seen = ref 0 in
     while !seen < 2 do
-      ignore (Vdp.advance v ~cycles:1);
+      Vdp.advance v ~cycles:1;
       incr n;
       if Vdp.status0 v land 0x80 <> 0 then begin
         incr seen;
@@ -171,12 +171,12 @@ let () =
      the VDP ran one frame and less than one more instruction. *)
   let ran =
     let v = Vdp.create () in
-    ignore (Vdp.advance v ~cycles:59736);
+    Vdp.advance v ~cycles:59736;
     let rec find k =
       if k > 11 then None
       else if Vdp.line_now v = Msx.vdp_line t then Some k
       else begin
-        ignore (Vdp.advance v ~cycles:1);
+        Vdp.advance v ~cycles:1;
         find (k + 1)
       end
     in

@@ -1358,7 +1358,7 @@ let instr_count = ref 0
    access sees the VDP as it is at that cycle (issue #76). *)
 let vdp_catch_up m ~at =
   if at > m.vdp_ahead then begin
-    ignore (Vdp.advance m.vdp ~cycles:(at - m.vdp_ahead));
+    Vdp.advance m.vdp ~cycles:(at - m.vdp_ahead);
     m.vdp_ahead <- at
   end
 
@@ -3138,7 +3138,7 @@ let step t ~frames =
          from the instruction start. *)
       if irq_used > 0 then begin
         if vdp_irq then Vdp.interrupt_accepted t.vdp;
-        ignore (Vdp.advance t.vdp ~cycles:irq_used)
+        Vdp.advance t.vdp ~cycles:irq_used
       end;
       let pc0 = Z80.dump_pc t.cpu in
       (match !trace_from with
@@ -3183,7 +3183,7 @@ let step t ~frames =
         else Z80.step t.cpu
       in
       incr instr_count;
-      ignore (Vdp.advance t.vdp ~cycles:(used - t.vdp_ahead));
+      Vdp.advance t.vdp ~cycles:(used - t.vdp_ahead);
       t.vdp_ahead <- 0
     done;
     t.frames <- t.frames + 1
