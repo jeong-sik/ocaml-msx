@@ -22,8 +22,8 @@ val parse : string -> (t, string) result
     in its [<hash>]. A ROM without a valid hash is dropped and counted in
     {!skipped}, as openMSX does; a repeated hash keeps the first one. [Error]
     when a comment, tag or CDATA section never closes, an attribute has no
-    quoted value, or no ROM is kept: a file that lists none is not a database
-    this can read. *)
+    quoted value, the text ends before [</softwaredb>] (a file cut short), or
+    no ROM is kept: a file that lists none is not a database this can read. *)
 
 val find : t -> string -> kind option
 (** [find db rom] looks up the SHA-1 of [rom]'s bytes. [None] when the
