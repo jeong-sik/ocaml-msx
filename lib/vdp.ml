@@ -1599,9 +1599,12 @@ let same_line_state t a b =
     !eq
   end
 
-(* 해상도와 모드는 프레임 첫 줄의 값을 따른다. 프레임 중간에 모드를 바꾸는
-   화면 분할은 그리지 않는다. *)
-let frame_dims t = dims_of (line_view t 0)
+(* The first line says how many lines there are. Each has the dots of its own
+   mode, and the picture is as wide as the widest. *)
+let frame_dims t =
+  let _, h = dims_of (line_view t 0) in
+  let width y = fst (dims_of (line_view t y)) in
+  (Seq.fold_left (fun widest y -> max widest (width y)) 0 (Seq.init h Fun.id), h)
 
 (* 화면 줄 [lo, hi) — 상태가 같은 줄 묶음 — 를 그린다. *)
 let render_rows t img ~w ~h ~lo ~hi =
@@ -1614,10 +1617,11 @@ let render_rows t img ~w ~h ~lo ~hi =
   render_lines t img ~w ~right ~down ~lo:first ~hi:last
 
 let frame_rgb t =
-  let first = line_view t 0 in
-  let w, h = dims_of first in
+  let w, h = frame_dims t in
   let img = Bytes.make (w * h * 3) '\000' in
-  let mode_bits = [ (0, 0x0e); (1, 0x18); (9, 0x80) ] in
+  (* Lines half as wide as the picture are drawn here, and every dot goes into it
+     twice. *)
+  let narrow = lazy (Bytes.make (w / 2 * h * 3) '\000') in
   let rec groups lo =
     if lo >= h then []
     else begin
@@ -1633,11 +1637,15 @@ let frame_rgb t =
     let until = next_write t lo in
     Vram_history.take_back t.written_over vram ~from ~until;
     let v = { (line_view t lo) with vram } in
-    List.iter
-      (fun (r, mask) ->
-        v.regs.(r) <- (first.regs.(r) land mask) lor (v.regs.(r) land lnot mask))
-      mode_bits;
-    render_rows v img ~w ~h ~lo ~hi;
+    let own, _ = dims_of v in
+    if own = w then render_rows v img ~w ~h ~lo ~hi
+    else begin
+      let narrow = Lazy.force narrow in
+      render_rows v narrow ~w:own ~h ~lo ~hi;
+      for dot = lo * w to (hi * w) - 1 do
+        Bytes.blit narrow (dot / 2 * 3) img (dot * 3) 3
+      done
+    end;
     until
   in
   ignore

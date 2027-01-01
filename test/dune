@@ -39,6 +39,11 @@
  (libraries vdpcore))
 
 (test
+ (name vdp_mode_split_test)
+ (modules vdp_mode_split_test)
+ (libraries vdpcore))
+
+(test
  (name vdp_shown_vram_test)
  (modules vdp_shown_vram_test)
  (libraries vdpcore state_codec))
