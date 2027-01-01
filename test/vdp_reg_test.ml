@@ -113,26 +113,39 @@ let () =
   let t = restored t in
   write t 0x99 0x87;
   check "a restored register pair" ((Vdp.regs t).(7) = 0xa5);
-  (* A build with a latch for each port: its state has the palette's 0x70 and,
-     after the address, the 0x99 latch with an older byte. *)
+  (* A build with a latch for each port: its state has the palette's byte, 0x70
+     here, and after the address the 0x99 latch, 0x12 here. [held] is the byte
+     this build's one latch has in both places. *)
+  let from_older_build t ~held =
+    let state = saved t in
+    let header = String.length "OCAML-MSX" + 2 in
+    let digest = 16 and int = 8 in
+    let payload =
+      Bytes.of_string (String.sub state (header + digest) (String.length state - header - digest))
+    in
+    let registers = 47 * int and vram = int + Bytes.length (Vdp.vram t) and palette = 16 * int in
+    let pending = registers + vram + palette in
+    check "the state keeps the waiting palette byte"
+      (Bytes.get payload pending = '\001' && Bytes.get_int64_be payload (pending + 1) = held);
+    let latch = pending + 1 + int + int in
+    check "and the latch after the address" (Bytes.get_int64_be payload latch = held);
+    Bytes.set_int64_be payload (pending + 1) 0x70L;
+    Bytes.set_int64_be payload latch 0x12L;
+    let payload = Bytes.to_string payload in
+    restore (String.sub state 0 header ^ Digest.string payload ^ payload)
+  in
   let t = fresh () in
   write t 0x9A 0x70;
-  let state = saved t in
-  let header = String.length "OCAML-MSX" + 2 in
-  let digest = 16 and int = 8 in
-  let payload =
-    Bytes.of_string (String.sub state (header + digest) (String.length state - header - digest))
-  in
-  let registers = 47 * int and vram = int + Bytes.length (Vdp.vram t) and palette = 16 * int in
-  let pending = registers + vram + palette in
-  check "the state keeps the waiting palette byte"
-    (Bytes.get payload pending = '\001' && Bytes.get_int64_be payload (pending + 1) = 0x70L);
-  let latch = pending + 1 + int + int in
-  check "and the latch after the address" (Bytes.get_int64_be payload latch = 0x70L);
-  Bytes.set_int64_be payload latch 0x12L;
-  let payload = Bytes.to_string payload in
-  let t = restore (String.sub state 0 header ^ Digest.string payload ^ payload) in
+  let t = from_older_build t ~held:0x70L in
   write t 0x9A 0x02;
   check "an older build's palette pair" (color t = painted 0x70 0x02);
+  let t = fresh () in
+  write t 0x9A 0x34;
+  write t 0x99 0x56;
+  let t = from_older_build t ~held:0x56L in
+  write t 0x99 0x87;
+  check "an older build's register pair, with a palette byte waiting" ((Vdp.regs t).(7) = 0x12);
+  write t 0x9A 0x02;
+  check "and the palette pair takes the one latch" (color t = painted 0x12 0x02);
   if !failures > 0 then exit 1;
   print_endline "vdp_reg_test: all pass"
