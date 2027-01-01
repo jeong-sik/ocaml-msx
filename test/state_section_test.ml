@@ -40,6 +40,8 @@ let added : (State_section.t * (string * string)) list =
     (Cartridge_dac, Save_formats.(int 0, int 0));
     (* whether the last instruction was LD A,I or LD A,R *)
     (Z80_irq_window, ("\000", "\001"));
+    (* MEMPTR, as at power-on *)
+    (Z80_memptr, Save_formats.(int 0xffff, int 0x1234));
     (* the blink is ON, the frames left of its period, the field is odd: as in
        a new VDP, for R#13 is 0 in both machines *)
     (Vdp_blink, Save_formats.("\000" ^ int 0 ^ "\001", "\001" ^ int 25 ^ "\000"));

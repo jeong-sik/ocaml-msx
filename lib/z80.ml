@@ -25,6 +25,9 @@ type t = {
   mutable iy : int;
   mutable sp : int;
   mutable pc : int;
+  mutable memptr : int;
+      (* the internal register also known as WZ: BIT n,(HL) shows its bits 13
+         and 11 as F5 and F3, and nothing else does *)
   mutable i : int;
   mutable r : int;
   mutable iff1 : bool;
@@ -63,6 +66,7 @@ let create ~m1_wait ~read ~write ~port_in ~port_out =
     a = v; f = v; b = v; c = v; d = v; e = v; h = v; l = v;
     a2 = v; f2 = v; b2 = v; c2 = v; d2 = v; e2 = v; h2 = v; l2 = v;
     ix = power_on_word; iy = power_on_word; sp = power_on_word; pc = 0;
+    memptr = power_on_word;
     i = 0; r = 0;
     iff1 = false; iff2 = false; im = 0;
     halted = false;
@@ -136,6 +140,19 @@ let rd z a =
 let wr z a v =
   z.wb ~at:(bus_at ()) a v;
   idle 3
+
+(* MEMPTR, as openMSX CPUCore sets it with setMemPtr: the address an
+   instruction worked out, or the one after the address it read or wrote. *)
+let set_memptr z v = z.memptr <- m16 v
+
+(* Storing A, to memory or a port, leaves A in the high byte, and the low byte
+   counts on without a carry. *)
+let set_memptr_stored_a z addr = z.memptr <- (z.a lsl 8) lor ((addr + 1) land 0xff)
+
+(* A jump that is taken, a call, a return or an interrupt *)
+let go_to z addr =
+  z.pc <- addr;
+  z.memptr <- addr
 
 (* I/O machine cycles take 4 (one wait the Z80 inserts itself). *)
 let port_in z p =
@@ -211,6 +228,7 @@ let operand_addr z = function
   | No -> hl16 z
   | p ->
     let a = m16 (idx_reg z p + disp8 z) in
+    set_memptr z a;
     idle 5;
     a
 
@@ -439,6 +457,7 @@ let rec exec z op p =
      | No -> cb_exec z (next_op z) No None
      | IXp | IYp ->
        let a = m16 (idx_reg z p + disp8 z) in
+       set_memptr z a;
        let op = fetch z in
        idle 2;
        cb_exec z op p (Some a))
@@ -449,34 +468,32 @@ and cb_exec z op p dd_addr =
   let x = op lsr 6 and y = (op lsr 3) land 7 and r = op land 7 in
   (* 대상: 접두어가 없으면 r=6 만 (HL), 나머지는 레지스터. DDCB/FDCB 는
      항상 (IX+d)/(IY+d) 이고 r≠6 이면 그 레지스터에도 결과가 복사된다. *)
-  (* BIT 의 F3/F5 는 메모리 피연산자일 때 (주소+1) 의 상위바이트에서
-     온다 (MEMPTR quirk — zexall bit 그룹이 검사한다). *)
-  let target =
+  let v, writeback =
     match p with
     | No ->
       if r = 6 then
         let a = hl16 z in
         (* The read takes 4 (3 + 1 internal) before the write: SET b,(HL)
            15 = 4+4+4+3. *)
-        (rd z a, (fun nv -> idle 1; wr z a nv), Some (((a + 1) lsr 8) land 0x28))
+        (rd z a, fun nv -> idle 1; wr z a nv)
       else
-        (rget z r No, (fun nv -> rset z r nv No), None)
+        (rget z r No, fun nv -> rset z r nv No)
     | IXp | IYp ->
       let a = match dd_addr with Some a -> a | None -> assert false in
       ( rd z a,
-        (fun nv ->
-           idle 1;
-           wr z a nv;
-           if r <> 6 then rset z r nv No),
-        Some (((a + 1) lsr 8) land 0x28) )
+        fun nv ->
+          idle 1;
+          wr z a nv;
+          if r <> 6 then rset z r nv No )
   in
-  let v, writeback, f53_addr = target in
   if x = 1 then begin
-    (* BIT — F3/F5 는 (메모리 operands) 주소 상위바이트, 레지스터는 값. *)
+    (* BIT: F5 and F3 come from the register, or from MEMPTR's high byte for a
+       byte in memory. For (IX+d) that is the address's. *)
     let t = v land (1 lsl y) in
     let zf = if t = 0 then 0x40 else 0 in
     let sf = if y = 7 && t <> 0 then 0x80 else 0 in
-    let f53 = match f53_addr with Some x5 -> x5 | None -> v land 0x28 in
+    let in_memory = p <> No || r = 6 in
+    let f53 = (if in_memory then z.memptr lsr 8 else v) land 0x28 in
     (* BIT: H=1, N=0 — N 를 세우지 않는다. *)
     z.f <- (z.f land 1) lor f53 lor 0x10 lor zf lor sf lor (zf lsr 4);
     add_t
@@ -505,30 +522,38 @@ and ed_exec z op =
   match op with
   | 0x40 | 0x48 | 0x50 | 0x58 | 0x60 | 0x68 | 0x70 | 0x78 ->
     (* IN r,(C) — 0x70 은 IN F,(C): 플래그만 갱신. *)
-    let v = port_in z ((z.b lsl 8) lor z.c) in
+    let port = (z.b lsl 8) lor z.c in
+    set_memptr z (port + 1);
+    let v = port_in z port in
     (* C stays; S, Z, X, Y and P/V come from the byte read, H and N clear
        (openMSX CPUCore::in_R_c on a Z80: (F & C) | ZSPXY[res]). *)
     z.f <- (z.f land 0x01) lor sz53 v lor parity v;
     if y <> 6 then rset z y v No;
     add_t 12
   | 0x41 | 0x49 | 0x51 | 0x59 | 0x61 | 0x69 | 0x71 | 0x79 ->
-    port_out z ((z.b lsl 8) lor z.c) (if op = 0x71 then 0 else rget z y No);
+    let port = (z.b lsl 8) lor z.c in
+    set_memptr z (port + 1);
+    port_out z port (if op = 0x71 then 0 else rget z y No);
     add_t 12
   | 0x42 | 0x52 | 0x62 | 0x72 ->
     let src = pget z ((op lsr 4) land 3) No in
+    set_memptr z (hl16 z + 1);
     pset z 2 (sbc16 z (pget z 2 No) src true) No;
     add_t 15
   | 0x4A | 0x5A | 0x6A | 0x7A ->
     let src = pget z ((op lsr 4) land 3) No in
+    set_memptr z (hl16 z + 1);
     pset z 2 (add16 z (pget z 2 No) src true) No;
     add_t 15
   | 0x43 | 0x53 | 0x63 | 0x73 ->
     let a = imm16 z in
+    set_memptr z (a + 1);
     wr16 z a (pget z ((op lsr 4) land 3) No);
     add_t 20
   | 0x4B | 0x5B | 0x6B | 0x7B ->
     (* LD rr,(nn) — 저장(0x43 계열)의 읽기 방향. *)
     let a = imm16 z in
+    set_memptr z (a + 1);
     pset z ((op lsr 4) land 3) (rd16 z a) No;
     add_t 20
   | 0x44 | 0x4C | 0x54 | 0x5C | 0x64 | 0x6C | 0x74 | 0x7C ->
@@ -543,7 +568,7 @@ and ed_exec z op =
     add_t 8
   | 0x45 | 0x4D | 0x55 | 0x5D | 0x65 | 0x6D | 0x75 | 0x7D ->
     (* RETN/RETI — 인터럽트 없는 코어에선 둘 다 RET. *)
-    z.pc <- pop z;
+    go_to z (pop z);
     add_t 14
   | 0x46 | 0x4E | 0x66 | 0x6E -> z.im <- 0; add_t 8
   | 0x56 | 0x76 | 0x7E -> z.im <- 1; add_t 8
@@ -562,6 +587,7 @@ and ed_exec z op =
   | 0x67 | 0x6F ->
     let addr = hl16 z in
     let v = rd z addr in
+    set_memptr z (addr + 1);
     (* ED 67 = RRD: A_lo ← (HL)_hi, (HL) ← ((HL)_lo A_lo) 니블 우회전.
        ED 6F = RLD: A_lo ← (HL)_lo, (HL) ← ((HL)_hi A_lo) 니블 좌회전. *)
     let a' =
@@ -599,6 +625,7 @@ and ed_exec z op =
            lor (if bc <> 0 then 0x04 else 0);
     if op >= 0xB0 && bc <> 0 then begin
       z.pc <- m16 (z.pc - 2);
+      set_memptr z (z.pc + 1);
       add_t 21
     end else add_t 16
   | 0xA1 | 0xA9 | 0xB1 | 0xB9 ->
@@ -613,6 +640,7 @@ and ed_exec z op =
     z.b <- bc lsr 8;
     z.c <- bc land 0xff;
     let dir = if op land 0x08 = 0 then 1 else -1 in
+    set_memptr z (z.memptr + dir);
     let hl' = m16 (addr + dir) in
     z.h <- hl' lsr 8;
     z.l <- hl' land 0xff;
@@ -625,6 +653,7 @@ and ed_exec z op =
            lor (if bc <> 0 then 0x04 else 0);
     if op >= 0xB1 && bc <> 0 && res <> 0 then begin
       z.pc <- m16 (z.pc - 2);
+      set_memptr z (z.pc + 1);
       add_t 21
     end else add_t 16
   | 0xA2 | 0xAA | 0xB2 | 0xBA ->
@@ -636,6 +665,8 @@ and ed_exec z op =
     wr z addr v;
     z.b <- m8 (z.b - 1);
     let dir = if op land 0x08 = 0 then 1 else -1 in
+    (* from BC before B counts down; OUTI's is from BC after *)
+    set_memptr z (port + dir);
     io_block_flags z ~v ~k:(v + m8 (z.c + dir));
     let hl' = m16 (addr + dir) in
     z.h <- hl' lsr 8;
@@ -653,6 +684,7 @@ and ed_exec z op =
     z.b <- m8 (z.b - 1);
     port_out z port v;
     let dir = if op land 0x08 = 0 then 1 else -1 in
+    set_memptr z (((z.b lsl 8) lor z.c) + dir);
     let hl' = m16 (addr + dir) in
     z.h <- hl' lsr 8;
     z.l <- hl' land 0xff;
@@ -709,44 +741,55 @@ and main_exec z op p =
       let d = disp8 z in
       z.b <- m8 (z.b - 1);
       if z.b <> 0 then begin
-        z.pc <- m16 (z.pc + d);
+        go_to z (m16 (z.pc + d));
         add_t 13
       end else add_t 8
     | 0x18 ->
       let d = disp8 z in
-      z.pc <- m16 (z.pc + d);
+      go_to z (m16 (z.pc + d));
       add_t 12
     | 0x20 | 0x28 | 0x30 | 0x38 ->
       let d = disp8 z in
       (* Zilog: 12 (4,3,5) taken, 7 (4,3) not. *)
       if cond z (y - 4) then begin
-        z.pc <- m16 (z.pc + d);
+        go_to z (m16 (z.pc + d));
         add_t 12
       end else add_t 7
     | 0x01 | 0x11 | 0x21 | 0x31 ->
       pset z (op lsr 4) (imm16 z) p;
       add_t 10
     | 0x09 | 0x19 | 0x29 | 0x39 ->
+      set_memptr z (pget z 2 p + 1);
       pset z 2 (add16 z (pget z 2 p) (pget z (op lsr 4) p) false) p;
       add_t 11
-    | 0x02 -> wr z ((z.b lsl 8) lor z.c) z.a; add_t 7
-    | 0x12 -> wr z ((z.d lsl 8) lor z.e) z.a; add_t 7
+    | 0x02 | 0x12 ->
+      let a = pget z (op lsr 4) p in
+      set_memptr_stored_a z a;
+      wr z a z.a;
+      add_t 7
     | 0x22 ->
       let a = imm16 z in
+      set_memptr z (a + 1);
       wr16 z a (pget z 2 p);
       add_t 16
     | 0x32 ->
       let a = imm16 z in
+      set_memptr_stored_a z a;
       wr z a z.a;
       add_t 13
-    | 0x0A -> z.a <- rd z ((z.b lsl 8) lor z.c); add_t 7
-    | 0x1A -> z.a <- rd z ((z.d lsl 8) lor z.e); add_t 7
+    | 0x0A | 0x1A ->
+      let a = pget z (op lsr 4) p in
+      set_memptr z (a + 1);
+      z.a <- rd z a;
+      add_t 7
     | 0x2A ->
       let a = imm16 z in
+      set_memptr z (a + 1);
       pset z 2 (rd16 z a) p;
       add_t 16
     | 0x3A ->
       let a = imm16 z in
+      set_memptr z (a + 1);
       z.a <- rd z a;
       add_t 13
     | 0x03 | 0x13 | 0x23 | 0x33 ->
@@ -797,6 +840,7 @@ and main_exec z op p =
        | q ->
          (* 19 including the prefix = 4+4+3+5+3: d, n, two internal cycles, the write. *)
          let a = m16 (idx_reg z q + disp8 z) in
+         set_memptr z a;
          let n = imm8 z in
          idle 2;
          wr z a n);
@@ -825,7 +869,7 @@ and main_exec z op p =
       (* RET cc's M1 takes 5 (11 = 5+3+3). *)
       idle 1;
       if cond z y then begin
-        z.pc <- pop z;
+        go_to z (pop z);
         add_t 11
       end else add_t 5
     | 0xC1 | 0xD1 | 0xE1 ->
@@ -848,10 +892,11 @@ and main_exec z op p =
       add_t 11
     | 0xC2 | 0xCA | 0xD2 | 0xDA | 0xE2 | 0xEA | 0xF2 | 0xFA ->
       let a = imm16 z in
+      set_memptr z a;
       if cond z y then z.pc <- a;
       add_t 10
     | 0xC3 ->
-      z.pc <- imm16 z;
+      go_to z (imm16 z);
       add_t 10
     | 0xC6 -> alu_add z (imm8 z) false; add_t 7
     | 0xCE -> alu_add z (imm8 z) true; add_t 7
@@ -861,16 +906,17 @@ and main_exec z op p =
     | 0xEE -> alu_xor z (imm8 z); add_t 7
     | 0xF6 -> alu_or z (imm8 z); add_t 7
     | 0xFE -> alu_cp z (imm8 z); add_t 7
-    | 0xC9 -> z.pc <- pop z; add_t 10
+    | 0xC9 -> go_to z (pop z); add_t 10
     | 0xCD ->
       (* 17 = 4+3+4+3+3: the address high byte read takes 4. *)
       let a = imm16 z in
       idle 1;
       push z z.pc;
-      z.pc <- a;
+      go_to z a;
       add_t 17
     | 0xC4 | 0xCC | 0xD4 | 0xDC | 0xE4 | 0xEC | 0xF4 | 0xFC ->
       let a = imm16 z in
+      set_memptr z a;
       if cond z y then begin
         idle 1;
         push z z.pc;
@@ -879,10 +925,12 @@ and main_exec z op p =
       end else add_t 10
     | 0xD3 ->
       let port = imm8 z in
+      set_memptr_stored_a z port;
       port_out z port z.a;
       add_t 11
     | 0xDB ->
       let port = imm8 z in
+      set_memptr z (((z.a lsl 8) lor port) + 1);
       z.a <- port_in z port;
       add_t 11
     | 0xD9 ->
@@ -896,6 +944,7 @@ and main_exec z op p =
     | 0xE3 ->
       (* 19 = 4+3+4+3+5: the second read takes 4 before the writes. *)
       let spv = rd16 z z.sp in
+      set_memptr z spv;
       idle 1;
       write_stack_word z (pget z 2 p);
       idle 2;
@@ -921,7 +970,7 @@ and main_exec z op p =
       (* RST's M1 takes 5 (11 = 5+3+3). *)
       idle 1;
       push z z.pc;
-      z.pc <- op land 0x38;
+      go_to z (op land 0x38);
       add_t 11
     | _ -> add_t 4
 
@@ -973,7 +1022,7 @@ let interrupt z =
     match z.im with
      | 0 | 1 ->
        push z z.pc;
-       z.pc <- 0x38;
+       go_to z 0x38;
        irq_cycles_rst
      | _ ->
        (* IM2: 벡터 테이블에서 핸들러 주소를 읽는다 — I<<8 | 데이터 버스
@@ -985,7 +1034,7 @@ let interrupt z =
           (CC_IRQ2_2 = 7+3+3+1). *)
        let vec = ((z.i lsl 8) lor 0xff) land 0xffff in
        push z z.pc;
-       z.pc <- rd16 z vec;
+       go_to z (rd16 z vec);
        irq_cycles_vector
     in
     z.iff1 <- false;
@@ -1055,6 +1104,9 @@ let read_state r z =
   z.halted <- State_codec.get_bool r;
   z.after_ei <- State_codec.get_bool r;
   ()
+
+let write_memptr w z = State_codec.put_int w z.memptr
+let read_memptr r z = z.memptr <- State_codec.get_int r ~min:0 ~max:0xffff
 
 let write_irq_window w z = State_codec.put_bool w z.after_ld_a_ir
 let read_irq_window r z = z.after_ld_a_ir <- State_codec.get_bool r

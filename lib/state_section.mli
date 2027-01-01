@@ -25,6 +25,7 @@ type t =
           returns to a trap in place of the caller *)
   | Z80
   | Z80_irq_window  (** whether an IRQ now follows LD A,I or LD A,R *)
+  | Z80_memptr  (** the Z80's internal address register *)
   | Vdp  (** the VDP and the count of its frames *)
   | Vdp_blink  (** where the R#13 blink is, and the field S#2 EO names *)
   | Vdp_adjust

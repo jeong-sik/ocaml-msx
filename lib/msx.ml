@@ -3756,6 +3756,7 @@ let write_section t (section : State_section.t) w =
   | Slot_return_targets -> write_slot_return_targets t w
   | Z80 -> Z80.write_state w t.cpu
   | Z80_irq_window -> Z80.write_irq_window w t.cpu
+  | Z80_memptr -> Z80.write_memptr w t.cpu
   | Vdp -> write_vdp t w
   | Vdp_blink -> Vdp.write_blink w t.vdp
   | Vdp_adjust -> invalid_arg "Msx.write_section: Vdp_frame took the place of Vdp_adjust"
@@ -3796,6 +3797,7 @@ let restore_sections ~state =
       | Slot_return_targets -> read read_slot_return_targets
       | Z80 -> read (fun t r -> Z80.read_state r t.cpu)
       | Z80_irq_window -> read (fun t r -> Z80.read_irq_window r t.cpu)
+      | Z80_memptr -> read (fun t r -> Z80.read_memptr r t.cpu)
       | Vdp -> read read_vdp
       | Vdp_blink -> read (fun t r -> Vdp.read_blink r t.vdp)
       | Vdp_adjust -> read (fun t r -> Vdp.read_adjust r t.vdp)
