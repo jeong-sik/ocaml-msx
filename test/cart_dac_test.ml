@@ -29,7 +29,7 @@ let samples t =
   | None -> failwith "no sound"
   | Some b -> Array.init (Bytes.length b / 2) (fun i -> Bytes.get_int16_le b (2 * i))
 
-let play t ~frames =
+let play ?(rate = rate) t ~frames =
   Msx.start_audio t ~rate;
   Msx.step t ~frames;
   samples t
@@ -60,22 +60,19 @@ let () =
   holds "Konami's mapper has no DAC" 0 (after ~mapper:Msx.Konami [ (0x5000, 0xff) ]);
   let t = after [ (0x5000, 0xff) ] in
   holds "a save keeps the level" high (restored t);
-  Msx.start_audio t ~rate;
+  Msx.start_audio t ~rate:Msx_audio.clock_hz;
   Msx.step t ~frames:1;
   ignore (samples t);
   Msx.load_cartridge ~mapper:Msx.Konami t (String.make 0x20000 '\000');
   Msx.step t ~frames:1;
-  (* the first sample has some of the time before *)
-  let s = samples t in
-  check "the DAC leaves with its cart"
-    (Array.for_all (( = ) 0) (Array.sub s 1 (Array.length s - 1)));
-  (* a program writes it: 3359 T-states a half wave, 41.4 samples *)
+  check "the DAC leaves with its cart" (Array.for_all (( = ) 0) (samples t));
+  (* a program writes it: 3359 T-states a half wave *)
   let t = machine square in
-  let s = play t ~frames:4 in
+  let s = play ~rate:Msx_audio.clock_hz t ~frames:4 in
   let count p = Array.fold_left (fun n v -> if p v then n + 1 else n) 0 s in
   let highs = count (( = ) high) and lows = count (( = ) low) in
   check "the wave stands at its two levels" (highs + lows > Array.length s * 9 / 10);
-  check "as long at each" (abs (highs - lows) < 50);
+  check "as long at each" (abs (highs - lows) < 4000);
   (* with sound started late, or on a restored machine, the same samples *)
   let r = restored t in
   let a = play t ~frames:2 and b = play r ~frames:2 in

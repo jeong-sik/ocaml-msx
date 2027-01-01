@@ -69,14 +69,7 @@ let cpu_write_timing () =
   Msx.step t ~frames:1;
   let s = int16s (take t) in
   check "one sample a T-state: silent through T-state 76" (Array.for_all (( = ) 0) (Array.sub s 0 77));
-  check "R#8 = 15 sounds from T-state 77" (s.(77) = Psg.full_level && s.(5000) = Psg.full_level);
-  let t = machine code in
-  Msx.start_audio t ~rate;
-  Msx.step t ~frames:1;
-  let s = int16s (take t) in
-  (* sample 1 covers T-states 71-142: 66 of its 72 at full level *)
-  check (Printf.sprintf "at 49716 Hz sample 1 blends 66/72 of full (got %d)" s.(1)) (s.(1) = 3755);
-  check "sample 0 is silent, sample 2 full" (s.(0) = 0 && s.(2) = Psg.full_level)
+  check "R#8 = 15 sounds from T-state 77" (s.(77) = Psg.full_level && s.(5000) = Psg.full_level)
 
 (* A program that keeps writing: R#0 takes a counter every ~7700 T-states
    while channel A sounds. *)
@@ -311,7 +304,8 @@ let fixture () =
      times it; the chip uses it from sample s + 1 *)
   let a = Msx_audio.create ~rate ~now:0 ~psg:(Array.make 16 0) ~music:(Array.make 64 0) ~click:false () in
   List.iter (fun (s, r, v) -> Msx_audio.opll_write a ~at:((s * 72) + 36) r v) (List.rev writes);
-  Msx_audio.render a ~until:(stop * 72);
+  (* past the end, for the filter holds the last samples back *)
+  Msx_audio.render a ~until:((stop + 64) * 72);
   let s = int16s (Msx_audio.take a) in
   let stats w =
     let seg = Array.sub s (!first + (w * !window)) !window in

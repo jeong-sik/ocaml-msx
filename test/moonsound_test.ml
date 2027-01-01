@@ -242,7 +242,7 @@ let save () =
 
 (* --- sound *)
 
-let rate = 44100
+let rate = Msx_audio.clock_hz  (* one sample a T-state: the mix as it is, unfiltered *)
 let int16s b = Array.init (Bytes.length b / 2) (fun i -> Bytes.get_int16_le b (2 * i))
 let take t = match Msx.take_audio t with Some b -> int16s b | None -> [||]
 let peak a = Array.fold_left (fun m v -> max m (abs v)) 0 a

@@ -15,17 +15,22 @@
     - The Moonsound's OPL3 makes sample [k] every 684 clocks of 33.8688
       MHz, its wave part every 768: each from the first T-state at or
       after [k x 13602271/188160] and [k x 715909/8820].
-    - Output sample [j] covers T-states [b j] to [b (j + 1)], where
-      [b j = j * 3579545 / rate] (integer division).
+    - Output sample [j] is the level at T-state [(j + 1/2) * 3579545 / rate],
+      the middle of its period.
 
-    An output sample is the average of the mixed level over its T-states:
-    the PSG level, the YM2413's fourteen outputs summed, and the key click
-    at {!click_level} while it is high, each held between its changes. This
-    is resampling with a box filter, not a pass-through. At [rate] 49716 an
-    output sample is 71 or 72 T-states long, so it averages the one or two
-    YM2413 samples it overlaps by the T-states it shares with each. A PSG
-    tone faster than half the output rate is averaged, not removed, and
-    folds back as a quieter alias.
+    The mixed level is the PSG level, the YM2413's fourteen outputs summed,
+    the key click at {!click_level} while it is high and so on, each held
+    between its changes. The output is that level through a low-pass filter,
+    a windowed sinc 24 samples long to each side: flat up to a third of
+    [rate], half-way down at 0.4 of it, and about 60 dB down before the half
+    from where a tone would fold back as another one. A level that holds
+    comes out as it is. A sample is finished once the 25 after it have begun,
+    half a millisecond at 49716 Hz, so {!take} ends that far before
+    {!position}. At [rate] {!clock_hz}, one sample a T-state, the level comes
+    out unfiltered and nothing is held back.
+
+    The filter keeps the level's mean: a PSG channel swings between 0 and its
+    volume here, not around 0.
 
     The module only listens. It copies the registers it starts from and
     gets every later write from the caller; it reads no clock and writes
@@ -84,9 +89,10 @@ val create :
     that of the wave part's left and right 17/168, each at the mix level
     of its side (F8h and F9h, 0 dB to -18 dB in 3 dB steps, -3 dB taken
     as 3/4; openMSX's volumes 17000 and 21000; see msx_audio.ml). [dac] is
-    where a cartridge's DAC stands ({!dac_write}), 0 unless given. The first output sample is the first one that starts at or
-    after [now]: the one [now] falls inside would cover cycles before sound
-    began, and is dropped. Raises [Invalid_argument] unless
+    where a cartridge's DAC stands ({!dac_write}), 0 unless given. The first
+    output sample is the first one that no change before [now] reaches, 25 or
+    26 samples on, so that it is the one a sound started earlier gives; it is
+    sample 0 when [now] is 0, for nothing changed before. Raises [Invalid_argument] unless
     [0 < rate <= clock_hz], [now >= 0], [psg] has at least 14 entries,
     [music] and [fmpac], if given, have 64, [y8950], if given, 256 and
     [moonsound]'s FM part, if given, 512. *)

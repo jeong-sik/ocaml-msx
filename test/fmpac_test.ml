@@ -186,7 +186,7 @@ let in_slot1 () =
      && Array.for_all2 (fun x y -> abs ((63 * x) - (91 * y)) <= 91) p m);
   (* plugged with sound on it joins the mix; ejected it leaves *)
   let t = machine () in
-  Msx.start_audio t ~rate;
+  Msx.start_audio t ~rate:Msx_audio.clock_hz;
   Msx.insert_fmpac t (fmpac ());
   mapped t;
   Msx.step t ~frames:5;
