@@ -36,9 +36,10 @@ let () =
       (* Every field, put back where format 18 had it: this holds the reader
          of the old format and Save_formats to bytes neither of them made.
          The controller keeps time now and has a section of its own, so
-         what the old one held is written out below. *)
+         what the old one held is written out below. Both VDPs had asked for
+         an interrupt. *)
       check (name ^ ": the sections hold the format 18 fields")
-        (Save_formats.v18_payload ~fdc:(fdc t) now = Save_formats.payload old);
+        (Save_formats.v18_payload ~fdc:(fdc t) ~vdp_interrupt:true now = Save_formats.payload old);
       let r = restored (name ^ " again") now in
       check (name ^ ": the sectioned state is stable") (Msx.serialize r = now);
       Msx.step t ~frames:3;
