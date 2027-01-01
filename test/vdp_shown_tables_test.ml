@@ -109,6 +109,14 @@ let () =
   check "each part has its names" (row t 0 = "BAR" && row t 7 = "" && row t 8 = "GAME");
   check "the sprites of the part that has them"
     ((Vdp.shown t).sprites = [ { Vdp.index = 0; x = 100; y = 80; pattern = 1; colour = 15 } ]);
+  (* The blank part has a table of its own, which no line shows. *)
+  let t = machine [ (0, 0); (1, 0); (2, 0x06); (5, 0x38); (6, 0x07) ] in
+  List.iteri (fun i v -> poke t (0x1c00 + i) v) [ 10; 20; 2; 9; 0xd0 ];
+  List.iteri (fun i v -> poke t (sprite + i) v) [ 80; 100; 1; 15; 0xd0 ];
+  to_display t;
+  from_line_64 t [ (1, 0x40); (5, 0x36) ];
+  check "the sprites below a blank part"
+    ((Vdp.shown t).sprites = [ { Vdp.index = 0; x = 100; y = 80; pattern = 1; colour = 15 } ]);
   let t = machine [ (0, 0x06); (1, 0x40); (2, 0x1f); (8, 0x0a) ] in
   print t ~at:(0x1800 + (8 * 32)) "BELOW";
   to_display t;
