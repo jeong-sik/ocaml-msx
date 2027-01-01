@@ -19,7 +19,7 @@ let tape =
 let loaded () =
   let t = bare () in
   Msx.load_cartridge ~mapper:Msx.Konami_scc t (String.make 0x20000 '\x42');
-  Msx.load_disk t (String.make 737280 '\x24');
+  Msx.load_disk ~interface_rom:true t (String.make 737280 '\x24');
   (match Msx.insert_cassette t tape with Ok () -> () | Error e -> failwith e);
   Msx.insert_pac t (Pac.create ());
   Msx.insert_msx_audio t;

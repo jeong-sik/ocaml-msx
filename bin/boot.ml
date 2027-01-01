@@ -10,7 +10,6 @@ let watch_mem = ref ""
 let cart = ref ""
 let disk = ref ""
 let ram_cart = ref false
-let disk_warm = ref false
 let rtc_time = ref ""
 let disk_real = ref false
 let cart_mapper = ref ""
@@ -153,7 +152,7 @@ let () =
     [ ("--vlog", Arg.Set vlog, "  VDP 포트 쓰기 로그");
       ("--assert-boot", Arg.Set assert_boot, "  부트 완주 판정 (로고 렌더 + No cartridge), 어긋나면 exit 1");
       ("--cart", Arg.Set_string cart, "PATH  카트리지 ROM — 슬롯2 페이지1 에.");
-      ("--disk", Arg.Set_string disk, "PATH  플로피 이미지(.dsk) — 드라이브 A.");
+      ("--disk", Arg.Set_string disk, "PATH  플로피 이미지(.dsk) — 드라이브 A. 워밍업 720프레임 뒤에 부트 섹터로 들어간다.");
       ( "--ram-cart",
         Arg.Set ram_cart,
         "  슬롯 2 에 64KB RAM 카트 (openMSX -extb ram64k). --cart·--disk 와 같이 못 쓴다." );
@@ -167,12 +166,9 @@ let () =
       ( "--swap-disk",
         Arg.String (fun spec -> swaps := !swaps @ [ parse_swap spec ]),
         "F:PATH  프레임 F 에 드라이브 A 의 디스크를 PATH 로 갈아 끼운다 (여러 번 가능)" );
-      ( "--disk-warm",
-        Arg.Set disk_warm,
-        "  720프레임 워밍업 뒤 Disk ROM 2차 호출 재생 (게임 화면 경로)" );
       ( "--disk-real",
         Arg.Set disk_real,
-        "  실 디스크 ROM 을 슬롯 3-3 에 (DISK_ROM env 로 경로, 기본 --roms 의 cbios_disk.rom)" );
+        "  실 디스크 ROM 을 슬롯 3-3 에 (DISK_ROM env 로 경로, 기본 --roms 의 cbios_disk.rom). 그 ROM 이 직접 부팅한다" );
       ( "--cart-mapper",
         Arg.String (fun s -> cart_mapper := s),
         "NAME  mapper override: " ^ String.concat "|" (List.map Msx.mapper_name rom_mappers) );
@@ -377,7 +373,7 @@ let () =
         | Error e -> Printf.ksprintf failwith "--disk-real %s: %s" path e
       end
     in
-    Msx.load_disk ~interface_rom:(not !disk_warm) ?disk_rom t (read_file !disk);
+    Msx.load_disk ?disk_rom t (read_file !disk);
     if !tap_key_spec <> "" then tap_keys := parse_tap_keys !tap_key_spec;
   Msx.set_disk_call_log true
   end;
@@ -505,15 +501,13 @@ let () =
     Printf.printf "assert boot ok: logo=%d final=%d\n" nb_logo nb_final;
     exit 0
   end;
-  (* --disk-warm: C-BIOS 를 720 프레임 정주행시켜 F380 인터슬롯 프리미티브를
-     RAM 에 심은 뒤 Disk ROM 의 2차 호출(0xC01E CY=1)을 재생한다 — 카트
-     INIT 경로가 KOEI.SYS 진입 후 재부트하는 동안 (실측 f≈330), 게임 화면
-     까지 가는 쪽이다. *)
-  (if !disk_warm && !disk <> "" then begin
-     (* WARM: 워밍업 프레임을 --frames 에서 분리 — 재생 후 길이를 고정한 채
-        워밍업 길이만 바꾸는 차분 실험용. *)
-     let warm =
-       try int_of_string (Sys.getenv "WARM") with Not_found -> min !frames 720 in
+  (* C-BIOS 를 720 프레임 정주행시켜 F380 인터슬롯 프리미티브를 RAM 에 심은 뒤
+     Disk ROM 의 2차 호출(0xC01E CY=1)을 재생한다. 실 디스크 ROM 은 제 INIT 이
+     훅을 걸고 BIOS 가 부팅을 마친 뒤 스스로 그 호출을 한다. *)
+  (if !disk <> "" && not !disk_real then begin
+     (* WARM: 재생 후 길이(--frames)를 고정한 채 워밍업 길이만 바꾸는 차분
+        실험용. *)
+     let warm = try int_of_string (Sys.getenv "WARM") with Not_found -> 720 in
      run_frame warm;
      (* PRE_DUMP: 재생 직전 상태 — Z80 이 보는 64K 전체와 ppi/slot/VDP 헤더. *)
      (try
