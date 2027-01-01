@@ -229,7 +229,25 @@ let save () =
 
 let rate = 44100
 let int16s b = Array.init (Bytes.length b / 2) (fun i -> Bytes.get_int16_le b (2 * i))
-let take t = match Msx.take_audio t with Some b -> int16s b | None -> [||]
+
+(* Sound at one sample a T-state is the mix as it is, unfiltered. [take] gives
+   the level in the middle of each of the wave part's samples, which last
+   715909/8820 T-states, for a machine whose sound started at T-state 0. *)
+let taken = ref 0
+let listen t = taken := 0; Msx.start_audio t ~rate:Msx_audio.clock_hz
+let take_all t = match Msx.take_audio t with Some b -> int16s b | None -> [||]
+
+let take t =
+  let s = take_all t in
+  let from = !taken in
+  taken := from + Array.length s;
+  let middle k = (k * 715909 / 8820) + 40 in
+  let first_from at =
+    let rec go k = if middle k >= at then k else go (k + 1) in
+    go (at * 8820 / 715909)
+  in
+  let first = first_from from in
+  Array.init (first_from !taken - first) (fun i -> s.(middle (first + i) - from))
 let peak a = Array.fold_left (fun m v -> max m (abs v)) 0 a
 let slot = 5
 let sample_at = 0x200100
@@ -267,7 +285,7 @@ let machine_with_sound () =
   let t = program_machine [ 0x18; 0xfe ] in
   Msx.insert_moonsound t;
   new2 t;
-  Msx.start_audio t ~rate;
+  listen t;
   t
 
 let play ?(frames = 2) ?bits ?loop ?adsr ?lfo ?am ?octave ?reverb ?tl ?key ?(setup = fun _ -> ()) ~length data =
@@ -511,7 +529,7 @@ let fm_mix () =
   let level v =
     let t = program_machine [ 0x18; 0xfe ] in
     Msx.insert_moonsound t;
-    Msx.start_audio t ~rate;
+    listen t;
     fm t;
     Option.iter (ww t 0xf8) v;
     Msx.step t ~frames:2;
@@ -566,15 +584,15 @@ let observer () =
     let t = program_machine [ 0x18; 0xfe ] in
     Msx.insert_moonsound t;
     new2 t;
-    if start = 0 then Msx.start_audio t ~rate;
+    if start = 0 then listen t;
     Msx.step t ~frames:1;
     load t ~adsr:(0x8c, 0x30, 0x46) ~length:100 (words16 50 0x4000 @ words16 50 0xc000);
     ww t (0x80 + slot) 0x3f;
     ww t (0xe0 + slot) 0x05;
     Msx.step t ~frames:1;
-    if start = 2 then Msx.start_audio t ~rate;
+    if start = 2 then listen t;
     Msx.step t ~frames:1;
-    ignore (take t);
+    ignore (take_all t);
     ww t (0x68 + slot) 0x20;
     note t;
     ww t (0x80 + slot) 0x3f;
@@ -582,7 +600,7 @@ let observer () =
     Msx.step t ~frames:3;
     ww t (0x68 + slot) 0x00;
     Msx.step t ~frames:2;
-    (take t, Msx.serialize t)
+    (take_all t, Msx.serialize t)
   in
   let early, s0 = run 0 and late, s2 = run 2 and _, s3 = run 3 in
   check "a late start plays the same samples for a note keyed after its LFO reset" (early = late && peak early > 500);
@@ -597,45 +615,44 @@ let observer () =
     List.iter (ww t 6) (words16 70 0x2000);
     note t;
     Msx.step t ~frames:2;
-    take t
+    take_all t
   in
   let a = rewrite ~read:true and b = rewrite ~read:false in
   check "R#6 reads keep the sound's copy in step" (a = b && peak a = full);
   (* a key held before a late start is silent until its wave is loaded
-     again, then sounds as in a sound started earlier: from the second
-     output sample after the load, as the first two still hold part of the
+     again, then sounds as in a sound started earlier: from the end of the
      wave part's sample the load lands in, which differs *)
   let reload start =
     let t = program_machine [ 0x18; 0xfe ] in
     Msx.insert_moonsound t;
     new2 t;
-    if start = 0 then Msx.start_audio t ~rate;
+    if start = 0 then listen t;
     load t ~length:100 (words16 50 0x4000 @ words16 50 0xc000);
     note t;
     Msx.step t ~frames:1;
-    if start = 1 then Msx.start_audio t ~rate;
+    if start = 1 then listen t;
     Msx.step t ~frames:1;
-    let before = peak (take t) in
+    let before = peak (take_all t) in
     ww t (0x08 + slot) 0x80;
     Msx.step t ~frames:2;
-    (before, take t)
+    (before, take_all t)
   in
   let early_before, early = reload 0 and late_before, late = reload 1 in
-  let after s = Array.sub s 2 (Array.length s - 2) in
+  let after s = Array.sub s 82 (Array.length s - 82) in
   check "a key held before a late start: silent, then as early once its wave loads again"
     (early_before = full && late_before = 0 && after early = after late && peak late = full);
   (* plugged while sound runs, then ejected *)
   let t = program_machine [ 0x18; 0xfe ] in
-  Msx.start_audio t ~rate;
+  listen t;
   Msx.insert_moonsound t;
   new2 t;
   load t ~length:100 (words16 100 0x4000);
   note t;
   Msx.step t ~frames:2;
-  check "plugged while sound runs: heard" (near (peak (take t)) full 1);
+  check "plugged while sound runs: heard" (near (peak (take_all t)) full 1);
   Msx.eject_moonsound t;
   Msx.step t ~frames:1;
-  let s = take t in
+  let s = take_all t in
   check "ejected: silence" (peak (Array.sub s 1 (Array.length s - 1)) = 0);
   (* a restored machine plays a wave keyed after sound is on again *)
   let t = program_machine [ 0x18; 0xfe ] in
@@ -645,10 +662,10 @@ let observer () =
   match Msx.restore ~state:(Msx.serialize t) with
   | Error e -> check ("restore: " ^ e) false
   | Ok r ->
-    Msx.start_audio r ~rate;
+    listen r;
     note r;
     Msx.step r ~frames:2;
-    check "restored, then sound on: the sample RAM plays" (near (peak (take r)) full 1)
+    check "restored, then sound on: the sample RAM plays" (near (peak (take_all r)) full 1)
 
 let () =
   chip ();

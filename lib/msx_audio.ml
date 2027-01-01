@@ -1,6 +1,6 @@
-(* Box averages of the PSG, the key click and the YM2413 levels on the
-   T-state grid. See msx_audio.mli for the grids and msx.mli for where the
-   weights come from. *)
+(* The levels of the PSG, the key click and the FM chips on the T-state
+   grid, brought down to the output rate. See msx_audio.mli for the grids and
+   msx.mli for where the weights come from. *)
 
 let clock_hz = 3579545
 let opll_cycles = 72
@@ -93,6 +93,76 @@ let opl3_index_at = grid_index_at ~num:13602271 ~den:188160
 let wave_boundary = grid_boundary ~num:715909 ~den:8820
 let wave_index_at = grid_index_at ~num:715909 ~den:8820
 
+(* The mixed level is a staircase: it holds between T-states and jumps at
+   some. Its samples at the output rate are those of the staircase through a
+   low-pass filter, so a jump is not one between two samples: it spreads over
+   the samples around it as the filter's step response, and the samples are
+   the sum of the jumps' responses. A kernel holds what a jump of 1 adds to
+   each sample's rise over the one before, in 1/[unity], for a jump in each of
+   [phases] parts of a sample's period. A row adds up to [unity] exactly, so a
+   level that holds comes out as it is however many jumps led to it.
+
+   openMSX's default resampler (ResampleHQ) is such a filter as well. This one
+   is a sinc under a Kaiser window, [reach] periods to each side, half-way
+   down at [cutoff] of the output rate. Past 0.45 of it, short of the half
+   that folds back, the window alone leaves -80 dB; placing a jump within
+   1/1024 of a period leaves some -60. #139 measured this cutoff and reach
+   against openMSX's own output. *)
+type kernel = {
+  before : int;  (** samples before the jump's own that it reaches *)
+  taps : int;  (** samples it reaches in all *)
+  rises : int array;  (** [taps] for each phase *)
+}
+
+let unity = 1 lsl 20
+let phases = 512
+let reach = 24
+let cutoff = 0.4
+
+(* 0.1102 (80 - 8.7), Kaiser's shape for 80 dB *)
+let kaiser_shape = 7.857
+
+let bessel_i0 x =
+  let q = x *. x /. 4. in
+  let rec sum k term total =
+    if term < 1e-15 *. total then total
+    else
+      let term = term *. q /. (k *. k) in
+      sum (k +. 1.) term (total +. term)
+  in
+  sum 1. 1. 1.
+
+let low_pass =
+  (* The step response at every half phase: [grid] to a period *)
+  let grid = 2 * phases in
+  let edge = reach * grid in
+  let impulse x =
+    let a = 2. *. cutoff *. Float.pi *. x and w = x /. float reach in
+    sin a /. a *. bessel_i0 (kaiser_shape *. sqrt (1. -. (w *. w)))
+  in
+  let area = Array.make (edge + 1) 0. in
+  for i = 1 to edge do
+    area.(i) <- area.(i - 1) +. impulse ((float i -. 0.5) /. float grid)
+  done;
+  let response u =
+    let half = area.(min (abs u) edge) /. area.(edge) *. float (unity / 2) in
+    (unity / 2) + Float.to_int (Float.round (if u < 0 then -.half else half))
+  in
+  (* Sample [j]'s instant is the middle of its period; a jump [phase] parts
+     into period [n] counts from the middle of its part. *)
+  let taps = (2 * reach) + 2 in
+  let rise phase tap =
+    let u = ((tap - reach) * grid) + phases - ((2 * phase) + 1) in
+    response u - response (u - grid)
+  in
+  { before = reach; taps; rises = Array.init (phases * taps) (fun i -> rise (i / taps) (i mod taps)) }
+
+(* One sample a T-state: every jump is on a sample, and nothing is filtered. *)
+let as_it_is = { before = 0; taps = 1; rises = [| unity |] }
+
+(* The jumps' rises wait for their samples in a ring, longer than [taps]. *)
+let ring = 64
+
 type moon = {
   opl3 : Opl3.t;
   wave : Ymf278_synth.t;
@@ -103,11 +173,12 @@ type moon = {
 
 type t = {
   rate : int;
+  kernel : kernel;
   first_index : int;  (** the first sample [take] returns *)
-  mutable index : int;  (** the sample being filled *)
-  mutable first : int;  (** its first T-state *)
-  mutable stop : int;  (** the T-state after its last *)
-  mutable sum : int;  (** level x T-states over [first, at), in 1/scale units *)
+  mutable index : int;  (** the next sample to finish *)
+  waiting : int array;  (** by sample, modulo [ring]: its rise over the one before *)
+  mutable sum : int;  (** the sample before [index], in 1/([scale] x [unity]) units *)
+  mutable held : int;  (** the level whose jumps are all in [waiting] and [sum] *)
   mutable at : int;  (** the first T-state not mixed *)
   out : Buffer.t;
   mutable clipped : int;
@@ -138,15 +209,11 @@ type t = {
   mutable wave_next : int;  (** and its wave part's *)
 }
 
-(* [j * clock_hz / rate] without forming the product, which passes 2^62
-   after some 300 days of machine time at 49716 Hz. *)
-let boundary rate j = ((j / rate) * clock_hz) + ((j mod rate) * clock_hz / rate)
-
-(* The sample whose T-states hold [c]: the last j with [boundary j <= c].
-   [c * rate / clock_hz], split the same way, is at most one short. *)
-let index_at rate c =
-  let j = ((c / clock_hz) * rate) + ((c mod clock_hz) * rate / clock_hz) in
-  if boundary rate (j + 1) <= c then j + 1 else j
+(* The output sample in whose period T-state [c] falls, [c * rate / clock_hz],
+   and the part of that period, of [phases]. The product is not formed: it
+   passes 2^62 after some 300 days of machine time at 49716 Hz. *)
+let period rate c = ((c / clock_hz) * rate) + ((c mod clock_hz) * rate / clock_hz)
+let phase rate c = (c mod clock_hz) * rate mod clock_hz * phases / clock_hz
 
 let fm_level o =
   let s = ref 0 in
@@ -173,6 +240,14 @@ let no_scc t =
   t.scc_level <- 0;
   t.scc_stale <- false;
   t.scc_next <- max_int
+
+(* The mixed level from T-state [at] on *)
+let level t =
+  (psg_weight * Psg.level t.psg) + (music_weight * t.music_level)
+  + (fmpac_weight * t.fmpac_level) + t.click
+  + (t.scc_weight * t.scc_level) + (dac_weight * t.dac)
+  + (match t.moon with Some m -> m.fm_level + m.wave_level | None -> 0)
+  + (if t.y8950_on then y8950_weight * (t.y8950_level + (adpcm_to_opl * t.adpcm_level)) else 0)
 
 (* A YM2413 about to make the sample holding T-state [at], from its
    registers, as Ym2413.resume has it; stepped once, it holds that sample. *)
@@ -232,8 +307,9 @@ let adpcm_level = function Some a -> Y8950_adpcm.level a | None -> 0
 let create ?music ?fmpac ?y8950 ?scc ?moonsound ?(dac = 0) ~rate ~now ~psg ~click () =
   if rate <= 0 || rate > clock_hz then invalid_arg "Msx_audio.create: need 0 < rate <= 3579545";
   if now < 0 then invalid_arg "Msx_audio.create: negative T-state";
-  let index = index_at rate now in
-  let first = boundary rate index in
+  let kernel = if rate = clock_hz then as_it_is else low_pass in
+  (* What jumped before [now] is not known here. Nothing did before T-state 0. *)
+  let first_index = if now = 0 then 0 else period rate (now - 1) + kernel.taps - kernel.before in
   let tick = now / Psg.tick_cycles in
   let music = Option.map (resume_at ~at:now) music in
   let fmpac = Option.map (resume_at ~at:now) fmpac in
@@ -242,11 +318,12 @@ let create ?music ?fmpac ?y8950 ?scc ?moonsound ?(dac = 0) ~rate ~now ~psg ~clic
   let y8950 = Option.map (fun y -> y8950_at ~at:now y.registers) y8950 in
   let t =
   { rate;
-    first_index = (if first = now then index else index + 1);
-    index;
-    first;
-    stop = boundary rate (index + 1);
+    kernel;
+    first_index;
+    index = period rate now - kernel.before;
+    waiting = Array.make ring 0;
     sum = 0;
+    held = 0;
     at = now;
     out = Buffer.create 4096;
     clipped = 0;
@@ -279,6 +356,8 @@ let create ?music ?fmpac ?y8950 ?scc ?moonsound ?(dac = 0) ~rate ~now ~psg ~clic
   in
   (match scc with Some (chip, weight) -> scc_from t chip ~weight ~at:now | None -> ());
   Option.iter (moon_from t ~at:now) moonsound;
+  t.held <- level t;
+  t.sum <- t.held * unity;
   t
 
 let position t = t.at
@@ -296,8 +375,11 @@ let take t =
 let div_round a b = if a >= 0 then (a + (b / 2)) / b else -((-a + (b / 2)) / b)
 
 let finish t =
+  let slot = t.index land (ring - 1) in
+  t.sum <- t.sum + t.waiting.(slot);
+  t.waiting.(slot) <- 0;
   if t.index >= t.first_index then begin
-    let v = div_round t.sum ((t.stop - t.first) * scale) in
+    let v = div_round t.sum (scale * unity) in
     let v =
       if v > sample_max then (t.clipped <- t.clipped + 1; sample_max)
       else if v < sample_min then (t.clipped <- t.clipped + 1; sample_min)
@@ -305,17 +387,26 @@ let finish t =
     in
     Buffer.add_int16_le t.out v
   end;
-  t.index <- t.index + 1;
-  t.first <- t.stop;
-  t.stop <- boundary t.rate (t.index + 1);
-  t.sum <- 0
+  t.index <- t.index + 1
 
-let level t =
-  (psg_weight * Psg.level t.psg) + (music_weight * t.music_level)
-  + (fmpac_weight * t.fmpac_level) + t.click
-  + (t.scc_weight * t.scc_level) + (dac_weight * t.dac)
-  + (match t.moon with Some m -> m.fm_level + m.wave_level | None -> 0)
-  + (if t.y8950_on then y8950_weight * (t.y8950_level + (adpcm_to_opl * t.adpcm_level)) else 0)
+(* Finish the samples that a jump in period [n] or later does not reach. *)
+let finish_before t n =
+  while t.index < n - t.kernel.before do finish t done
+
+(* The level now holds from [at] on: if that is a jump, hand it to the samples
+   it reaches. *)
+let follow t =
+  let now = level t in
+  if now <> t.held then begin
+    let { before; taps; rises } = t.kernel in
+    let n = period t.rate t.at and row = phase t.rate t.at * taps and jump = now - t.held in
+    finish_before t n;
+    for tap = 0 to taps - 1 do
+      let slot = (n - before + tap) land (ring - 1) in
+      t.waiting.(slot) <- t.waiting.(slot) + (jump * rises.(row + tap))
+    done;
+    t.held <- now
+  end
 
 let render t ~until =
   (match t.scc with
@@ -324,10 +415,9 @@ let render t ~until =
      t.scc_stale <- false
    | Some _ | None -> ());
   while t.at < until do
-    let e = min (min (min t.psg_next t.music_next) (min t.scc_next t.opl3_next)) (min (min t.stop until) t.wave_next) in
-    t.sum <- t.sum + (level t * (e - t.at));
+    follow t;
+    let e = min (min (min t.psg_next t.music_next) (min t.scc_next t.opl3_next)) (min until t.wave_next) in
     t.at <- e;
-    if e = t.stop then finish t;
     if e = t.psg_next then begin
       Psg.tick t.psg;
       t.psg_next <- e + Psg.tick_cycles
@@ -376,7 +466,8 @@ let render t ~until =
          t.wave_next <- wave_boundary (Ymf278_synth.index m.wave)
        end
      | None -> ())
-  done
+  done;
+  finish_before t (period t.rate t.at)
 
 let catch_up t ~at name =
   if at < t.at then invalid_arg (name ^ ": T-state before the mixed position");

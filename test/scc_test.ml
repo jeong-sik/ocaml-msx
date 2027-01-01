@@ -341,7 +341,7 @@ let mix_weight () =
   let a = Msx_audio.create ~scc:(t, 864) ~rate ~now:0 ~psg:psg_silent ~click:false () in
   Msx_audio.render a ~until:100_000;
   let s = int16s (Msx_audio.take a) in
-  check "119 at weight 864 is 119 x 864 / 63 = 1632" (s.(10) = 1632 && s.(1000) = 1632)
+  check "119 at weight 864 is 119 x 864 / 63 = 1632" (s.(100) = 1632 && s.(1000) = 1632)
 
 (* A script of SCC writes. Started at [now], a mix gives the samples a mix
    running from T-state 0 gave from there, however often it is taken. *)
@@ -383,9 +383,7 @@ let mix_late_and_cadence () =
   check "taking at other times gives the same samples"
     (Bytes.equal once (run_script ~now:0 ~takes:[ 905; 20_031; 20_032; 44_999; 77_777 ]));
   (* Starts every 3 T-states over 20000-20300, so some first output samples
-     begin inside the SCC sample a write changed, and some at its start:
-     output sample 248 starts at T-state 20129, inside SCC sample 629
-     (20128-20159), just after the volume write at 20128. *)
+     begin inside the SCC sample a write changed, and some at its start. *)
   let starts = List.init 100 (fun i -> 20_000 + (3 * i)) @ [ 30_001; 45_000; 60_001 ] in
   let differ =
     List.filter
@@ -605,7 +603,7 @@ let machine_sound () =
   (* plugged with sound on, the cart joins the mix; unplugged, it leaves *)
   let t = program_machine jr_self in
   Msx.load_cartridge t (String.make 0x8000 '\000');
-  Msx.start_audio t ~rate;
+  Msx.start_audio t ~rate:Msx_audio.clock_hz;
   Msx.step t ~frames:1;
   check "a plain cart has no SCC" (Array.for_all (( = ) 0) (int16s (take t)));
   Msx.load_cartridge ~mapper:Msx.Scc_cart t "";
@@ -618,9 +616,7 @@ let machine_sound () =
   check "plugged with sound on, the SCC sounds" (s.(Array.length s - 1) = 2085);
   Msx.load_cartridge t (String.make 0x8000 '\000');
   Msx.step t ~frames:1;
-  (* the first sample straddles the unplugging *)
-  let s = int16s (take t) in
-  check "unplugged, silence" (Array.for_all (( = ) 0) (Array.sub s 1 (Array.length s - 1)))
+  check "unplugged, silence" (Array.for_all (( = ) 0) (int16s (take t)))
 
 let machine_rules ?(mapper = Msx.Konami_scc) () =
   let name = Msx.mapper_name mapper in

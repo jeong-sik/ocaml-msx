@@ -59,6 +59,7 @@ let read_reg ?(port = 0xc0) t r =
   Msx.port_out t port r;
   Msx.port_in t (port + 1)
 
+let rate = Msx_audio.clock_hz  (* one sample a T-state: the mix as it is, unfiltered *)
 let int16s b = Array.init (Bytes.length b / 2) (fun i -> Bytes.get_int16_le b (2 * i))
 let take t = match Msx.take_audio t with Some b -> int16s b | None -> [||]
 let peak a = Array.fold_left (fun m v -> max m (abs v)) 0 a
@@ -92,7 +93,7 @@ let in_machine () =
   reg t 0x18 0x00;
   check "pins read as inputs give 0 on the FS-CA1" (read_reg t 0x19 = 0xf0);
   (* the sound: pin 3 low lets it out *)
-  Msx.start_audio t ~rate:44100;
+  Msx.start_audio t ~rate;
   play t;
   Msx.step t ~frames:2;
   check "pins as inputs: the ADPCM unit sounds" (peak (take t) > 1000);
@@ -133,7 +134,7 @@ let sound () =
   in
   let t = machine () in
   Msx.insert_msx_audio t;
-  Msx.start_audio t ~rate:44100;
+  Msx.start_audio t ~rate;
   Msx.insert_msx_audio ~bios:(bios ()) t;
   Msx.mem_write t 0x7FFF 0x01;
   play t;
@@ -144,12 +145,12 @@ let sound () =
   (* the same run with sound from the start, after the plug, or never *)
   let run start =
     let t = machine () in
-    if start = 0 then Msx.start_audio t ~rate:44100;
+    if start = 0 then Msx.start_audio t ~rate;
     Msx.insert_msx_audio ~bios:(bios ()) t;
     Msx.mem_write t 0x7FFF 0x01;
     play t;
     Msx.step t ~frames:1;
-    if start = 1 then Msx.start_audio t ~rate:44100;
+    if start = 1 then Msx.start_audio t ~rate;
     Msx.step t ~frames:1;
     ignore (take t);
     Msx.step t ~frames:2;
