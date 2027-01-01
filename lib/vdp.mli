@@ -52,14 +52,16 @@ val int_active : t -> bool
 (** 인터럽트 라인 상태 — IE 가 켜져 있고 status0 비트7 이 서 있는 동안. *)
 
 val frame_dims : t -> int * int
-(** TEXT2 and SCREEN6/7 are 512 wide and the other modes 256. R#9 LN selects
-    192 or 212 lines in all of them. *)
+(** TEXT2 and SCREEN6/7 lines are 512 dots and those of the other modes 256. A
+    picture that changes its mode on the way down is as wide as its widest line.
+    R#9 LN on the first line selects 192 or 212 lines in all modes. *)
 
 val frame_rgb : t -> string
 (** 화면을 {!frame_dims} RGB (row-major, 채널 R,G,B) 로 렌더. 줄마다 마지막으로
     표시될 때의 VRAM, 레지스터, 팔레트로 그린다(한 번도 표시되지 않았으면 지금
     값). 그래서 화면 아래 테두리에서 다음 화면을 준비하는 쓰기는 보이지 않는다.
-    모드와 크기는 첫 줄의 값을 따른다. 상태를 복원하면 모든 줄이 지금 값이다.
+    모드도 줄마다 제 것이고, 512점 화면 안의 256점 줄은 점마다 둘씩 그린다.
+    상태를 복원하면 모든 줄이 지금 값이다.
     BLANK(R1 bit6) 꺼진 줄은 테두리 색(R#7)이다.
 
     보여 주는 자리는 R#18 = 0 일 때의 표시 영역이다. R#18 은 그 안에서 화면을

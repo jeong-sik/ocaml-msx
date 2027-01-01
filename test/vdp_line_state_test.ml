@@ -93,15 +93,17 @@ let () =
   advance t cycles_per_frame;
   check "no raster change draws the whole frame with one value"
     (pixel t 0 0 = col t 10 && pixel t 255 211 = col t 10);
-  (* 모드 비트는 첫 줄 값을 따른다: 중간에 R#0 을 바꿔도 크기가 안 변한다. *)
+  (* 줄마다 제 모드로 그린다: SCREEN5 아래를 SCREEN6 으로 바꾸면 화면은 512점이
+     되고, 백드롭 10 은 짝수 점 2 와 홀수 점 2 로 갈린다. *)
   let t = g4 () in
   advance t (100 * cycles_per_line);
   set_reg t 0 0x08;
   advance t (cycles_per_frame - (100 * cycles_per_line));
-  check "a mode change mid-frame keeps the frame size"
-    (Vdp.frame_dims t = (256, 212) && String.length (Vdp.frame_rgb t) = 256 * 212 * 3);
-  check "lines after a mode change still draw in the first line's mode"
-    (pixel t 0 50 = col t 10 && pixel t 0 150 = col t 10);
+  check "a picture with lines of 512 dots is that wide"
+    (Vdp.frame_dims t = (512, 212) && String.length (Vdp.frame_rgb t) = 512 * 212 * 3);
+  check "lines after a mode change draw in their own mode"
+    (pixel t 0 99 = col t 10 && pixel t 511 99 = col t 10
+     && pixel t 0 101 = col t 2 && pixel t 511 150 = col t 2);
   (* 줄 인터럽트: R#19 줄의 214 사이클, 비교는 R#19 - R#23. *)
   let t = g4 () in
   set_reg t 0 0x16; set_reg t 19 100;
