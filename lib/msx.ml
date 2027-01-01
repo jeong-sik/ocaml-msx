@@ -3230,25 +3230,7 @@ let wav_header = Msx_audio.wav_header
 let set_rtc_time t time = Rtc.set_time t.rtc ~cycle:(Z80.t_states t.cpu) time
 let dump_pc t = Z80.dump_pc t.cpu
 
-let screen_text t =
-  let v = t.vdp in
-  let r = Vdp.regs v in
-  let text = (r.(1) land 0x10) <> 0 in
-  let cols = if text then 40 else 32 in
-  let nt = ((r.(2) land 0x1f) lsl 10) in
-  let b = Buffer.create 512 in
-  for row = 0 to 23 do
-    for col = 0 to cols - 1 do
-      let c = Char.code (Bytes.get (Vdp.vram v) ((nt + row * cols + col) land 0x1ffff)) in
-      Buffer.add_char b
-        (if c >= 32 && c < 127 then Char.chr c
-         else if c = 0 then ' '
-         else if c >= 0x41 && c <= 0x5a then Char.chr (c + 32)
-         else '.')
-    done;
-    Buffer.add_char b '\n'
-  done;
-  Buffer.contents b
+let screen_text t = Vdp.shown_text t.vdp
 
 let vdp_write_log t = Vdp.write_log t.vdp
 
@@ -3972,4 +3954,9 @@ type display_mode = Vdp.display_mode =
 
 let display_mode t = Vdp.display_mode t.vdp
 let display_mode_to_string = Vdp.display_mode_to_string
+
+type sprite = Vdp.sprite = { index : int; x : int; y : int; pattern : int; colour : int }
+type shown = Vdp.shown = { mode : display_mode; names : string list; sprites : sprite list }
+
+let shown t = Vdp.shown t.vdp
 let vram_read t addr = Vdp.vram_read t.vdp addr
