@@ -11,6 +11,14 @@ let check name cond =
     Printf.eprintf "FAIL %s\n%!" name
   end
 
+(* A database cut off anywhere before its end is no database. *)
+let check_cut_short name xml =
+  for length = 0 to String.length xml - 1 do
+    check
+      (Printf.sprintf "%s, cut to %d bytes" name length)
+      (Result.is_error (Rom_db.parse (String.sub xml 0 length)))
+  done
+
 let () =
   (* FIPS 180-2 appendix A examples; the 56-byte one pads into a second
      block. *)
@@ -67,6 +75,7 @@ let () =
         Printf.sprintf {|<hash>%s</hash>|} (Sha1.hex "stray");
         "</softwaredb>" ]
   in
+  check_cut_short "the older shape" xml;
   (match Rom_db.parse xml with
    | Error m -> check ("parse: " ^ m) false
    | Ok db ->
@@ -108,6 +117,7 @@ let () =
         Printf.sprintf {|<software><dump><rom><hash>%s</hash></rom></dump></software>|} (h 6);
         "</softwaredb>" ]
   in
+  check_cut_short "openMSX 22's shape" xml;
   (match Rom_db.parse xml with
    | Error m -> check ("parse, openMSX 22: " ^ m) false
    | Ok db ->

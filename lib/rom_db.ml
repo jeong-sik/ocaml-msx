@@ -187,9 +187,11 @@ let parse xml =
       place := Outside
     | (Outside | Dump _ | Rom _), _ -> ()
   in
+  (* Reads up to </softwaredb>. A file that ends before it was cut short, and the
+     ROMs after the cut would pass for ones the database does not list. *)
   let rec scan i =
     match String.index_from_opt xml i '<' with
-    | None -> ()
+    | None -> raise (Malformed "it ends before </softwaredb>")
     | Some i ->
       if at xml i "<!--" then scan (past xml (i + 4) "-->" "comment")
       else if at xml i "<![CDATA[" then scan (past xml (i + 9) "]]>" "CDATA")
@@ -197,8 +199,10 @@ let parse xml =
       else if at xml i "<!" then scan (past xml (i + 2) ">" "declaration")
       else if at xml i "</" then begin
         let tag = read_tag xml (i + 2) in
-        close_tag tag.name;
-        scan tag.next
+        if tag.name <> "softwaredb" then begin
+          close_tag tag.name;
+          scan tag.next
+        end
       end
       else begin
         let tag = read_tag xml (i + 1) in
