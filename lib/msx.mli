@@ -603,10 +603,11 @@ val display_mode_to_string : display_mode -> string
 
 type sprite = Vdp.sprite = { index : int; x : int; y : int; pattern : int; colour : int }
 
-(** The mode, the names and the sprites of the picture {!frame_rgb} draws; see
-    {!Vdp.shown}. {!display_mode}, {!vdp_regs} and {!vram_read} are those of the
-    moment, which may belong to the next picture already. *)
-type shown = Vdp.shown = { mode : display_mode; names : string list; sprites : sprite list }
+(** The names and the sprites of the picture {!frame_rgb} draws; see {!Vdp.shown}.
+    {!display_mode}, {!vdp_regs} and {!vram_read} are those of the moment, which
+    may belong to the next picture already. *)
+type row = Vdp.row = { mode : display_mode; names : string }
+type shown = Vdp.shown = { rows : row list; sprites : sprite list }
 
 val shown : t -> shown
 

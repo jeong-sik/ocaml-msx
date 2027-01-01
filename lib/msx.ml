@@ -3956,7 +3956,8 @@ let display_mode t = Vdp.display_mode t.vdp
 let display_mode_to_string = Vdp.display_mode_to_string
 
 type sprite = Vdp.sprite = { index : int; x : int; y : int; pattern : int; colour : int }
-type shown = Vdp.shown = { mode : display_mode; names : string list; sprites : sprite list }
+type row = Vdp.row = { mode : display_mode; names : string }
+type shown = Vdp.shown = { rows : row list; sprites : sprite list }
 
 let shown t = Vdp.shown t.vdp
 let vram_read t addr = Vdp.vram_read t.vdp addr

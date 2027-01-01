@@ -1915,36 +1915,42 @@ let read_engine r t =
 let read_finished_command r (_ : t) =
   for _ = 1 to 3 do ignore (State_codec.get_int r ~min:0 ~max:max_int) done
 
-(* The VDP with the registers of the first line of the picture and the VRAM of
-   the line drawn last. *)
-let as_shown t =
-  let top = line_view t 0 in
-  let _, h = dims_of top in
+(* What a display line of the picture was drawn with, but the VRAM of the line
+   drawn last: an observer wants one list, not one for every line. *)
+let shown_lines t =
+  let _, h = frame_dims t in
   let until = Seq.fold_left (fun last y -> max last (next_write t y)) 0 (Seq.init h Fun.id) in
   let vram = Bytes.copy t.vram in
   Vram_history.take_back t.written_over vram ~from:(Vram_history.written t.written_over) ~until;
-  { top with vram }
+  (h, fun y -> { (line_view t y) with vram })
 
-(* The names of the picture, a string for every row of it. *)
-let name_rows t =
-  let rows columns =
-    let _, h = dims_of t in
-    let first = first_name t in
-    List.init ((h + 7) / 8) (fun row ->
-        String.init columns (fun column ->
-            Char.chr (name_at t ~first ((row * columns) + column))))
-  in
+let name_columns t =
   match display_mode t with
-  | Text1 -> rows 40
-  | Text2 -> rows 80
-  | Multicolor | Graphic1 | Graphic2 | Graphic3 -> rows 32
-  | Graphic4 | Graphic5 | Graphic6 | Graphic7 | Undefined _ -> []
+  | Text1 -> 40
+  | Text2 -> 80
+  | Multicolor | Graphic1 | Graphic2 | Graphic3 -> 32
+  | Graphic4 | Graphic5 | Graphic6 | Graphic7 | Undefined _ -> 0
+
+type row = { mode : display_mode; names : string }
+
+(* The names on display line [y]. R#23 moves the rows of the tile modes, and only
+   the dots inside a row of text. *)
+let name_row t y =
+  let row = if mode_text t then y / 8 else ((y + t.regs.(23)) land 255) / 8 in
+  let columns = name_columns t and first = first_name t in
+  { mode = display_mode t;
+    names =
+      String.init columns (fun column ->
+          Char.chr (name_at t ~first ((row * columns) + column))) }
+
+let sprites_on t = sprite_mode t <> None && t.regs.(8) land 0x02 = 0
 
 type sprite = { index : int; x : int; y : int; pattern : int; colour : int }
 
 let listed_sprites t =
   match sprite_mode t with
-  | Some mode when t.regs.(8) land 0x02 = 0 ->
+  | None -> []
+  | Some mode ->
     let e = sprite_env t mode in
     List.map
       (fun index ->
@@ -1954,14 +1960,19 @@ let listed_sprites t =
           pattern = Sprites.attribute e index 2;
           colour = Sprites.colour_byte e index 0 })
       (Sprites.entries e)
-  | Some _ | None -> []
 
-type shown = { mode : display_mode; names : string list; sprites : sprite list }
+type shown = { rows : row list; sprites : sprite list }
 
 let shown t =
-  let t = as_shown t in
-  { mode = display_mode t; names = name_rows t; sprites = listed_sprites t }
+  let h, line = shown_lines t in
+  { rows = List.init ((h + 7) / 8) (fun row -> name_row (line (row * 8)) (row * 8));
+    sprites =
+      (match Seq.find sprites_on (Seq.map line (Seq.init h Fun.id)) with
+       | Some with_sprites -> listed_sprites with_sprites
+       | None -> []) }
 
 let shown_text t =
   let letter = function '\000' -> ' ' | ' ' .. '~' as c -> c | _ -> '.' in
-  String.concat "" (List.map (fun row -> String.map letter row ^ "\n") (name_rows (as_shown t)))
+  let { rows; _ } = shown t in
+  if List.for_all (fun row -> row.names = "") rows then ""
+  else String.concat "" (List.map (fun row -> String.map letter row.names ^ "\n") rows)
