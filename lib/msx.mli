@@ -499,9 +499,9 @@ val dump_pc : t -> int
 (** 현재 PC — 부트 하네스 판정용. *)
 
 val screen_text : t -> string
-(** The characters on the screen, a line for every row: 40 columns in TEXT1, 80 in
-    TEXT2 and 32 in the other modes. They are those of the picture {!frame_rgb}
-    draws. See {!Vdp.shown_text}. *)
+(** The characters of the picture {!frame_rgb} draws, a line for every row: 40
+    columns in TEXT1, 80 in TEXT2 and 32 in the tile modes. Empty in the bitmap
+    modes. See {!Vdp.shown_text}. *)
 
 val set_watch_enter : int -> int -> unit
 (** PC 가 lo 이상 hi 미만 구간에 처음 들어가면 직전 40스텝을 stderr 로. *)
@@ -601,11 +601,12 @@ type display_mode = Vdp.display_mode =
 val display_mode : t -> display_mode
 val display_mode_to_string : display_mode -> string
 
-(** The mode, the registers and the VRAM behind the picture {!frame_rgb} draws, for
-    an observer of its tables. {!display_mode}, {!vdp_regs} and {!vram_read} are
-    those of the moment, which may belong to the next picture already. See
-    {!Vdp.shown}. *)
-type shown = Vdp.shown = { mode : display_mode; regs : int array; vram : string }
+type sprite = Vdp.sprite = { index : int; x : int; y : int; pattern : int; colour : int }
+
+(** The mode, the names and the sprites of the picture {!frame_rgb} draws; see
+    {!Vdp.shown}. {!display_mode}, {!vdp_regs} and {!vram_read} are those of the
+    moment, which may belong to the next picture already. *)
+type shown = Vdp.shown = { mode : display_mode; names : string list; sprites : sprite list }
 
 val shown : t -> shown
 

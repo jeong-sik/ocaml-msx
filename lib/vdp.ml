@@ -1917,30 +1917,43 @@ let as_shown t =
   Vram_history.take_back t.written_over vram ~from:(Vram_history.written t.written_over) ~until;
   { top with vram }
 
-let shown_text t =
-  let t = as_shown t in
-  let columns =
-    match display_mode t with
-    | Text1 -> 40
-    | Text2 -> 80
-    | Multicolor | Graphic1 | Graphic2 | Graphic3 | Graphic4 | Graphic5 | Graphic6
-    | Graphic7 | Undefined _ -> 32
+(* The names of the picture, a string for every row of it. *)
+let name_rows t =
+  let rows columns =
+    let _, h = dims_of t in
+    let first = first_name t in
+    List.init ((h + 7) / 8) (fun row ->
+        String.init columns (fun column ->
+            Char.chr (name_at t ~first ((row * columns) + column))))
   in
-  let _, h = dims_of t in
-  let first = first_name t in
-  let letter place =
-    match Char.chr (name_at t ~first place) with
-    | '\000' -> ' '
-    | ' ' .. '~' as c -> c
-    | _ -> '.'
-  in
-  String.concat ""
-    (List.init ((h + 7) / 8) (fun row ->
-         String.init columns (fun column -> letter ((row * columns) + column)) ^ "\n"))
+  match display_mode t with
+  | Text1 -> rows 40
+  | Text2 -> rows 80
+  | Multicolor | Graphic1 | Graphic2 | Graphic3 -> rows 32
+  | Graphic4 | Graphic5 | Graphic6 | Graphic7 | Undefined _ -> []
 
-(* Last, because its fields have names that [t] has too. *)
-type shown = { mode : display_mode; regs : int array; vram : string }
+type sprite = { index : int; x : int; y : int; pattern : int; colour : int }
+
+let listed_sprites t =
+  match sprite_mode t with
+  | Some mode when t.regs.(8) land 0x02 = 0 ->
+    let e = sprite_env t mode in
+    List.map
+      (fun index ->
+        { index;
+          y = Sprites.attribute e index 0;
+          x = Sprites.attribute e index 1;
+          pattern = Sprites.attribute e index 2;
+          colour = Sprites.colour_byte e index 0 })
+      (Sprites.entries e)
+  | Some _ | None -> []
+
+type shown = { mode : display_mode; names : string list; sprites : sprite list }
 
 let shown t =
   let t = as_shown t in
-  { mode = display_mode t; regs = t.regs; vram = Bytes.to_string t.vram }
+  { mode = display_mode t; names = name_rows t; sprites = listed_sprites t }
+
+let shown_text t =
+  let letter = function '\000' -> ' ' | ' ' .. '~' as c -> c | _ -> '.' in
+  String.concat "" (List.map (fun row -> String.map letter row ^ "\n") (name_rows (as_shown t)))

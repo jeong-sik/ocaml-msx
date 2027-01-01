@@ -22,6 +22,9 @@ let to_display t = while fst (Vdp.line_now t) <> 0 do lines t 1 done
 let machine regs =
   let t = Vdp.create () in
   List.iter (fun (r, v) -> reg t r v) ((8, 0x08) :: regs);
+  (* The mode, and with it the order of the bytes in VRAM, counts from the start
+     of the line. *)
+  Vdp.advance t ~cycles:24;
   t
 
 let print t ~at text = String.iteri (fun i c -> poke t (at + i) (Char.code c)) text
@@ -45,14 +48,43 @@ let () =
   poke t (sprite + 1) 104;
   to_frame_end t;
   let shown = Vdp.shown t in
-  let cell a = Char.code shown.vram.[a] in
+  let at x = [ { Vdp.index = 0; x; y = 80; pattern = 1; colour = 15 } ] in
   check "the mode" (shown.mode = Vdp.Graphic1);
-  check "the name table that was shown" (shown.regs.(2) = 0x06 && row t 0 = "FIRST!");
-  check "the sprite where it was" (cell (sprite + 1) = 100 && Vdp.vram_read t (sprite + 1) = 104);
+  check "the name table that was shown"
+    (row t 0 = "FIRST!" && List.length shown.names = 24
+     && List.hd shown.names = "FIRST!" ^ String.make 26 '\000');
+  check "the sprite where it was"
+    (shown.sprites = at 100 && Vdp.vram_read t (sprite + 1) = 104);
   lines t lines_per_frame;
   let shown = Vdp.shown t in
-  check "the other table a frame later" (shown.regs.(2) = 0x07 && row t 0 = "SECOND");
-  check "the sprite where it went" (Char.code shown.vram.[sprite + 1] = 104)
+  check "the other table a frame later" (row t 0 = "SECOND");
+  check "the sprite where it went" (shown.sprites = at 104)
+
+(* From SCREEN 4 on the sprite table has its colours 512 bytes before it and ends
+   at 0xD8, and SCREEN 7 and 8 keep its bytes in two banks. *)
+let () =
+  List.iter
+    (fun (name, r0, r5, r11, colours) ->
+      let t = machine [ (0, r0); (1, 0x40); (2, 0x1f); (5, r5); (11, r11) ] in
+      List.iteri (fun i v -> poke t (colours + 0x200 + i) v)
+        [ 80; 100; 4; 0; 0xd0; 50; 8; 0; 0xd8 ];
+      poke t colours 0x0f;
+      poke t (colours + 1) 0x03;
+      poke t (colours + 16) 0x8e;
+      to_frame_end t;
+      lines t lines_per_frame;
+      let shown = Vdp.shown t in
+      check (name ^ ": the sprites")
+        (shown.sprites
+         = [ { Vdp.index = 0; x = 100; y = 80; pattern = 4; colour = 0x0f };
+             { Vdp.index = 1; x = 50; y = 0xd0; pattern = 8; colour = 0x8e } ]);
+      check (name ^ ": names in the tile mode alone")
+        (List.length shown.names = if name = "SCREEN 4" then 24 else 0);
+      reg t 8 0x0a;
+      lines t lines_per_frame;
+      check (name ^ ": none with the sprites off") ((Vdp.shown t).sprites = []))
+    [ ("SCREEN 4", 0x04, 0x3f, 0, 0x1c00); ("SCREEN 5", 0x06, 0xef, 0, 0x7400);
+      ("SCREEN 7", 0x0a, 0xf7, 1, 0xf800); ("SCREEN 8", 0x0e, 0xf7, 1, 0xf800) ]
 
 (* Read in the middle of a frame, they are as new as the beam. *)
 let () =

@@ -20,6 +20,13 @@ type row = {
 val entries : env -> int list
 (** 목록에 든 번호들. *)
 
+val attribute : env -> int -> int -> int
+(** [attribute e i k]: byte [k] of entry [i]: Y, X and the pattern. *)
+
+val colour_byte : env -> int -> int -> int
+(** [colour_byte e i row]: the colour (bits 0-3) and EC (bit 7) of pattern row
+    [row] of entry [i]. Mode 1 has one for all rows. *)
+
 val displayed : env -> int list -> int -> row list
 (** [displayed e indices line]: [line] 에 표시되는 스프라이트 행(번호 순). *)
 

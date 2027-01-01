@@ -60,16 +60,18 @@ let entries e =
   in
   go 0 []
 
-let top e i = (e.vr (attr_addr e i 0) + 1) land 0xff
+let attribute e i k = e.vr (attr_addr e i k)
+let top e i = (attribute e i 0 + 1) land 0xff
+
+let colour_byte e i row =
+  match e.mode with
+  | Mode1 -> attribute e i 3
+  | Mode2 -> e.vr (colour_addr e i row)
 
 let row_of e i line =
   let row = ((line - top e i) land 0xff) / step e in
-  let cb =
-    match e.mode with
-    | Mode1 -> e.vr (attr_addr e i 3)
-    | Mode2 -> e.vr (colour_addr e i row)
-  in
-  let pat = e.vr (attr_addr e i 2) in
+  let cb = colour_byte e i row in
+  let pat = attribute e i 2 in
   let pbase = pattern_base e + ((if size16 e then pat land 0xfc else pat) * 8) in
   let bits =
     if size16 e then (e.vr (pbase + row) lsl 8) lor e.vr (pbase + 16 + row)
@@ -77,7 +79,7 @@ let row_of e i line =
   in
   {
     index = i;
-    x0 = e.vr (attr_addr e i 1) - (if cb land 0x80 <> 0 then 32 else 0);
+    x0 = attribute e i 1 - (if cb land 0x80 <> 0 then 32 else 0);
     bits;
     colour = cb land 0x0f;
     cc = e.mode = Mode2 && cb land 0x40 <> 0;
