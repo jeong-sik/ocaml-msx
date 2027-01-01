@@ -218,8 +218,11 @@ let () =
         check (version ^ " serializes like the original")
           (saved (Save_formats.sections (Msx.serialize restored))
           = saved (Save_formats.sections (Msx.serialize m))))
-    [ (* that format does not say which field was showing *)
-      ("v6", v6, List.remove_assoc (State_section.name Vdp_blink));
+    [ (* that format does not say which field was showing, nor MEMPTR *)
+      ( "v6", v6,
+        fun sections ->
+          List.remove_assoc (State_section.name Vdp_blink)
+            (List.remove_assoc (State_section.name Z80_memptr) sections) );
       ("current", state, Fun.id) ]
 
 let () =
