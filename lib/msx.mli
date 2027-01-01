@@ -151,6 +151,15 @@ val load_cartridge : ?mapper:cart_mapper -> t -> string -> unit
     file.
     @raise Invalid_argument for [~mapper:Ram64]: use {!insert_ram_cartridge}. *)
 
+val cart_sram : t -> string option
+(** What the battery RAM of the cartridge in slot 2 holds: 2KB, 8KB or 32KB
+    with nothing around it, as openMSX keeps it in the cartridge's [.SRAM]
+    file. [None] for a cartridge without battery RAM, or no cartridge. *)
+
+val set_cart_sram : t -> string -> (unit, string) result
+(** Puts a {!cart_sram} of an earlier run back. [Error], with nothing
+    changed, when the cartridge has no battery RAM or one of another size. *)
+
 val insert_ram_cartridge : t -> unit
 (** Plug a 64KB RAM cartridge into slot 2, as openMSX's [-extb ram64k] does:
     RAM over all four pages, every byte 0xFF, slot 2 not expanded. It replaces

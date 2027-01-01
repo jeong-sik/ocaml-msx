@@ -1550,6 +1550,20 @@ let load_cartridge ?mapper t rom =
   blank_cart_sram t;
   cart_changed t
 
+let cart_sram t =
+  if Bytes.length t.cart_sram = 0 then None else Some (Bytes.to_string t.cart_sram)
+
+let set_cart_sram t saved =
+  let size = Bytes.length t.cart_sram in
+  if size = 0 then Error "the cartridge has no battery RAM"
+  else if String.length saved <> size then
+    Error
+      (Printf.sprintf "%d bytes, where this cartridge's battery RAM has %d" (String.length saved) size)
+  else begin
+    Bytes.blit_string saved 0 t.cart_sram 0 size;
+    Ok ()
+  end
+
 (* openMSX's ram64k extension (-extb ram64k): a plain MSXRam in primary slot 2,
    not expanded, covering 0x0000-0xFFFF. MSXRam::powerUp fills it with 0xFF.
    Unlike [load_cartridge] the slot selection stays as it is: nothing in a RAM
