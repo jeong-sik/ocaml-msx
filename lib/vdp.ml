@@ -51,6 +51,7 @@ type t = {
       (* a register and its bits of [bits_at_line_start] as last written, until
          they reach [regs] *)
   vram : Bytes.t;
+  written_over : Vram_history.t;
   mutable addr : int;
   mutable write_mode : bool;
   mutable latch_first : bool;  (* the next 0x99 byte is a first one *)
@@ -84,10 +85,12 @@ type t = {
      와 line_pal.(y * 16 ..), line_phase.(y) 에 있고, 한 번도 잡히지 않은 줄은
      line_seen.(y) = false 라 지금 값을 쓴다. 저장 상태에 넣지 않는다: 복원하면
      지금 값으로 채운다. 화면 줄 y 에는 표시 줄 y - line_phase.(y).down 이 있고,
-     그런 표시 줄이 없으면 테두리다. *)
+     그런 표시 줄이 없으면 테두리다. VRAM 은 line_writes.(y) 번째 쓰기 앞의
+     것이다. *)
   line_regs : int array;
   line_pal : int array;
   line_phase : phase array;
+  line_writes : int array;
   line_seen : bool array;
   (* The command that runs, one VRAM access at a time in the slots the display
      leaves free. CE is set while there is one, or a transfer. *)
@@ -171,6 +174,7 @@ let create () =
     regs = Array.make reg_count 0;
     waiting = [];
     vram = Bytes.make 0x20000 '\000';
+    written_over = Vram_history.create ();
     addr = 0;
     write_mode = false;
     latch_first = true;
@@ -196,6 +200,7 @@ let create () =
     line_regs = Array.make (max_snap_lines * reg_count) 0;
     line_pal = Array.make (max_snap_lines * 16) 0;
     line_phase = Array.make max_snap_lines first_phase;
+    line_writes = Array.make max_snap_lines 0;
     line_seen = Array.make max_snap_lines false;
     engine = None;
     tx_active = false;
@@ -355,10 +360,17 @@ let address_mask t = if t.regs.(8) land vr_bit <> 0 then vram_space else vr0_spa
    under the other where the DRAM holds it. *)
 let vr0_cell x = 1 lor ((x land 0x7f) lsl 1) lor ((x land 0x7fc0) lsl 2)
 
+let set_cell t a c =
+  let old = Bytes.get t.vram a in
+  if old <> c then begin
+    Vram_history.record t.written_over a old;
+    Bytes.set t.vram a c
+  end
+
 let swap_cells t i j =
   let c = Bytes.get t.vram i in
-  Bytes.set t.vram i (Bytes.get t.vram j);
-  Bytes.set t.vram j c
+  set_cell t i (Bytes.get t.vram j);
+  set_cell t j c
 
 let rewire_vram t ~vr =
   if vr then for x = vr0_space downto 0 do swap_cells t x (vr0_cell x) done
@@ -380,7 +392,7 @@ let vram_addr t extended x y =
    are discarded, never aliased to a display page. *)
 let read_vram t a = if a >= 0x20000 then 0xff else Char.code (Bytes.get t.vram a)
 let write_vram t a v =
-  if a < 0x20000 then Bytes.set t.vram a (Char.chr (v land 0xff))
+  if a < 0x20000 then set_cell t a (Char.chr (v land 0xff))
 
 (* What a logical operation makes of the dot [a] and the colour [c]. None:
    it writes nothing, because the operation is transparent and the colour 0 or
@@ -853,6 +865,7 @@ let reset_counter t =
 (* The field changes with every frame, the blink when its period is over. 50 or
    60 Hz counts from here for the length of the frame (openMSX frameStart). *)
 let start_frame t =
+  Vram_history.start_frame t.written_over;
   t.frame_line <- 0;
   t.pal <- t.regs.(9) land 0x02 <> 0;
   place_counter_reset t;
@@ -1158,6 +1171,7 @@ let capture_line t =
       Array.blit t.regs 0 t.line_regs (y * reg_count) reg_count;
       Array.blit t.palette 0 t.line_pal (y * 16) 16;
       t.line_phase.(y) <- t.phase;
+      t.line_writes.(y) <- Vram_history.written t.written_over;
       t.line_seen.(y) <- true
     end
   in
@@ -1172,6 +1186,7 @@ let fill_all_lines t =
     Array.blit t.regs 0 t.line_regs (y * reg_count) reg_count;
     Array.blit t.palette 0 t.line_pal (y * 16) 16;
     t.line_phase.(y) <- t.phase;
+    t.line_writes.(y) <- Vram_history.written t.written_over;
     t.line_seen.(y) <- true
   done
 
@@ -1205,11 +1220,13 @@ let advance t ~cycles =
     if left > 0 then begin
       let from = t.cycle_in_line in
       (* The engine has one table of slots up to here, and the registers it
-         reads keep their values. *)
+         reads keep their values. What it writes after the line is captured is
+         not in the line. *)
       let until =
         if from < line_start_cycle then line_start_cycle
         else if from < slots_cycle then slots_cycle
         else if from < border_cycle then border_cycle
+        else if from < capture_cycle t then capture_cycle t
         else cycles_per_line
       in
       let upto = min until (from + left) in
@@ -1547,10 +1564,12 @@ let render_lines t img ~w ~right ~down ~lo ~hi =
     end
   end
 
+let line_seen t y = y < max_snap_lines && t.line_seen.(y)
+
 (* 줄 y 의 레지스터·팔레트를 가진 VDP 사본. 한 번도 잡히지 않은 줄은 지금 값이다.
-   VRAM 은 공유한다 (읽기만 한다). *)
+   VRAM 은 지금 것을 공유한다 (읽기만 한다). *)
 let line_view t y =
-  if y < max_snap_lines && t.line_seen.(y) then
+  if line_seen t y then
     { t with
       regs = Array.sub t.line_regs (y * reg_count) reg_count;
       palette = Array.sub t.line_pal (y * 16) 16;
@@ -1561,11 +1580,16 @@ let line_view t y =
     now
   end
 
+(* The write that came next when line [y] was shown *)
+let next_write t y =
+  if line_seen t y then t.line_writes.(y) else Vram_history.written t.written_over
+
 let same_line_state t a b =
-  let seen y = y < max_snap_lines && t.line_seen.(y) in
-  if not (seen a && seen b) then not (seen a || seen b)
+  if not (line_seen t a && line_seen t b) then not (line_seen t a || line_seen t b)
   else begin
-    let eq = ref (t.line_phase.(a) = t.line_phase.(b)) in
+    let eq =
+      ref (t.line_phase.(a) = t.line_phase.(b) && t.line_writes.(a) = t.line_writes.(b))
+    in
     for i = 0 to reg_count - 1 do
       if t.line_regs.((a * reg_count) + i) <> t.line_regs.((b * reg_count) + i) then eq := false
     done;
@@ -1595,19 +1619,31 @@ let frame_rgb t =
   let img = Bytes.make (w * h * 3) '\000' in
   let mode_bits = [ (0, 0x0e); (1, 0x18); (9, 0x80) ] in
   let rec groups lo =
-    if lo < h then begin
+    if lo >= h then []
+    else begin
       let hi = ref (lo + 1) in
       while !hi < h && same_line_state t lo !hi do incr hi done;
-      let v = line_view t lo in
-      List.iter
-        (fun (r, mask) ->
-          v.regs.(r) <- (first.regs.(r) land mask) lor (v.regs.(r) land lnot mask))
-        mode_bits;
-      render_rows v img ~w ~h ~lo ~hi:!hi;
-      groups !hi
+      (lo, !hi) :: groups !hi
     end
   in
-  groups 0;
+  (* The lines shown last come first, and the writes since are taken back on the
+     way to those shown before. *)
+  let vram = Bytes.copy t.vram in
+  let draw from (lo, hi) =
+    let until = next_write t lo in
+    Vram_history.take_back t.written_over vram ~from ~until;
+    let v = { (line_view t lo) with vram } in
+    List.iter
+      (fun (r, mask) ->
+        v.regs.(r) <- (first.regs.(r) land mask) lor (v.regs.(r) land lnot mask))
+      mode_bits;
+    render_rows v img ~w ~h ~lo ~hi;
+    until
+  in
+  ignore
+    (List.fold_left draw
+       (Vram_history.written t.written_over)
+       (List.sort (fun (a, _) (b, _) -> compare (next_write t b) (next_write t a)) (groups 0)));
   Bytes.to_string img
 
 let write_state w t =

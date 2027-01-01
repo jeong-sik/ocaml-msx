@@ -15,7 +15,7 @@
  (name vdpcore)
  (public_name ocaml-msx.vdpcore)
  (wrapped false)
- (modules vdp vdp_slots sprites)
+ (modules vdp vdp_slots vram_history sprites)
  (libraries state_codec))
 
 (library

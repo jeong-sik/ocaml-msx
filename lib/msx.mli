@@ -566,6 +566,10 @@ val frame_dims : t -> int * int
 (** Native frame size; query again after a display mode change. *)
 
 val frame_rgb : t -> string
+(** The picture, each line as it was last shown. {!step} ends below the picture,
+    so this is the whole of the last frame, without what the program has drawn
+    since for the next one. A restored machine has no last frame: its picture is
+    drawn from the VRAM and the registers as they are. *)
 
 val serialize : t -> string
 (** Versioned, checksummed machine snapshot. Includes mounted ROM/disk bytes,
