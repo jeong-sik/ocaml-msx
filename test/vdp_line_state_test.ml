@@ -113,6 +113,23 @@ let () =
   set_reg t 0 0x16; set_reg t 19 100; set_reg t 23 10;
   advance t ((90 * cycles_per_line) + 214);
   check "line interrupt compares R#19 - R#23" (Vdp.int_active t);
+  (* R#19 = 0: 비교 줄이 프레임이 되감기는 곳 바로 뒤다(#55). 한 번에 넘어갈
+     때와 가장자리 직전에서 멈췄다 넘어갈 때를 둘 다 본다. *)
+  let past_line_0 () =
+    let t = g4 () in
+    advance t cycles_per_line;
+    set_reg t 0 0x16; set_reg t 19 0;
+    t
+  in
+  let to_line_0 = cycles_per_frame - cycles_per_line in
+  let t = past_line_0 () in
+  advance t (to_line_0 + 213);
+  check "line interrupt on line 0: not before cycle 214" (not (Vdp.int_active t));
+  advance t 1;
+  check "line interrupt on line 0: at cycle 214" (Vdp.int_active t);
+  let t = past_line_0 () in
+  advance t (to_line_0 + 214);
+  check "line interrupt on line 0: in the step that starts the frame" (Vdp.int_active t);
   let t = g4 () in
   set_reg t 0 0x06; set_reg t 19 100;
   advance t cycles_per_frame;
