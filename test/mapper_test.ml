@@ -157,6 +157,31 @@ let koei_sram () =
   Msx.mem_write t 0x7000 0x20;
   check "koei sram retained across bank switch" (win t 0x8000 = 0xab)
 
+(* The battery RAM goes out and into another machine as its bytes alone. *)
+let battery_ram () =
+  let koei () =
+    let t = machine () in
+    Msx.load_cartridge ~mapper:(Msx.Ascii8_sram Koei) t (synth 32);
+    show_cart t;
+    Msx.mem_write t 0x7000 0x20;
+    t
+  in
+  let t = koei () in
+  check "a new cart's RAM is 32KB of 0xFF" (Msx.cart_sram t = Some (String.make 0x8000 '\xff'));
+  Msx.mem_write t 0x8001 0xab;
+  let saved = Option.get (Msx.cart_sram t) in
+  check "a store is in it, at its offset" (saved.[1] = '\xab' && saved.[0] = '\xff');
+  let t = koei () in
+  check "another cart takes it" (Msx.set_cart_sram t saved = Ok ());
+  check "the program reads it" (win t 0x8001 = 0xab);
+  Msx.mem_write t 0x8001 0xcd;
+  check "a store leaves the bytes given alone" (saved.[1] = '\xab');
+  check "a shorter one is refused" (Result.is_error (Msx.set_cart_sram t (String.make 0x2000 'x')));
+  check "the refused one changed nothing" (win t 0x8001 = 0xcd);
+  Msx.load_cartridge ~mapper:Msx.Ascii8 t (synth 32);
+  check "no battery, no RAM" (Msx.cart_sram t = None);
+  check "a cart with no battery takes none" (Result.is_error (Msx.set_cart_sram t ""))
+
 (* The 64KB RAM cartridge (openMSX -extb ram64k): RAM over all four pages of
    primary slot 2, every byte 0xFF at power-on, saved with the machine. *)
 let pages = [ 0x0000; 0x4000; 0x8000; 0xc000 ]
@@ -599,6 +624,7 @@ let () =
   neo8 ();
   neo16 ();
   koei_sram ();
+  battery_ram ();
   detection ();
   plain ();
   megarom_outside ();

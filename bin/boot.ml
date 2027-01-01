@@ -14,6 +14,7 @@ let disk_warm = ref false
 let rtc_time = ref ""
 let disk_real = ref false
 let cart_mapper = ref ""
+let cart_sram = ref ""
 let rom_mappers = List.filter Msx.takes_rom Msx.mappers
 let rom_db = ref ""
 let tap_space : int list ref = ref []
@@ -175,6 +176,9 @@ let () =
       ( "--cart-mapper",
         Arg.String (fun s -> cart_mapper := s),
         "NAME  mapper override: " ^ String.concat "|" (List.map Msx.mapper_name rom_mappers) );
+      ( "--cart-sram",
+        Arg.Set_string cart_sram,
+        "PATH  --cart 의 배터리 RAM 파일 (openMSX 의 .SRAM 과 같은 형식). 없으면 빈 RAM 으로 시작하고 끝날 때 쓴다" );
       ( "--rom-db",
         Arg.Set_string rom_db,
         "PATH  openMSX softwaredb.xml — 카트 매퍼를 ROM 의 SHA-1 로 찾는다 (없으면 추정)" );
@@ -269,7 +273,8 @@ let () =
     Msx.insert_ram_cartridge t
   end;
   (* A SRAM file is read before the run and written after it. A file that
-     is not a PAC file stops the run, so its contents are never replaced. *)
+     is not a PAC file, or not as long as the cart's battery RAM, stops the
+     run, so its contents are never replaced. *)
   let read_sram path =
     if not (Sys.file_exists path) then Pac.blank_sram ()
     else
@@ -290,7 +295,7 @@ let () =
           | Error e -> Printf.ksprintf failwith "--pac %s: %s" !pac_path e
       in
       Msx.insert_pac t p;
-      Some (!pac_path, Pac.sram p)
+      Some (!pac_path, fun () -> Pac.to_file p)
     end
     else if !fmpac_rom <> "" then begin
       let sram = if !fmpac_sram = "" then None else Some (read_sram !fmpac_sram) in
@@ -298,7 +303,7 @@ let () =
       | Error e -> Printf.ksprintf failwith "--fmpac %s: %s" !fmpac_rom e
       | Ok f ->
         Msx.insert_fmpac t f;
-        Option.map (fun _ -> (!fmpac_sram, Fmpac.sram f)) sram
+        Option.map (fun _ -> (!fmpac_sram, fun () -> Pac.file_of_sram (Fmpac.sram f))) sram
     end
     else None
   in
@@ -343,6 +348,17 @@ let () =
     Msx.load_cartridge ?mapper t rom;
     Printf.printf "cart mapper=%s (%s)\n" (Msx.mapper_name (Msx.cart_mapper t)) source
   end;
+  let cart_sram_out =
+    if !cart_sram = "" then None
+    else begin
+      if !cart = "" then failwith "--cart-sram needs --cart";
+      let refuse = Printf.ksprintf failwith "--cart-sram %s: %s" !cart_sram in
+      if Sys.file_exists !cart_sram then
+        Result.iter_error refuse (Msx.set_cart_sram t (read_file !cart_sram));
+      if Msx.cart_sram t = None then refuse "the cartridge has no battery RAM";
+      Some (!cart_sram, fun () -> Option.get (Msx.cart_sram t))
+    end
+  in
   (if !cas <> "" then
      match Msx.insert_cassette t (read_file !cas) with
      | Ok () -> ()
@@ -389,21 +405,22 @@ let () =
    Msx.set_trace_from (int_of_string ("0x" ^ String.sub v 0 4)) n
  with Not_found -> ());
   let () = ignore (Msx.ldirvm_log_calls ()) in
-  (* The SRAM file is written when the run ends, registered only now that
-     every argument was taken: a refused run leaves the file alone. at_exit,
+  (* The SRAM files are written when the run ends, registered only now that
+     every argument was taken: a refused run leaves them alone. at_exit,
      because --assert-boot ends the run with [exit] before the dumps. The
      bytes go to a temporary file renamed over the old one, so a run cut
      short while writing keeps the previous save. *)
-  (match sram_out with
-   | None -> ()
-   | Some (path, sram) ->
-     at_exit (fun () ->
-         let tmp = path ^ ".tmp" in
-         let oc = open_out_bin tmp in
-         output_string oc (Pac.file_of_sram sram);
-         close_out oc;
-         Sys.rename tmp path;
-         Printf.printf "wrote %s\n" path));
+  let save_at_exit (path, contents) =
+    at_exit (fun () ->
+        let tmp = path ^ ".tmp" in
+        let oc = open_out_bin tmp in
+        output_string oc (contents ());
+        close_out oc;
+        Sys.rename tmp path;
+        Printf.printf "wrote %s\n" path)
+  in
+  Option.iter save_at_exit sram_out;
+  Option.iter save_at_exit cart_sram_out;
   (* 마지막 30개 고유 PC 구간을 남긴다 — 루프 구조 확인용. *)
   let ring = Array.make 64 0 in
   let ridx = ref 0 in
