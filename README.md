@@ -24,6 +24,7 @@ MegaROM 매퍼는 ROM 코드를 보고 추정한다. 추정은 Konami, Konami SC
 ROM 없는 사운드 카트는 `Msx.load_cartridge ~mapper:Scc_cart t ""`(빈 SCC 카트)와 `~mapper:(Scc_plus Snatcher)`(SCC+, `Sd_snatcher`·`Expanded` 도 있다)로 꽂는다.
 `boot.exe --sound-cart scc|snatcher|sd-snatcher|expanded` 가 같은 일을 한다.
 디스크 인터페이스는 NMS 8250 처럼 슬롯 3-3 에 따로 있다. 그래서 디스크 게임(`--disk`)과 슬롯 2 의 사운드 카트를 같이 꽂는다.
+`boot.exe --disk` 는 C-BIOS 를 720프레임 돌린 뒤 부트 섹터로 들어간다. `--frames` 는 그 뒤부터 센다. 실 디스크 ROM(`--disk-real`)은 스스로 부팅한다.
 슬롯 배치: 0 = main ROM, 1 = PAC·FM-PAC, 2 = 게임 카트나 사운드 카트, 3-0 = sub ROM, 3-1 = MSX-MUSIC, 3-2 = RAM, 3-3 = 디스크 인터페이스.
 슬롯 1 에는 PAC SRAM 카트(`Msx.insert_pac`, `boot.exe --pac PATH`)나 FM-PAC(`Msx.insert_fmpac`, `boot.exe --fmpac ROM --fmpac-sram PATH`)을 꽂는다.
 FM-PAC BIOS 는 저작권이 있어 저장소에 없다. 호출자가 ROM 파일을 준다.

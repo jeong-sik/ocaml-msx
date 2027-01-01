@@ -148,7 +148,7 @@ let () =
          && Msx.mem_read warm 0x4001 = Char.code 'B'));
     let t = Msx.create ~machine:{ ram_kb = 512; vram_kb = 128; roms } in
     Msx.set_disk_call_log true;
-    Msx.load_disk t (dsk ());
+    Msx.load_disk ~interface_rom:true t (dsk ());
     for _ = 1 to 500 do Msx.step t ~frames:1 done;
     let entries = Msx.disk_call_entries () in
     check "boot sector loader ran INIT + open/setdma/read"

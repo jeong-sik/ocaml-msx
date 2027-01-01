@@ -276,7 +276,7 @@ let () =
     Msx.create
       ~machine:{ ram_kb = 512; vram_kb = 128; roms = [ Bytes.to_string rom; ""; "" ] }
   in
-  Msx.load_disk t (blank ());
+  Msx.load_disk ~interface_rom:true t (blank ());
   (* Page 0 on slot 0, page 1 on slot 3-3 (the HLE interface ROM and the
      window), page 3 on slot 3-2. *)
   Msx.port_out t 0xA8 0xCC;

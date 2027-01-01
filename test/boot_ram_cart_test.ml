@@ -37,8 +37,8 @@ let () =
   in
   let code, msg = run [ "--ram-cart" ] in
   check (Printf.sprintf "--ram-cart alone runs (exit %d)" code) (code = 0 && not (contains msg refusal));
-  let code, msg = run [ "--ram-cart"; "--disk"; Filename.concat dir "game.dsk"; "--disk-warm" ] in
-  check (Printf.sprintf "--ram-cart with --disk --disk-warm is refused (exit %d)" code) (code <> 0 && contains msg refusal);
+  let code, msg = run [ "--ram-cart"; "--disk"; Filename.concat dir "game.dsk" ] in
+  check (Printf.sprintf "--ram-cart with --disk is refused (exit %d)" code) (code <> 0 && contains msg refusal);
   let code, msg = run [ "--ram-cart"; "--cart"; Filename.concat dir "game.rom" ] in
   check (Printf.sprintf "--ram-cart with --cart is refused (exit %d)" code) (code <> 0 && contains msg refusal);
   Array.iter (fun f -> Sys.remove (Filename.concat dir f)) (Sys.readdir dir);

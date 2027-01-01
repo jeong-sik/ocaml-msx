@@ -293,11 +293,13 @@ val load_disk : ?interface_rom:bool -> ?disk_rom:disk_rom -> t -> string -> unit
     disk interface sits in slot 3-3, as in an NMS 8250: its ROM in page 1,
     the WD2793 register window (0x3FF8-0x3FFF) in every page. Slot 2 keeps
     its cartridge, so a game or sound cartridge stays plugged next to a
-    disk game. By default the ROM is a stub: C-BIOS finds its "AB" header
-    and calls INIT, whose BIOS entries are HLE traps the step loop services
-    against the image. [~interface_rom:false] shows no ROM for the warm-up
-    replay ({!boot_disk}). [~disk_rom] mounts that real ROM instead and lets
-    its code drive the WD2793 model; the traps stand back.
+    disk game. By default no ROM shows until {!boot_disk}, which boots the
+    disk, mounts a stub: its BIOS entries are HLE traps the step loop
+    services against the image. [~interface_rom:true] shows the stub at
+    once. C-BIOS then finds its "AB" header and calls INIT, which enters the
+    boot sector in the middle of the BIOS's own start; a loader that calls
+    the BIOS from there can reboot the machine (#11). [~disk_rom] mounts that real ROM instead and
+    lets its code drive the WD2793 model; the traps stand back.
 
     A machine restored from format 12 or older with a disk and a slot 2
     buffer keeps the wiring those formats had: the stub in the slot 2
@@ -317,11 +319,11 @@ val change_disk : t -> string -> (unit, string) result
 val boot_disk : t -> (unit, string) result
 (** Replay the Disk ROM's second-stage call onto a machine whose C-BIOS boot
     has already run: boot sector to 0xC000, RAM in page 0, CALL 0xC01E with
-    carry set. Needs {!load_disk} with [interface_rom:false] first and ~720
-    frames of C-BIOS stepped before it, so the inter-slot primitives sit in
-    RAM. It mounts the stub interface ROM unless one shows, puts page 1 on
-    the interface and pages 0, 2 and 3 on slot 3-2 (RAM), and names slot
-    3-3 (0x8F) in DRVTBL and in the H.PHYD hook. This is the path a game's
+    carry set. Needs {!load_disk} first and ~720 frames of C-BIOS stepped
+    before it, so the inter-slot primitives sit in RAM. It mounts the stub
+    interface ROM unless one shows, puts page 1 on the interface and pages
+    0, 2 and 3 on slot 3-2 (RAM), and names slot 3-3 (0x8F) in DRVTBL and in
+    the H.PHYD hook. This is the path a game's
     loader runs to its title on; the cart-INIT path reboots mid-boot (see
     the implementation note). *)
 

@@ -231,7 +231,7 @@ let real_rom () =
 let stub_in_33 () =
   let t = machine () in
   Msx.load_cartridge ~mapper:Msx.Scc_cart t "";
-  Msx.load_disk t (idle_disk ());
+  Msx.load_disk ~interface_rom:true t (idle_disk ());
   view_slot33 t;
   check "the stub's AB header and INIT in 3-3"
     (Msx.mem_read t 0x4000 = Char.code 'A' && Msx.mem_read t 0x4001 = Char.code 'B'
@@ -245,7 +245,7 @@ let stub_in_33 () =
   check "slot 2 page 1 is not the interface" (Msx.mem_read t 0x4000 <> Char.code 'A');
   let g = machine () in
   Msx.load_cartridge g plain_cart;
-  Msx.load_disk g (idle_disk ());
+  Msx.load_disk ~interface_rom:true g (idle_disk ());
   view_slot2 g;
   check "a game cart next to the stub keeps the bytes under the FDC window"
     (Msx.mem_read g 0x7ff8 = 0x11 && Msx.mem_read g 0x7fff = 0x18);

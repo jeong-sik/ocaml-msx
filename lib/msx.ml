@@ -2041,20 +2041,21 @@ let insert_cassette t cas =
     t.cassette <- Some (Cassette.insert tape ~cycle:(Z80.t_states t.cpu));
     Ok ()
 
-let load_disk ?(interface_rom = true) ?disk_rom t dsk =
+let load_disk ?(interface_rom = false) ?disk_rom t dsk =
   t.disk <- Bytes.of_string dsk;
   Wd2793.disk_changed t.fdc;
   Hashtbl.reset t.bdos_files;
   t.disk_dma <- 0x0080;
   (* The interface sits in slot 3-3, its own slot, so a cartridge in slot
      2 stays plugged (an NMS 8250 with a Konami SCC cart and a game disk).
-     C-BIOS finds the stub's "AB" header there and calls INIT, as it finds
-     MSX-MUSIC's in 3-1. [~interface_rom:false] is the warm-up replay path
-     ({!boot_disk}): no ROM shows during the warm-up. A C-BIOS boot that
-     finds the interface ROM re-enters the sector boot every boot cycle
-     (observed), so a long warm-up then leaked game code: Sangokushi II's
-     loader was already polling at f~240 of a 720-frame warm-up, and the
-     replay landed on that polluted state (pc=e1dc stall, 9/9 in the lane).
+     No ROM shows during the warm-up of the replay path ({!boot_disk}).
+     [~interface_rom:true] shows the stub from the start: C-BIOS finds its
+     "AB" header and calls INIT, as it finds MSX-MUSIC's in 3-1, and the
+     stub's INIT enters the boot sector there and then, in the middle of the
+     BIOS's own start. Sangokushi II's loader, entered so, calls the BIOS and
+     the machine reboots (observed, #11). In a 720-frame warm-up that loader
+     was already polling at f~240, and the replay landed on that polluted
+     state (pc=e1dc stall, 9/9 in the lane).
      {!boot_disk} mounts the ROM at replay time, when a 2nd-stage loader
      that walks EXPTBL looking for a disk interface (Rune Master's kernel)
      needs its "AB" header findable.
