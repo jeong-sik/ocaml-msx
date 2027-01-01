@@ -30,6 +30,8 @@ let machine regs =
 let print t ~at text = String.iteri (fun i c -> poke t (at + i) (Char.code c)) text
 let text_rows t = String.split_on_char '\n' (Vdp.shown_text t)
 let row t n = String.trim (List.nth (text_rows t) n)
+let modes t = List.map (fun (r : Vdp.row) -> r.mode) (Vdp.shown t).rows
+let widths t = List.map (fun (r : Vdp.row) -> String.length r.names) (Vdp.shown t).rows
 
 (* SCREEN 1 with two name tables: the one that was shown is cleared below the
    picture, and a sprite moves. *)
@@ -49,10 +51,10 @@ let () =
   to_frame_end t;
   let shown = Vdp.shown t in
   let at x = [ { Vdp.index = 0; x; y = 80; pattern = 1; colour = 15 } ] in
-  check "the mode" (shown.mode = Vdp.Graphic1);
+  check "the mode" (modes t = List.init 24 (fun _ -> Vdp.Graphic1));
   check "the name table that was shown"
-    (row t 0 = "FIRST!" && List.length shown.names = 24
-     && List.hd shown.names = "FIRST!" ^ String.make 26 '\000');
+    (row t 0 = "FIRST!"
+     && List.hd shown.rows = { Vdp.mode = Vdp.Graphic1; names = "FIRST!" ^ String.make 26 '\000' });
   check "the sprite where it was"
     (shown.sprites = at 100 && Vdp.vram_read t (sprite + 1) = 104);
   lines t lines_per_frame;
@@ -78,13 +80,44 @@ let () =
         (shown.sprites
          = [ { Vdp.index = 0; x = 100; y = 80; pattern = 4; colour = 0x0f };
              { Vdp.index = 1; x = 50; y = 0xd0; pattern = 8; colour = 0x8e } ]);
+      let tiles = name = "SCREEN 4" in
       check (name ^ ": names in the tile mode alone")
-        (List.length shown.names = if name = "SCREEN 4" then 24 else 0);
+        (widths t = List.init 24 (fun _ -> if tiles then 32 else 0)
+         && Vdp.shown_text t = "" = not tiles);
       reg t 8 0x0a;
       lines t lines_per_frame;
       check (name ^ ": none with the sprites off") ((Vdp.shown t).sprites = []))
     [ ("SCREEN 4", 0x04, 0x3f, 0, 0x1c00); ("SCREEN 5", 0x06, 0xef, 0, 0x7400);
       ("SCREEN 7", 0x0a, 0xf7, 1, 0xf800); ("SCREEN 8", 0x0e, 0xf7, 1, 0xf800) ]
+
+(* A screen in two parts: a bar without sprites over the game, which has its own
+   name table and is scrolled to its top, and letters under a bitmap. *)
+let () =
+  let sprite = 0x1b00 in
+  let from_line_64 t writes =
+    lines t 63;
+    Vdp.advance t ~cycles:100;
+    List.iter (fun (r, v) -> reg t r v) writes;
+    to_frame_end t
+  in
+  let t = machine [ (0, 0); (1, 0x40); (2, 0x06); (5, 0x36); (6, 0x07); (8, 0x0a) ] in
+  print t ~at:0x1800 "BAR";
+  print t ~at:0x1c00 "GAME";
+  List.iteri (fun i v -> poke t (sprite + i) v) [ 80; 100; 1; 15; 0xd0 ];
+  to_display t;
+  from_line_64 t [ (2, 0x07); (8, 0x08); (23, 256 - 64) ];
+  check "each part has its names" (row t 0 = "BAR" && row t 7 = "" && row t 8 = "GAME");
+  check "the sprites of the part that has them"
+    ((Vdp.shown t).sprites = [ { Vdp.index = 0; x = 100; y = 80; pattern = 1; colour = 15 } ]);
+  let t = machine [ (0, 0x06); (1, 0x40); (2, 0x1f); (8, 0x0a) ] in
+  print t ~at:(0x1800 + (8 * 32)) "BELOW";
+  to_display t;
+  from_line_64 t [ (0, 0); (2, 0x06) ];
+  check "rows of both modes"
+    (modes t = List.init 24 (fun n -> if n < 8 then Vdp.Graphic4 else Vdp.Graphic1));
+  check "names where there are some"
+    (widths t = List.init 24 (fun n -> if n < 8 then 0 else 32)
+     && row t 0 = "" && row t 8 = "BELOW")
 
 (* Read in the middle of a frame, they are as new as the beam. *)
 let () =

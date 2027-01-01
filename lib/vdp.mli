@@ -121,22 +121,24 @@ val vram_read : t -> int -> int
     the byte of its top row; from SCREEN 4 on each row has its own. *)
 type sprite = { index : int; x : int; y : int; pattern : int; colour : int }
 
-(** What the tables behind {!frame_rgb} held: the registers of the first line of
-    that picture find them, in the VRAM as it was when its last line was drawn.
-    What the program has written since for the next picture is not in it.
+(** The names on a display line: 40 in TEXT1, 80 in TEXT2, 32 in MULTICOLOR and
+    GRAPHIC1 to 3, and none in the bitmap modes. *)
+type row = { mode : display_mode; names : string }
 
-    [names] has the name table, a string for every row of the picture: 24 of
-    them, or 27 in 212 lines, the last cut by its edge. A row has 40 names in
-    TEXT1, 80 in TEXT2 and 32 in MULTICOLOR and GRAPHIC1 to 3. The bitmap modes
-    have none. [sprites] has the entries before the end mark, and none with the
-    sprites off. *)
-type shown = { mode : display_mode; names : string list; sprites : sprite list }
+(** What the tables behind {!frame_rgb} held when its last line was drawn. What the
+    program has written since for the next picture is not in it.
+
+    [rows] are those of every eighth line from the top: 24, or 27 in 212 lines. Each
+    is found with the registers of its line, R#23 among them, so a screen in two
+    parts has the names of both. [sprites] has the entries before the end mark of the table that the first
+    line with sprites uses, and none without such a line. *)
+type shown = { rows : row list; sprites : sprite list }
 
 val shown : t -> shown
 
 val shown_text : t -> string
-(** The [names] of {!shown} as letters, a line for every row. Name 0 is a space,
-    and a name that is not printable ASCII a dot. *)
+(** The names of {!shown} as letters, a line for every row. Name 0 is a space, and
+    a name that is not printable ASCII a dot. Empty if no row has names. *)
 
 (** Internal state codec; read only into a fresh unpublished VDP.
     Debug write history and global diagnostic counters are not execution state. *)
