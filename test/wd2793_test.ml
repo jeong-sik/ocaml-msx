@@ -19,6 +19,7 @@ let turn = 200_000 * motor_tick
 
 let status = 0 and track = 1 and sector = 2 and data = 3 and drive = 5 and lines = 7
 let busy = 0x01 and drq_status = 0x02 and record_not_found = 0x10 and not_ready = 0x80
+let lost_data = 0x04 and crc_error = 0x08
 let motor_on_a = 0x80
 
 (* A 720KB image whose every byte names its sector and offset. *)
@@ -43,6 +44,31 @@ let ready_machine ~disk ~time =
 let poll ~from ~step ~limit cond =
   let rec go t n = if n >= limit then None else if cond t then Some t else go (t + step) (n + 1) in
   go from 0
+
+(* A program that answers each DRQ well within a byte's time. It stops at
+   INTRQ, or after seven turns. *)
+let serve fdc ~disk ~from answer =
+  let rec go t =
+    if intrq fdc ~disk ~time:t || t > from + (7 * turn) then t
+    else begin
+      if drq fdc ~disk ~time:t then answer t;
+      go (t + (byte_ticks / 4))
+    end
+  in
+  go from
+
+(* The bytes a read command gives, and when it ended. *)
+let read_until_intrq fdc ~disk ~from =
+  let got = ref [] in
+  let at = serve fdc ~disk ~from (fun t -> got := Wd2793.read fdc ~disk ~time:t data :: !got) in
+  (List.rev !got, at)
+
+(* Gives a write command the stream, then gap bytes. *)
+let write_until_intrq fdc ~disk ~from stream =
+  let rest = ref stream in
+  serve fdc ~disk ~from (fun t ->
+      let v = match !rest with [] -> 0x4e | v :: tail -> rest := tail; v in
+      Wd2793.write fdc ~disk ~time:t data v)
 
 let () =
   (* Power-on: RESTORE runs at 30 ms a step with the motor off, so track 0
@@ -157,6 +183,74 @@ let () =
   done;
   check "written sector in the image" !ok;
   check "neighbour sector untouched" (Char.code (Bytes.get disk 1024) = sector_byte ~logical:2 0);
+  (* READ SECTOR with the multiple flag goes on to the next sector and ends
+     with RNF past the last one of the track. *)
+  let disk = image () in
+  let fdc = ready_machine ~disk ~time:0 in
+  Wd2793.write fdc ~disk ~time:0 sector 8;
+  Wd2793.write fdc ~disk ~time:0 status 0x90;
+  let got, at = read_until_intrq fdc ~disk ~from:0 in
+  check "multiple read: sectors 8 and 9, in order"
+    (got = List.init 1024 (fun k -> sector_byte ~logical:(7 + (k / 512)) (k mod 512)));
+  check "multiple read: the sector register went past 9" (Wd2793.read fdc ~disk ~time:at sector = 10);
+  let st = Wd2793.read fdc ~disk ~time:at status in
+  check "multiple read: ends with RNF and no lost data"
+    (st land (busy lor record_not_found lor lost_data) = record_not_found);
+  (* FORCE INTERRUPT takes DRQ down with BUSY, and the status reads as after
+     a type I command: bit 1 is the index pulse, which is past by now. *)
+  let fdc = ready_machine ~disk ~time:0 in
+  Wd2793.write fdc ~disk ~time:0 sector 1;
+  Wd2793.write fdc ~disk ~time:0 status 0x80;
+  check "D0: DRQ is up before it" (drq fdc ~disk ~time:first);
+  Wd2793.write fdc ~disk ~time:first status 0xd0;
+  check "D0: DRQ is down at once" (not (drq fdc ~disk ~time:first));
+  check "D0: BUSY and bit 1 are 0, track 0 shows"
+    (Wd2793.read fdc ~disk ~time:first status land (busy lor drq_status lor 0x04) = 0x04);
+  check "D0: and no byte follows" (not (drq fdc ~disk ~time:(first + (2 * byte_ticks))));
+  (* WRITE TRACK: format track 2 side 1 with the sectors interleaved. The
+     image holds them by number, logical 9 * 5 = 45 on. *)
+  let order = [ 1; 6; 2; 7; 3; 8; 4; 9; 5 ] in
+  let filler number = 0x30 + number in
+  let run n v = List.init n (fun _ -> v) in
+  let formatted number =
+    List.concat
+      [ run 12 0x00; run 3 0xf5; [ 0xfe; 2; 1; number; 2; 0xf7 ]; run 22 0x4e;
+        run 12 0x00; run 3 0xf5; [ 0xfb ]; run 512 (filler number); [ 0xf7 ]; run 84 0x4e ]
+  in
+  let stream =
+    List.concat
+      (run 80 0x4e :: run 12 0x00 :: run 3 0xf6 :: [ 0xfc ] :: run 50 0x4e :: List.map formatted order)
+  in
+  let fdc = ready_machine ~disk ~time:0 in
+  Wd2793.write fdc ~disk ~time:0 data 2;
+  Wd2793.write fdc ~disk ~time:0 status 0x10;
+  let on_track = 2 * ms6 in
+  Wd2793.write fdc ~disk ~time:on_track 4 1;
+  Wd2793.write fdc ~disk ~time:on_track status 0xf0;
+  check "write track: DRQ for the first byte at once" (drq fdc ~disk ~time:on_track);
+  let at = write_until_intrq fdc ~disk ~from:on_track stream in
+  check "write track: takes the turn from the index pulse on"
+    (at >= 2 * turn - byte_ticks && at <= (2 * turn) + byte_ticks);
+  check "write track: no lost data"
+    (Wd2793.read fdc ~disk ~time:at status land (busy lor lost_data lor not_ready) = 0);
+  check "write track: each sector in the image by its number"
+    (List.for_all
+       (fun number ->
+         Bytes.sub disk ((44 + number) * 512) 512 = Bytes.make 512 (Char.chr (filler number)))
+       order);
+  check "write track: the tracks around it are untouched"
+    (List.for_all
+       (fun logical ->
+         List.for_all
+           (fun k -> Char.code (Bytes.get disk ((logical * 512) + k)) = sector_byte ~logical k)
+           [ 0; 511 ])
+       [ 44; 54 ]);
+  Wd2793.write fdc ~disk ~time:at sector 9;
+  Wd2793.write fdc ~disk ~time:at status 0x80;
+  let got, at = read_until_intrq fdc ~disk ~from:at in
+  check "write track: sector 9 reads back" (got = run 512 (filler 9));
+  check "write track: with the CRC that F7 wrote"
+    (Wd2793.read fdc ~disk ~time:at status land (crc_error lor record_not_found) = 0);
   (* A save in the middle of a read restores the same stream. *)
   let disk = image () in
   let fdc = ready_machine ~disk ~time:0 in
