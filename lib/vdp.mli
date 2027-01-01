@@ -114,6 +114,20 @@ val vram_read : t -> int -> int
 (** VRAM 셀 한 바이트 (주소는 17비트로 감싼다) — 관측자용. R#8 VR=0 의
     주소 마스크와 G6/G7 평면 배치를 거치지 않은 물리 셀이다. *)
 
+(** What an observer finds in the tables behind {!frame_rgb}: the mode and the
+    registers of the first line of that picture, and the VRAM cells, as
+    {!vram_read} has them, when its last line was drawn. What the program has
+    written since for the next picture is not in it. *)
+type shown = { mode : display_mode; regs : int array; vram : string }
+
+val shown : t -> shown
+
+val shown_text : t -> string
+(** The name table of {!shown} as letters, a line for every row of the picture: 24
+    of them, or 27 in 212 lines, the last cut by its edge. TEXT1 has 40 columns,
+    TEXT2 80 and the other modes 32. Name 0 is a space, and a name that is not
+    printable ASCII a dot. *)
+
 (** Internal state codec; read only into a fresh unpublished VDP.
     Debug write history and global diagnostic counters are not execution state. *)
 val write_state : State_codec.writer -> t -> unit

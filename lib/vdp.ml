@@ -1374,14 +1374,21 @@ let colour_base t = ((t.regs.(10) land 0x07) lsl 14) lor (t.regs.(3) lsl 6) lor 
 let text_left = 9
 let character_dots = 6
 
+(* The names of TEXT2 fill a 4K table, and those of the other modes the last K of
+   one (openMSX renderText1, renderText2). *)
+let first_name t = if display_mode t = Text2 then 0 else 0xc00
+
+(* The name at [place], counted along the rows. *)
+let name_at t ~first place =
+  table_byte t ~base:(name_base t) ~bits:12 ((first + place) land 0xfff)
+
 let draw_text t ~put ~put_px ~w ~lo ~hi =
   let r = t.regs in
-  let names = name_base t and patterns = pattern_base t and marks = colour_base t in
+  let patterns = pattern_base t and marks = colour_base t in
   let wide = display_mode t = Text2 in
   let columns = if wide then 80 else 40 in
   let left = if wide then 2 * text_left else text_left in
-  (* The names of TEXT1 fill the last K of a 4K table (openMSX renderText1). *)
-  let first_name = if wide then 0 else 0xc00 in
+  let first = first_name t in
   let ink = (r.(7) lsr 4, r.(7) land 0x0f) in
   (* A character TEXT2 marks in the colour table takes R#12 while R#13 blinks
      ON, straight from the palette; colour 0 on it shows its background
@@ -1397,7 +1404,7 @@ let draw_text t ~put ~put_px ~w ~lo ~hi =
     let row = y / 8 and dot_row = (y + r.(23)) land 7 in
     for column = 0 to columns - 1 do
       let place = (row * columns) + column in
-      let name = table_byte t ~base:names ~bits:12 ((first_name + place) land 0xfff) in
+      let name = name_at t ~first place in
       let dots = table_byte t ~base:patterns ~bits:11 ((name * 8) + dot_row) in
       let marked =
         blinks
@@ -1899,3 +1906,41 @@ let read_engine r t =
    started, so what is left of it is nothing. *)
 let read_finished_command r (_ : t) =
   for _ = 1 to 3 do ignore (State_codec.get_int r ~min:0 ~max:max_int) done
+
+(* The VDP with the registers of the first line of the picture and the VRAM of
+   the line drawn last. *)
+let as_shown t =
+  let top = line_view t 0 in
+  let _, h = dims_of top in
+  let until = Seq.fold_left (fun last y -> max last (next_write t y)) 0 (Seq.init h Fun.id) in
+  let vram = Bytes.copy t.vram in
+  Vram_history.take_back t.written_over vram ~from:(Vram_history.written t.written_over) ~until;
+  { top with vram }
+
+let shown_text t =
+  let t = as_shown t in
+  let columns =
+    match display_mode t with
+    | Text1 -> 40
+    | Text2 -> 80
+    | Multicolor | Graphic1 | Graphic2 | Graphic3 | Graphic4 | Graphic5 | Graphic6
+    | Graphic7 | Undefined _ -> 32
+  in
+  let _, h = dims_of t in
+  let first = first_name t in
+  let letter place =
+    match Char.chr (name_at t ~first place) with
+    | '\000' -> ' '
+    | ' ' .. '~' as c -> c
+    | _ -> '.'
+  in
+  String.concat ""
+    (List.init ((h + 7) / 8) (fun row ->
+         String.init columns (fun column -> letter ((row * columns) + column)) ^ "\n"))
+
+(* Last, because its fields have names that [t] has too. *)
+type shown = { mode : display_mode; regs : int array; vram : string }
+
+let shown t =
+  let t = as_shown t in
+  { mode = display_mode t; regs = t.regs; vram = Bytes.to_string t.vram }
