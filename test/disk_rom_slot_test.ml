@@ -361,7 +361,12 @@ let legacy_mid_call () =
     (Msx.port_in t 0xa8 = 0xfb && Msx.dump_pc t >= 0x4200 && Msx.dump_pc t <= 0x4208);
   let s = Msx.serialize t in
   let r = restored (as_format_12 ~pending:1 s) in
-  check "format 12 mid-call: restores as the machine that saved it" (Msx.serialize r = s);
+  (* that format does not say what MEMPTR was *)
+  let saved state =
+    List.remove_assoc (State_section.name Z80_memptr) (Save_formats.sections state)
+  in
+  check "format 12 mid-call: restores as the machine that saved it"
+    (saved (Msx.serialize r) = saved s);
   List.iter
     (fun (name, m) ->
       Msx.step m ~frames:3;

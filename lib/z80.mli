@@ -82,6 +82,12 @@ val write_state : State_codec.writer -> t -> unit
 
 val read_state : State_codec.reader -> t -> unit
 
+(** MEMPTR, the internal address register BIT n,(HL) takes F5 and F3 from.
+    {!write_state} does not hold it. *)
+val write_memptr : State_codec.writer -> t -> unit
+
+val read_memptr : State_codec.reader -> t -> unit
+
 (** Whether the last instruction was LD A,I or LD A,R: an IRQ taken now
     leaves P/V at 0. {!write_state} does not hold it. *)
 val write_irq_window : State_codec.writer -> t -> unit
