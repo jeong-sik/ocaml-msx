@@ -160,6 +160,20 @@ let low_pass =
 (* One sample a T-state: every jump is on a sample, and nothing is filtered. *)
 let as_it_is = { before = 0; taps = 1; rises = [| unity |] }
 
+(* A PSG channel swings between 0 and its volume, so the mix stands off the
+   middle while anything sounds, and a recording that starts or stops there
+   clicks. Each sample therefore goes out less the mean of the last
+   [mean_window] before it, itself among them: 1024 at 44100 Hz, 23 ms. A
+   level that holds that long comes out as 0.
+
+   openMSX takes the mean off with y(n) = x(n) - x(n-1) + 511/512 y(n-1)
+   (MSXMixer), whose tail never quite ends: a sample would hang on everything
+   since power-on. A mean over a span is known in full once the span has gone
+   by, so a sound started late gives the samples of one started early. Of
+   spans of 512, 1024 and 2048, 1024 came closest to openMSX's filter on a
+   model of three PSG channels (#139). *)
+let mean_window rate = max 1 (((rate * 1024) + 22050) / 44100)
+
 (* The jumps' rises wait for their samples in a ring, longer than [taps]. *)
 let ring = 64
 
@@ -179,6 +193,11 @@ type t = {
   waiting : int array;  (** by sample, modulo [ring]: its rise over the one before *)
   mutable sum : int;  (** the sample before [index], in 1/([scale] x [unity]) units *)
   mutable held : int;  (** the level whose jumps are all in [waiting] and [sum] *)
+  recent : int array;
+      (** the last samples in 1/[scale] units, before their mean goes; empty
+          when it stays *)
+  mutable recent_at : int;  (** where the oldest of them stands *)
+  mutable recent_sum : int;
   mutable at : int;  (** the first T-state not mixed *)
   out : Buffer.t;
   mutable clipped : int;
@@ -307,9 +326,12 @@ let adpcm_level = function Some a -> Y8950_adpcm.level a | None -> 0
 let create ?music ?fmpac ?y8950 ?scc ?moonsound ?(dac = 0) ~rate ~now ~psg ~click () =
   if rate <= 0 || rate > clock_hz then invalid_arg "Msx_audio.create: need 0 < rate <= 3579545";
   if now < 0 then invalid_arg "Msx_audio.create: negative T-state";
-  let kernel = if rate = clock_hz then as_it_is else low_pass in
-  (* What jumped before [now] is not known here. Nothing did before T-state 0. *)
-  let first_index = if now = 0 then 0 else period rate (now - 1) + kernel.taps - kernel.before in
+  let kernel, window = if rate = clock_hz then as_it_is, 0 else low_pass, mean_window rate in
+  (* What jumped before [now] is not known here, so neither are the samples it
+     reaches, nor the means they are in. Nothing did before T-state 0. *)
+  let first_index =
+    if now = 0 then 0 else period rate (now - 1) + kernel.taps - kernel.before + max 0 (window - 1)
+  in
   let tick = now / Psg.tick_cycles in
   let music = Option.map (resume_at ~at:now) music in
   let fmpac = Option.map (resume_at ~at:now) fmpac in
@@ -324,6 +346,9 @@ let create ?music ?fmpac ?y8950 ?scc ?moonsound ?(dac = 0) ~rate ~now ~psg ~clic
     waiting = Array.make ring 0;
     sum = 0;
     held = 0;
+    recent = Array.make window 0;
+    recent_at = 0;
+    recent_sum = 0;
     at = now;
     out = Buffer.create 4096;
     clipped = 0;
@@ -358,6 +383,8 @@ let create ?music ?fmpac ?y8950 ?scc ?moonsound ?(dac = 0) ~rate ~now ~psg ~clic
   Option.iter (moon_from t ~at:now) moonsound;
   t.held <- level t;
   t.sum <- t.held * unity;
+  Array.fill t.recent 0 window t.held;
+  t.recent_sum <- window * t.held;
   t
 
 let position t = t.at
@@ -378,8 +405,17 @@ let finish t =
   let slot = t.index land (ring - 1) in
   t.sum <- t.sum + t.waiting.(slot);
   t.waiting.(slot) <- 0;
+  let level = div_round t.sum unity and window = Array.length t.recent in
+  if window > 0 then begin
+    t.recent_sum <- t.recent_sum + level - t.recent.(t.recent_at);
+    t.recent.(t.recent_at) <- level;
+    t.recent_at <- (if t.recent_at + 1 = window then 0 else t.recent_at + 1)
+  end;
   if t.index >= t.first_index then begin
-    let v = div_round t.sum (scale * unity) in
+    let v =
+      if window = 0 then div_round level scale
+      else div_round ((window * level) - t.recent_sum) (window * scale)
+    in
     let v =
       if v > sample_max then (t.clipped <- t.clipped + 1; sample_max)
       else if v < sample_min then (t.clipped <- t.clipped + 1; sample_min)

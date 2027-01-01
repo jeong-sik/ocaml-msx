@@ -223,10 +223,10 @@ let key_click () =
     (Array.length s > 0 && all click_level s && Array.length after > 0 && all 0 after);
   (* a later start takes the click as it is *)
   let early = ram_machine (click_code 0xd0 0xd0) and late = ram_machine (click_code 0xd0 0xd0) in
-  Msx.start_audio early ~rate:44100;
+  Msx.start_audio early ~rate:clock;
   Msx.step early ~frames:3;
   Msx.step late ~frames:1;
-  Msx.start_audio late ~rate:44100;
+  Msx.start_audio late ~rate:clock;
   Msx.step late ~frames:2;
   let e = match Msx.take_audio early with Some b -> b | None -> Bytes.empty in
   let l = match Msx.take_audio late with Some b -> b | None -> Bytes.empty in

@@ -42,7 +42,7 @@ let high = 1742 (* 127 steps *)
 let low = -1755 (* -128 steps *)
 
 let holds what expected t =
-  let s = play t ~frames:1 in
+  let s = play ~rate:Msx_audio.clock_hz t ~frames:1 in
   check what (Array.length s > 700 && Array.for_all (( = ) expected) s)
 
 let () =
@@ -75,6 +75,6 @@ let () =
   check "as long at each" (abs (highs - lows) < 4000);
   (* with sound started late, or on a restored machine, the same samples *)
   let r = restored t in
-  let a = play t ~frames:2 and b = play r ~frames:2 in
-  check "a restored machine plays on" (a = b);
+  let a = play t ~frames:4 and b = play r ~frames:4 in
+  check "a restored machine plays on" (Array.exists (fun v -> abs v > 500) a && a = b);
   print_endline "cart_dac_test: ok"

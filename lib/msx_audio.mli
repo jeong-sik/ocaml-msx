@@ -23,14 +23,17 @@
     between its changes. The output is that level through a low-pass filter,
     a windowed sinc 24 samples long to each side: flat up to a third of
     [rate], half-way down at 0.4 of it, and about 60 dB down before the half
-    from where a tone would fold back as another one. A level that holds
-    comes out as it is. A sample is finished once the 25 after it have begun,
-    half a millisecond at 49716 Hz, so {!take} ends that far before
-    {!position}. At [rate] {!clock_hz}, one sample a T-state, the level comes
-    out unfiltered and nothing is held back.
+    from where a tone would fold back as another one. A sample is finished
+    once the 25 after it have begun, half a millisecond at 49716 Hz, so {!take}
+    ends that far before {!position}.
 
-    The filter keeps the level's mean: a PSG channel swings between 0 and its
-    volume here, not around 0.
+    From each sample goes the mean of the last 23 ms of them (1024 at 44100
+    Hz, 1154 at 49716), itself among them: a PSG channel, whose level swings
+    between 0 and its volume, swings around 0 here, and a level that holds
+    that long comes out as 0.
+
+    At [rate] {!clock_hz}, one sample a T-state, the level comes out as it is,
+    unfiltered and with its mean, and nothing is held back.
 
     The module only listens. It copies the registers it starts from and
     gets every later write from the caller; it reads no clock and writes
@@ -90,9 +93,10 @@ val create :
     of its side (F8h and F9h, 0 dB to -18 dB in 3 dB steps, -3 dB taken
     as 3/4; openMSX's volumes 17000 and 21000; see msx_audio.ml). [dac] is
     where a cartridge's DAC stands ({!dac_write}), 0 unless given. The first
-    output sample is the first one that no change before [now] reaches, 25 or
-    26 samples on, so that it is the one a sound started earlier gives; it is
-    sample 0 when [now] is 0, for nothing changed before. Raises [Invalid_argument] unless
+    output sample is the first one that no change before [now] reaches, through
+    the filter or the mean, some 24 ms on, so that it is the one a sound
+    started earlier gives; it is sample 0 when [now] is 0, for nothing changed
+    before. Raises [Invalid_argument] unless
     [0 < rate <= clock_hz], [now >= 0], [psg] has at least 14 entries,
     [music] and [fmpac], if given, have 64, [y8950], if given, 256 and
     [moonsound]'s FM part, if given, 512. *)

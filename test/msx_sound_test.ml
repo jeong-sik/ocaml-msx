@@ -301,15 +301,32 @@ let fixture () =
       | _ -> failwith ("nukeykt.txt: " ^ l))
     (read_lines "ym2413/nukeykt.txt");
   (* the data write of chip sample s lands half a sample in, as fixture.py
-     times it; the chip uses it from sample s + 1 *)
-  let a = Msx_audio.create ~rate ~now:0 ~psg:(Array.make 16 0) ~music:(Array.make 64 0) ~click:false () in
-  List.iter (fun (s, r, v) -> Msx_audio.opll_write a ~at:((s * 72) + 36) r v) (List.rev writes);
-  (* past the end, for the filter holds the last samples back *)
-  Msx_audio.render a ~until:((stop + 64) * 72);
-  let s = int16s (Msx_audio.take a) in
+     times it; the chip uses it from sample s + 1. The recording has no filter
+     and keeps its mean, so the mix is taken as it is, one sample a T-state,
+     and each chip sample is read where it ends. *)
+  let a = Msx_audio.create ~rate:clock ~now:0 ~psg:(Array.make 16 0) ~music:(Array.make 64 0) ~click:false () in
+  let pending = ref (List.rev writes) in
+  let chip_sample i =
+    let rec write () =
+      match !pending with
+      | (s, r, v) :: rest when s = i ->
+        Msx_audio.opll_write a ~at:((s * 72) + 36) r v;
+        pending := rest;
+        write ()
+      | _ -> ()
+    in
+    write ();
+    Msx_audio.render a ~until:((i + 1) * 72);
+    Bytes.get_int16_le (Msx_audio.take a) (2 * 71)
+  in
+  let s = Array.init stop chip_sample in
+  (* fixture.py's loudness keeps the mean in, which a half sine has *)
+  let loudness seg =
+    sqrt (Array.fold_left (fun sum v -> sum +. (float v *. float v)) 0. seg /. float (Array.length seg))
+  in
   let stats w =
     let seg = Array.sub s (!first + (w * !window)) !window in
-    (rms seg, crossings seg)
+    (loudness seg, crossings seg)
   in
   let noise = [ 10; 11; 13 ] in
   let alone =
