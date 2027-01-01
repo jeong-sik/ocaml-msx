@@ -64,7 +64,7 @@ let field t =
   reg t 15 0;
   (s2 lsr 1) land 1
 
-let next_frame t = ignore (Vdp.advance t ~cycles:cycles_per_frame)
+let next_frame t = Vdp.advance t ~cycles:cycles_per_frame
 
 let bands t =
   let w, h = Vdp.frame_dims t in
@@ -80,7 +80,7 @@ let problems scene =
   List.iter (fun (r, v) -> if r <> 1 then reg t r v) scene.regs;
   (* The mode, and with it the order of the bytes in VRAM, counts from the start
      of the line. *)
-  ignore (Vdp.advance t ~cycles:24);
+  Vdp.advance t ~cycles:24;
   List.iter (fill t) scene.fills;
   reg t 14 0;
   reg t 1 (List.assoc 1 scene.regs);

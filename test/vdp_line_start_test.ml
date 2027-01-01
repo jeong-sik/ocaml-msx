@@ -19,11 +19,11 @@ let poke t a v =
 let cycles_per_line = 228
 let lines_per_frame = 262
 let line_start = 24
-let run t cycles = ignore (Vdp.advance t ~cycles)
+let run t cycles = Vdp.advance t ~cycles
 
 (* A new VDP is at the start of a frame, some lines above the display. *)
 let to_display t =
-  while fst (Vdp.line_now t) <> 0 do ignore (Vdp.advance t ~cycles:cycles_per_line) done
+  while fst (Vdp.line_now t) <> 0 do Vdp.advance t ~cycles:cycles_per_line done
 
 (* SCREEN 5, every dot in colour 9 and the border in colour 10, with a column of
    16x16 sprites in colour 4 over the dots 100 to 115 of lines 80 to 143. *)

@@ -15,7 +15,7 @@ let line_start = 24
 let fresh mode =
   let t = Vdp.create () in
   reg t 8 0x08; reg t 0 mode; reg t 1 0x40; reg t 2 0x1f;
-  ignore (Vdp.advance t ~cycles:line_start);
+  Vdp.advance t ~cycles:line_start;
   t
 let xy t r x = reg t r (x land 255); reg t (r + 1) (x lsr 8)
 let command t ~cmd ~dx ~dy ~nx ~ny ~arg ~color =
@@ -29,7 +29,7 @@ let command t ~cmd ~dx ~dy ~nx ~ny ~arg ~color =
     reg t 15 0;
     s2 land 1 <> 0
   in
-  if not transfer then while running () do ignore (Vdp.advance t ~cycles:228) done
+  if not transfer then while running () do Vdp.advance t ~cycles:228 done
 let pixel t x y =
   let width, _ = Vdp.frame_dims t in
   let rgb = Vdp.frame_rgb t in let i = (y * width + x) * 3 in
@@ -38,7 +38,7 @@ let white t = reg t 16 1; Vdp.io_write t ~port:0x9a 0x77; Vdp.io_write t ~port:0
 
 (* A new VDP is at the start of a frame, some lines above the display. *)
 let to_display t =
-  while fst (Vdp.line_now t) <> 0 do ignore (Vdp.advance t ~cycles:228) done
+  while fst (Vdp.line_now t) <> 0 do Vdp.advance t ~cycles:228 done
 
 let () =
   List.iter (fun (mode, width) ->
@@ -60,7 +60,7 @@ let () =
   let third = Vdp.io_read t ~port:0x98 in
   check "read prefetch does not duplicate first byte" (first = 1 && second = 0x10 && third = 0x23);
   (* Mode switches preserve physical VRAM, not a mode-specific shadow. *)
-  reg t 0 0x06; ignore (Vdp.advance t ~cycles:228); seek t ~write:false 1;
+  reg t 0 0x06; Vdp.advance t ~cycles:228; seek t ~write:false 1;
   check "SCREEN5 sees SCREEN7 even-bank byte" (Vdp.io_read t ~port:0x98 = 0x23);
   let t = fresh 0x08 in white t;
   seek t ~write:true 0; data t [0x40];
@@ -144,19 +144,19 @@ let () =
   check "absent expansion VRAM does not overwrite display" (raw t 0 = 0 && raw t 0x10000 = 0);
   let t = fresh 0x06 in reg t 9 0x80;
   to_display t;
-  ignore (Vdp.advance t ~cycles:(192*228));
+  Vdp.advance t ~cycles:(192*228);
   check "212-line vblank does not begin at 192" (Vdp.status0 t land 0x80 = 0);
   (* The left border of line 212: tick 202, cycle 34. *)
-  ignore (Vdp.advance t ~cycles:((20*228) + 33 - line_start));
+  Vdp.advance t ~cycles:((20*228) + 33 - line_start);
   check "212-line vblank waits for the border of line 212" (Vdp.status0 t land 0x80 = 0);
-  ignore (Vdp.advance t ~cycles:1);
+  Vdp.advance t ~cycles:1;
   check "212-line vblank begins at 212" (Vdp.status0 t land 0x80 <> 0);
   let t = fresh 0x06 in reg t 0 0x16; reg t 19 10;
   to_display t;
   (* 줄 인터럽트는 R#19 줄의 오른쪽 가장자리(openMSX getRightBorder = 1282 틱
      = 213.67 사이클)에서 걸린다. *)
-  ignore (Vdp.advance t ~cycles:((10*228) + 213 - line_start));
+  Vdp.advance t ~cycles:((10*228) + 213 - line_start);
   check "line interrupt waits for the right edge of line R#19" (not (Vdp.int_active t));
-  ignore (Vdp.advance t ~cycles:1);
+  Vdp.advance t ~cycles:1;
   check "line interrupt enable is R0 bit4" (Vdp.int_active t);
   print_endline "bitmap: native pixels, VRAM ports, commands and interrupts passed"

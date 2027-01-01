@@ -347,7 +347,7 @@ let () =
   set_reg t 2 0x1f;
   set_reg t 8 0x08;  (* VR, as the BIOS leaves it: the banks need 128K *)
   (* The mode counts from the start of the line. *)
-  ignore (Vdp.advance t ~cycles:24);
+  Vdp.advance t ~cycles:24;
   sprite_regs t;
   solid8 t 0;
   sat_w t 0 100 50 0;

@@ -9,7 +9,7 @@ let reg t r v =
 
 let cycles_per_line = 228
 let lines_per_frame = 262
-let advance t ~lines ~cycles = ignore (Vdp.advance t ~cycles:((lines * cycles_per_line) + cycles))
+let advance t ~lines ~cycles = Vdp.advance t ~cycles:((lines * cycles_per_line) + cycles)
 let border = 10
 let picture = 9
 

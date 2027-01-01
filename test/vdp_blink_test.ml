@@ -16,11 +16,11 @@ let poke t a v =
 let cycles_per_line = 228
 let ntsc_lines = 262
 let pal_lines = 313
-let next_frame t = ignore (Vdp.advance t ~cycles:(ntsc_lines * cycles_per_line))
+let next_frame t = Vdp.advance t ~cycles:(ntsc_lines * cycles_per_line)
 
 (* A new VDP is at the start of a frame, some lines above the display. *)
 let to_display t =
-  while fst (Vdp.line_now t) <> 0 do ignore (Vdp.advance t ~cycles:cycles_per_line) done
+  while fst (Vdp.line_now t) <> 0 do Vdp.advance t ~cycles:cycles_per_line done
 
 (* SCREEN 5 on page 1: its first dot is colour 15, and colour 2 on page 0,
    which shows while the blink is ON. *)
@@ -28,7 +28,7 @@ let pages ?r13 () =
   let t = Vdp.create () in
   List.iter (fun (r, v) -> reg t r v) [ (8, 0x0a); (0, 0x06); (1, 0x40); (2, 0x3f) ];
   (* The mode counts from the start of the line. *)
-  ignore (Vdp.advance t ~cycles:24);
+  Vdp.advance t ~cycles:24;
   poke t 0x0000 0x20;
   poke t 0x8000 0xf0;
   Option.iter (reg t 13) r13;
@@ -72,9 +72,9 @@ let () =
   let t = pages ~r13:0x01 () in
   List.iter (fun line -> poke t (line * 128) 0x20; poke t (0x8000 + (line * 128)) 0xf0) [ 50; 150 ];
   to_display t;
-  ignore (Vdp.advance t ~cycles:(100 * cycles_per_line));
+  Vdp.advance t ~cycles:(100 * cycles_per_line);
   reg t 13 0x10;
-  ignore (Vdp.advance t ~cycles:(100 * cycles_per_line));
+  Vdp.advance t ~cycles:(100 * cycles_per_line);
   let picture = Vdp.frame_rgb t in
   let dot line =
     let at = line * 256 * 3 in
@@ -100,7 +100,7 @@ let field_line ~r9 ~lines =
   let rec go line =
     if line = lines then failwith "the field does not change"
     else begin
-      ignore (Vdp.advance t ~cycles:cycles_per_line);
+      Vdp.advance t ~cycles:cycles_per_line;
       if field t <> before then line + 1 else go (line + 1)
     end
   in

@@ -43,7 +43,7 @@ let () =
   let worst = ref 0 in
   for k = 1 to 600 do
     Msx.step t ~frames:1;
-    ignore (Vdp.advance r ~cycles:frame);
+    Vdp.advance r ~cycles:frame;
     let d = ahead t r in
     worst := max !worst d;
     if d < 0 || d >= 20 then

@@ -85,7 +85,7 @@ let status_after_two_frames (mode, size16, regs, sprites) =
      without sprites keeps what that makes of S#0. *)
   List.iter (fun (r, v) -> set_reg t r v) [ (1, 0x40); (5, 0x76); (6, 7) ];
   for i = 0 to 31 do vram_w t (0x3b00 + (i * 4)) 209 done;
-  ignore (Vdp.advance t ~cycles:cycles_per_frame);
+  Vdp.advance t ~cycles:cycles_per_frame;
   let r1 = 0xe0 lor if size16 then 2 else 0 in
   let base =
     if mode = 1 then
@@ -113,9 +113,9 @@ let status_after_two_frames (mode, size16, regs, sprites) =
       sprites;
     vram_w t (0x1e00 + (List.length sprites * 4)) 0xd8
   end;
-  ignore (Vdp.advance t ~cycles:cycles_per_frame);
+  Vdp.advance t ~cycles:cycles_per_frame;
   ignore (Vdp.io_read t ~port:0x99);
-  ignore (Vdp.advance t ~cycles:cycles_per_frame);
+  Vdp.advance t ~cycles:cycles_per_frame;
   Vdp.io_read t ~port:0x99
 
 let () =
@@ -124,12 +124,12 @@ let () =
      bit0 을 RRA 로 본다 — S#0 을 읽게 되면 S#0 의 하위 비트가 CE 로 읽힌다). *)
   let t = Vdp.create () in
   set_reg t 15 2;
-  ignore (Vdp.advance t ~cycles:cycles_per_frame);
+  Vdp.advance t ~cycles:cycles_per_frame;
   (* R#15 itself, not an S#2 read: S#2's HR and VR bits follow the beam. *)
   check "VBlank without an accepted interrupt keeps the S#2 selection"
     ((Vdp.regs t).(15) land 0x0f = 2);
   set_reg t 15 2;
-  ignore (Vdp.advance t ~cycles:cycles_per_frame);
+  Vdp.advance t ~cycles:cycles_per_frame;
   Vdp.interrupt_accepted t;
   check "an accepted VBlank interrupt selects S#0 again"
     ((Vdp.regs t).(15) land 0x0f = 0 && Vdp.io_read t ~port:0x99 land 0x80 = 0x80)

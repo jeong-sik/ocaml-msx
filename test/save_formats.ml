@@ -110,7 +110,10 @@ let numbered_cartridge by_name =
   let mapper = take c (read_int c) in
   rom ^ sram ^ int (List.assoc mapper mapper_numbers) ^ rest c
 
-let v18_payload ?(fdc = fdc_at_power_on) state =
+(* [vdp_interrupt]: whether the VDP had asked for an interrupt, one of the six
+   flags its fields end with. Nothing ever read it, and it is saved as false
+   now, so a test that compares with a state of format 18 says what it held. *)
+let v18_payload ?(fdc = fdc_at_power_on) ?(vdp_interrupt = false) state =
   let sections = sections state in
   let body name = List.assoc name sections in
   let part name = cursor (body name) in
@@ -151,7 +154,11 @@ let v18_payload ?(fdc = fdc_at_power_on) state =
   add (rest fdc);
   add (ints ppi 4);  (* the control word and latches *)
   add (body "z80");
-  add (take vdp (left vdp - (1 + 8)));
+  let chip = take vdp (left vdp - (1 + 8)) in
+  let flags = String.length chip - 6 in
+  add (String.sub chip 0 flags);
+  add (if vdp_interrupt then "\001" else "\000");
+  add (String.sub chip (flags + 1) 5);
   add (rest ppi);  (* the port C high pins *)
   add (body "cassette");
   add (rest rtc);  (* the clock *)

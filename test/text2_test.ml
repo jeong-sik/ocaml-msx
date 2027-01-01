@@ -46,7 +46,7 @@ let is_col t x y c = px t x y = Vdp.palette_rgb t c
 let () =
   let t = text2 () in
   (* The mode counts from the start of the line. *)
-  ignore (Vdp.advance t ~cycles:24);
+  Vdp.advance t ~cycles:24;
   check "TEXT2 is the mode" (Vdp.display_mode t = Vdp.Text2);
   check "frame is 512x192" (Vdp.frame_dims t = (512, 192));
   check "frame holds 512x192 pixels" (String.length (Vdp.frame_rgb t) = 512 * 192 * 3);
@@ -98,10 +98,10 @@ let () =
   vram_w t 0 0x41;
   let cycles_per_line = 228 in
   (* From the border above the display, where a new VDP is, into line 0 *)
-  while fst (Vdp.line_now t) <> 0 do ignore (Vdp.advance t ~cycles:cycles_per_line) done;
-  ignore (Vdp.advance t ~cycles:50);
+  while fst (Vdp.line_now t) <> 0 do Vdp.advance t ~cycles:cycles_per_line done;
+  Vdp.advance t ~cycles:50;
   set_reg t 7 0x25;
-  ignore (Vdp.advance t ~cycles:cycles_per_line);
+  Vdp.advance t ~cycles:cycles_per_line;
   check "TEXT2 line 0 keeps its foreground and border"
     (is_col t 18 0 15 && is_col t 0 0 4);
   check "TEXT2 line 1 uses the new foreground and border"
