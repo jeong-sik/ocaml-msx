@@ -1943,7 +1943,8 @@ let name_row t y =
       String.init columns (fun column ->
           Char.chr (name_at t ~first ((row * columns) + column))) }
 
-let sprites_on t = sprite_mode t <> None && t.regs.(8) land 0x02 = 0
+let sprites_on t =
+  sprite_mode t <> None && t.regs.(8) land 0x02 = 0 && not (blanked t)
 
 type sprite = { index : int; x : int; y : int; pattern : int; colour : int }
 
