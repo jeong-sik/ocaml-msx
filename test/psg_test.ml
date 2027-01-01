@@ -61,13 +61,19 @@ let volume_table () =
         (match Psg.volume_level l with _ -> false | exception Invalid_argument _ -> true))
     [ -1; 32 ]
 
+(* One second of output, past the first 1154 samples: the mean that is taken
+   off them has the start in it, and the wave is still moving to the middle. *)
+let a_second a =
+  let start = 1154 in
+  Array.sub (run_samples a ~from:0 ~n:(start + rate)) start rate
+
 (* 2. A tone of period TP sounds at 3579545 / (32 TP) Hz: count its cycles
    over one second of output. *)
 let tone () =
   List.iter
     (fun tp ->
       let a = mixer [ (0, tp land 0xff); (1, tp lsr 8); (7, ports lor 0x3e); (8, 15) ] in
-      let s = run_samples a ~from:0 ~n:rate in
+      let s = a_second a in
       let want = float clock /. (32. *. float tp) in
       let got = crossings s in
       check (Printf.sprintf "TP %d sounds %.2f Hz (counted %d)" tp want got) (Float.abs (float got -. want) <= 1.))
@@ -85,7 +91,7 @@ let tone () =
   List.iter
     (fun c ->
       let a = mixer [ (2 * c, 254); (7, all_off land lnot (1 lsl c)); (8 + c, 15) ] in
-      let got = crossings (run_samples a ~from:0 ~n:rate) in
+      let got = crossings (a_second a) in
       check (Printf.sprintf "channel %d at TP 254 sounds 440 Hz (counted %d)" c got) (abs (got - 440) <= 1))
     [ 1; 2 ]
 
@@ -217,25 +223,32 @@ let mixer_bits () =
   check "volume 0 is silent" !quiet
 
 (* 6. A write is heard at its T-state: silent until the filter's reach, 24
-   samples, then full from as far after it. Between them the samples add up to
-   the full level for the time since the write, to a fraction of a T-state,
-   which weighs 4096 / 72 = 57. *)
+   samples. From as far after it the level stands, and each sample is that
+   less its part of the last 1154 samples, which is the time since the write:
+   over 1000 samples a T-state weighs 4096 x 1000 / 1154 / 72 = 49. Once the
+   level has stood for all 1154, it is silent again. *)
 let write_timing () =
   List.iter
     (fun w ->
       let a = mixer [ (7, all_off) ] in
       Msx_audio.psg_write a ~at:w 8 15;
-      Msx_audio.render a ~until:(w + 10000);
+      Msx_audio.render a ~until:(w + 100_000);
       let s = int16s (Msx_audio.take a) in
       let at = float w *. float rate /. float clock in
-      let n = Array.length s and j = Float.to_int at in
-      let sum = float (Array.fold_left ( + ) 0 s) and want = 4096. *. (float n -. at) in
+      let n = Array.length s and j = Float.to_int at and window = 1154 in
+      let stands = j + 26 and heard = 1000 in
+      let sum = float (Array.fold_left ( + ) 0 (Array.sub s stands heard)) in
+      let want =
+        List.init heard (fun k -> 4096. *. (1. -. ((float (stands + k + 1) -. at) /. float window)))
+        |> List.fold_left ( +. ) 0.
+      in
       check (Printf.sprintf "write at %d: silent up to 25 samples before" w)
         (Array.for_all (( = ) 0) (Array.sub s 0 (j - 25)));
-      check (Printf.sprintf "write at %d: full from 26 samples after" w)
-        (Array.for_all (( = ) 4096) (Array.sub s (j + 26) (n - j - 26)));
       check (Printf.sprintf "write at %d: the time since it sounds (%.0f, %.0f)" w sum want)
-        (Float.abs (sum -. want) < 20.))
+        (Float.abs (sum -. want) < 25.);
+      let quiet = stands + window in
+      check (Printf.sprintf "write at %d: a level that stands goes silent" w)
+        (n > quiet + 100 && Array.for_all (( = ) 0) (Array.sub s quiet (n - quiet))))
     [ 10000; 10001; 10006; 10007 ];
   let a = mixer [] in
   Msx_audio.render a ~until:500;
@@ -252,14 +265,15 @@ let band () =
   let loudness tp =
     let a = mixer [ (0, tp); (7, ports lor 0x3e); (8, 15) ] in
     let s = Array.map float (run_samples a ~from:0 ~n:5000) in
-    let s = Array.sub s 100 4900 in
+    (* past the first 1154 samples, whose mean has the start in it *)
+    let s = Array.sub s 1300 3700 in
     let n = float (Array.length s) in
     let mean = Array.fold_left ( +. ) 0. s /. n in
     (mean, sqrt (Array.fold_left (fun sum v -> sum +. ((v -. mean) ** 2.)) 0. s /. n))
   in
   let mean, rest = loudness 4 in
-  check (Printf.sprintf "27965 Hz leaves its mean, %.1f, and %.2f" mean rest)
-    (Float.abs (mean -. 2048.) < 1. && rest < 5.);
+  check (Printf.sprintf "27965 Hz leaves nothing: mean %.1f, and %.2f" mean rest)
+    (Float.abs mean < 1. && rest < 5.);
   let _, heard = loudness 10 in
   check (Printf.sprintf "11186 Hz is as loud as its fundamental (%.1f)" heard) (Float.abs (heard -. 1843.8) < 10.)
 
@@ -336,8 +350,9 @@ let determinism () =
   check "a period written before the start is not rebuilt"
     (not (is_tail ~of_:(play periods ~start:0 ~takes:1) (play periods ~start:4321 ~takes:1)));
   let a = mixer ~now:1000 [] in
-  (* T-state 999 is in sample 13, and a jump there reaches sample 38 *)
-  check "sound started at T-state 1000 begins at sample 39" (Msx_audio.next_sample a = 39)
+  (* T-state 999 is in sample 13, and a jump there reaches sample 38, which is
+     in the mean of 1154 samples up to sample 1191 *)
+  check "sound started at T-state 1000 begins at sample 1192" (Msx_audio.next_sample a = 1192)
 
 (* 8. The fixture (test/psg/): events.txt is a register-write stimulus at
    PSG ticks, openmsx.txt what openMSX 21.0's YM2149 played for it, per

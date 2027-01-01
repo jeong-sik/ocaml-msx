@@ -336,12 +336,16 @@ let rate = 44100
 let psg_silent = Array.make 16 0
 let int16s b = Array.init (Bytes.length b / 2) (fun i -> Bytes.get_int16_le b (2 * i))
 
+(* A sample by which a held level stands, at one sample a T-state: the mix as
+   it is, with its mean *)
+let settled = 8000
+
 let mix_weight () =
   let t = playing (fun t -> fill t 0 0x7f; period t 0 100) in
-  let a = Msx_audio.create ~scc:(t, 864) ~rate ~now:0 ~psg:psg_silent ~click:false () in
+  let a = Msx_audio.create ~scc:(t, 864) ~rate:Msx_audio.clock_hz ~now:0 ~psg:psg_silent ~click:false () in
   Msx_audio.render a ~until:100_000;
   let s = int16s (Msx_audio.take a) in
-  check "119 at weight 864 is 119 x 864 / 63 = 1632" (s.(100) = 1632 && s.(1000) = 1632)
+  check "119 at weight 864 is 119 x 864 / 63 = 1632" (s.(settled) = 1632 && s.(81_000) = 1632)
 
 (* A script of SCC writes. Started at [now], a mix gives the samples a mix
    running from T-state 0 gave from there, however often it is taken. *)
@@ -374,7 +378,7 @@ let run_script ~now ~takes =
       Scc.write chip ~at r v)
     script;
   if !mix = None then start ();
-  take_at 100_000;
+  take_at 200_000;
   Buffer.to_bytes out
 
 let mix_late_and_cadence () =
@@ -586,9 +590,9 @@ let machine_sound () =
     for i = 0 to 31 do mw t (0x9800 + i) 0x7f done;
     mw t 0x9880 100;
     mw t 0x988a 15;
-    Msx.start_audio t ~rate;
+    Msx.start_audio t ~rate:Msx_audio.clock_hz;
     Msx.step t ~frames:1;
-    (int16s (take t)).(100)
+    (int16s (take t)).(settled)
   in
   check "Konami SCC cart: 119 x 864 / 63 is 1632" (dc Msx.Konami_scc = 1632);
   check "empty SCC cart: 119 x 1104 / 63 is 2085" (dc Msx.Scc_cart = 2085);
@@ -597,9 +601,9 @@ let machine_sound () =
   mw t 0x9880 100;
   mw t 0x988a 15;
   mw t 0x988f 0x01;
-  Msx.start_audio t ~rate;
+  Msx.start_audio t ~rate:Msx_audio.clock_hz;
   Msx.step t ~frames:1;
-  check "SCC+ cart: 119 x 1248 / 63 is 2357" ((int16s (take t)).(100) = 2357);
+  check "SCC+ cart: 119 x 1248 / 63 is 2357" ((int16s (take t)).(settled) = 2357);
   (* plugged with sound on, the cart joins the mix; unplugged, it leaves *)
   let t = program_machine jr_self in
   Msx.load_cartridge t (String.make 0x8000 '\000');
@@ -756,13 +760,13 @@ let saves () =
   mw t 0x988a 15;
   for i = 0 to 31 do mw t (0x9800 + i) 0x80 done;
   let r = restored (Msx.serialize t) in
-  Msx.start_audio t ~rate;
-  Msx.start_audio r ~rate;
+  Msx.start_audio t ~rate:Msx_audio.clock_hz;
+  Msx.start_audio r ~rate:Msx_audio.clock_hz;
   Msx.step t ~frames:1;
   Msx.step r ~frames:1;
   let a = take t and b = take r in
   check "a restored stopped channel holds its latched level"
-    ((int16s a).(100) = 1632 && Bytes.equal a b)
+    ((int16s a).(settled) = 1632 && Bytes.equal a b)
 
 let () =
   chip_real ();

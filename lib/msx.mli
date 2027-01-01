@@ -438,7 +438,8 @@ val start_audio : t -> rate:int -> unit
     sound is on starts over: samples not yet taken are dropped.
 
     Every grid counts from T-state 0, so the samples do not depend on when
-    sound was turned on or how often they are taken. What a later start
+    sound was turned on or how often they are taken. Turned on later than
+    T-state 0, the first sample comes some 24 ms on ({!Msx_audio.create}). What a later start
     cannot know is the generator state that writes before it left; it is
     built as if the registers had held their present values since T-state
     0. Compared with sound on from T-state 0:
